@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     container: gcc:15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           submodules: true
       - name: Install qemu-user
@@ -35,7 +35,7 @@ jobs:
   linux-clang-v2:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           submodules: true
       - name: make test (clang, x86-64-v2)
@@ -46,7 +46,7 @@ jobs:
   linux-sanitizers:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           submodules: true
       - name: make test (ASan + UBSan)
@@ -55,7 +55,7 @@ jobs:
   macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           submodules: true
       - name: make test (Apple clang)
