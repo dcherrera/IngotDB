@@ -12,7 +12,8 @@
  * Use: IDB_TEST_MAIN(name) { ... CHECK(...); ... return 0; } — the macro defines main(), which
  * clears every IDB_* environment variable except IDB_TEST_CHILD (so a stray setting in the
  * caller's shell never changes what a test does), refuses an --idb-child argument (no test spawns
- * children yet: an unexpected child exits at once), runs the body, and prints one summary line.
+ * children yet: an unexpected child exits at once), keeps argv for idb_test_arg_u64, runs the
+ * body, and prints one summary line.
  * Exit status 0 = every CHECK passed.
  */
 #ifndef IDB_TEST_HARNESS_H
@@ -32,6 +33,8 @@ extern char **environ;
 
 static int idb_test_checks;
 static int idb_test_failures;
+static int idb_test_argc;
+static char **idb_test_argv;
 
 #define CHECK(cond)                                                                     \
     do {                                                                                \
@@ -100,6 +103,17 @@ static inline const char *idb_test_dir(const char *test)
     return path;
 }
 
+/* The value of "--name N" on the command line (decimal or 0x hex), or dflt. Used to replay a
+ * randomized test from the seed it printed. */
+static inline unsigned long long idb_test_arg_u64(const char *name, unsigned long long dflt)
+{
+    for (int i = 1; i + 1 < idb_test_argc; i++) {
+        if (strcmp(idb_test_argv[i], name) == 0)
+            return strtoull(idb_test_argv[i + 1], NULL, 0);
+    }
+    return dflt;
+}
+
 #define IDB_TEST_MAIN(name)                                                             \
     static int idb_test_body(void);                                                     \
     int main(int argc, char **argv)                                                     \
@@ -111,6 +125,8 @@ static inline const char *idb_test_dir(const char *test)
             }                                                                           \
         }                                                                               \
         idb_test_clean_env();                                                           \
+        idb_test_argc = argc;                                                           \
+        idb_test_argv = argv;                                                           \
         int rc = idb_test_body();                                                       \
         printf("%s: %d checks, %d failed%s\n", name, idb_test_checks, idb_test_failures, \
                (rc || idb_test_failures) ? " FAIL" : "");                               \
