@@ -152,7 +152,7 @@ static int child_main(int argc, char **argv)
     if (me < 0 || me >= IDB_TEST_MAX_CHILDREN || atoi(argv[4]) < 1 || atoi(argv[4]) > 600)
         return 2;
     until = idb_mono_ns() + (int64_t)atoi(argv[4]) * 1000000000;
-    rng.s = strtoull(argv[5], NULL, 0) * 31 + (uint64_t)me;
+    rng.s = (uint64_t)strtoull(argv[5], NULL, 0) * 31u + (uint64_t)(unsigned)me;
     if (idb_open(argv[2], &o, &db, NULL, 0) != 0)
         return 3;
     db->log_limit = CHILD_LOG_LIMIT;
