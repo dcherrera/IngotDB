@@ -87,7 +87,7 @@ void er_fuzz_next(er_fuzz *f, er_rng *r, long i, const er_table_sink *sink)
 double er_gen_double(er_rng *r)
 {
     double d;
-    uint64_t bits;
+    uint64_t bits, m;
 
     switch (er_below(r, 6)) {
     case 0: /* any bit pattern */
@@ -95,7 +95,8 @@ double er_gen_double(er_rng *r)
         memcpy(&d, &bits, 8);
         return isnan(d) ? 1.0 : d;
     case 1: /* a short decimal times a power of ten */
-        d = idb_sql_fp10_to_double(1 + er_next(r) % 100000, er_below(r, 40) - 20);
+        m = 1 + er_next(r) % 100000; /* separate draws: argument order is unspecified */
+        d = idb_sql_fp10_to_double(m, er_below(r, 40) - 20);
         break;
     case 2: /* a power of two or ten, nudged by up to 3 ulps */
         d = er_below(r, 2) ? ldexp(1.0, er_below(r, 2098) - 1074)
@@ -109,10 +110,12 @@ double er_gen_double(er_rng *r)
         memcpy(&d, &bits, 8);
         break;
     case 4: /* an integer-valued double near the i64 / 2^53 edges */
-        d = ldexp((double)(er_next(r) >> 11), er_below(r, 20));
+        m = er_next(r) >> 11;
+        d = ldexp((double)m, er_below(r, 20));
         break;
     default: /* a 15-17 digit decimal */
-        d = idb_sql_fp10_to_double(1 + (er_next(r) >> 10), -er_below(r, 30));
+        m = 1 + (er_next(r) >> 10);
+        d = idb_sql_fp10_to_double(m, -er_below(r, 30));
         break;
     }
     return er_below(r, 2) ? d : -d;

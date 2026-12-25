@@ -156,10 +156,12 @@ static void special(gen *g, int depth)
         expr(g, depth);
         put(g, er_below(g->r, 3) ? " ISNULL)" : er_below(g->r, 2) ? " NOTNULL)" : " IS NOT NULL)");
         break;
-    case 6:
-        put(g, "char(");
-        er_buf_printf(g->out, "%d, %d)", er_below(g->r, 0x110000), 32 + er_below(g->r, 95));
+    case 6: {
+        int cp = er_below(g->r, 0x110000); /* separate draws: argument order is unspecified */
+        int ascii = 32 + er_below(g->r, 95);
+        er_buf_printf(g->out, "char(%d, %d)", cp, ascii);
         break;
+    }
     case 7:
         put(g, "(");
         expr(g, depth);

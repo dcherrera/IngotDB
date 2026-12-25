@@ -462,7 +462,8 @@ void er_random_value(er_rng *r, idb_sql_value *out)
         er_edge_value(er_below(r, er_edge_count()), out);
     } else if (k == 5) {
         int shift = er_below(r, 64);
-        idb_sql_value_set_int(out, (int64_t)(er_next(r) >> shift) * (er_below(r, 2) ? 1 : -1));
+        int64_t mag = (int64_t)(er_next(r) >> shift);
+        idb_sql_value_set_int(out, er_below(r, 2) ? mag : -mag);
     } else if (k == 6) {
         uint64_t bits = er_next(r);
         double d;
