@@ -1,0 +1,31 @@
+IngotDB
+Copyright (C) 2026 David (Corey) Herrera and the IngotDB contributors.
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE.  See the GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License along
+with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+The full license text is in LICENSE.
+SPDX-License-Identifier: AGPL-3.0-or-later
+
+
+Contributions
+-------------
+Contributions are accepted under the Contributor License Agreement in CLA.md
+(CLA-CORPORATE.md for organizations), with a Developer Certificate of Origin
+sign-off on every commit. Contributors retain copyright in their contributions.
+The signature roster is .cla/signatures.md.
+
+
+Third-party code
+----------------
+IngotDB builds on IngotTS from Foundry (https://github.com/dcherrera/Foundry),
+which is under the same AGPL-3.0 terms and the same copyright holder.
