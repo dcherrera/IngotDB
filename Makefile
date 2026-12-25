@@ -47,10 +47,12 @@ ITS_SRC := its_zstd_frame.c its_zstd_entropy.c its_zstd_literals.c its_zstd_seq.
            its_enc_fast.c its_enc_dict.c its_enc_sais.c its_enc_price.c its_enc_high.c
 ITS_OBJ := $(addprefix $(B)/its/,$(ITS_SRC:.c=.o))
 
-IDB_SRC := src/idb_error.c src/idb_io.c src/idb_stub.c
+IDB_SRC := src/idb_error.c src/idb_io.c src/idb_stub.c src/idb_buf.c src/idb_hash.c \
+           src/idb_arena.c src/idb_key.c src/idb_row.c src/idb_schema.c src/idb_log.c \
+           src/idb_mem.c src/idb_db.c src/idb_txn.c
 IDB_OBJ := $(addprefix $(B)/,$(IDB_SRC:.c=.o))
 
-TESTS := test_idb_error test_idb_api test_idb_io
+TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_idb_row test_idb_log test_idb_mem
 TEST_BINS := $(addprefix $(B)/tests/,$(TESTS))
 TEST_TMP := build/test-tmp
 

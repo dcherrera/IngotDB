@@ -2,10 +2,10 @@
 /* Copyright (C) 2026 David (Corey) Herrera */
 /**
  * @file test_idb_api.c
- * @brief Tests that every ingotdb.h call links and that the calls not built yet say so:
- *        IDB_ENOTIMPL, with out-pointers cleared and void calls safe on NULL.
+ * @brief Tests that every ingotdb.h call links, that the built calls refuse NULL handles with
+ *        IDB_EARG (clearing out-pointers), and that the calls not built yet say IDB_ENOTIMPL.
  *
- * @status Active. Each phase replaces the checks for the calls it implements with real tests.
+ * @status Active. Each call's ENOTIMPL check is replaced by real tests when the call is built.
  * @issues None
  * @todo None
  */
@@ -16,7 +16,7 @@
 IDB_TEST_MAIN("test_idb_api")
 {
     idb_opts o = {0};
-    idb *db = (idb *)&o; /* non-NULL sentinels: the stubs must overwrite out-pointers */
+    idb *db = (idb *)&o; /* non-NULL sentinels: the calls must overwrite out-pointers */
     idb_txn *t = (idb_txn *)&o;
     idb_iter *it = (idb_iter *)&o;
     char err[16] = "x";
@@ -31,25 +31,29 @@ IDB_TEST_MAIN("test_idb_api")
     idb_table_def tdef = {.name = "t", .cols = &cdef, .ncols = 1, .nkey = 1};
     idb_range r = {.table = "t"};
 
+    /* built: NULL handles and paths are IDB_EARG */
     o.flags = IDB_OPEN_CREATE;
-    CHECK_EQ_INT(idb_open("unused.idb", &o, &db, err, sizeof err), IDB_ENOTIMPL);
+    CHECK_EQ_INT(idb_open(NULL, &o, &db, err, sizeof err), IDB_EARG);
     CHECK(db == NULL);
     CHECK(err[0] == '\0');
-    CHECK_EQ_INT(idb_table_create(NULL, &tdef), IDB_ENOTIMPL);
-    CHECK_EQ_INT(idb_column_add(NULL, "t", &cdef), IDB_ENOTIMPL);
-    CHECK_EQ_INT(idb_index_create(NULL, "t", "i", cols, 1, 0), IDB_ENOTIMPL);
-    CHECK_EQ_INT(idb_begin(NULL, IDB_WRITE, &t), IDB_ENOTIMPL);
+    CHECK_EQ_INT(idb_open("", &o, &db, err, sizeof err), IDB_EARG);
+    CHECK_EQ_INT(idb_table_create(NULL, &tdef), IDB_EARG);
+    CHECK_EQ_INT(idb_column_add(NULL, "t", &cdef), IDB_EARG);
+    CHECK_EQ_INT(idb_begin(NULL, IDB_WRITE, &t), IDB_EARG);
     CHECK(t == NULL);
-    CHECK_EQ_INT(idb_commit(NULL, &seq), IDB_ENOTIMPL);
+    CHECK_EQ_INT(idb_commit(NULL, &seq), IDB_EARG);
     CHECK_EQ_INT(seq, 0);
-    CHECK_EQ_INT(idb_get(NULL, "t", &key, row, 2), IDB_ENOTIMPL);
-    CHECK_EQ_INT(idb_put(NULL, "t", row, 2), IDB_ENOTIMPL);
-    CHECK_EQ_INT(idb_put_new(NULL, "t", row, 2), IDB_ENOTIMPL);
-    CHECK_EQ_INT(idb_update(NULL, "t", &key, &col, &row[1], 1), IDB_ENOTIMPL);
-    CHECK_EQ_INT(idb_append(NULL, "t", &key, 1, "b", 1), IDB_ENOTIMPL);
-    CHECK_EQ_INT(idb_delete(NULL, "t", &key), IDB_ENOTIMPL);
-    CHECK_EQ_INT(idb_next_id(NULL, "t", &id), IDB_ENOTIMPL);
+    CHECK_EQ_INT(idb_get(NULL, "t", &key, row, 2), IDB_EARG);
+    CHECK_EQ_INT(idb_put(NULL, "t", row, 2), IDB_EARG);
+    CHECK_EQ_INT(idb_put_new(NULL, "t", row, 2), IDB_EARG);
+    CHECK_EQ_INT(idb_update(NULL, "t", &key, &col, &row[1], 1), IDB_EARG);
+    CHECK_EQ_INT(idb_append(NULL, "t", &key, 1, "b", 1), IDB_EARG);
+    CHECK_EQ_INT(idb_delete(NULL, "t", &key), IDB_EARG);
+    CHECK_EQ_INT(idb_next_id(NULL, "t", &id), IDB_EARG);
     CHECK_EQ_INT(id, 0);
+
+    /* not built yet */
+    CHECK_EQ_INT(idb_index_create(NULL, "t", "i", cols, 1, 0), IDB_ENOTIMPL);
     CHECK_EQ_INT(idb_scan(NULL, &r, &it), IDB_ENOTIMPL);
     CHECK(it == NULL);
     CHECK_EQ_INT(idb_iter_next(NULL, row, 2), IDB_ENOTIMPL);
@@ -66,5 +70,6 @@ IDB_TEST_MAIN("test_idb_api")
 
     /* nothing was created on disk */
     CHECK(access("unused.idb", F_OK) != 0);
+    CHECK(access("unused-copy.idb", F_OK) != 0);
     return 0;
 }

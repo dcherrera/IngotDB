@@ -1,0 +1,92 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (C) 2026 David (Corey) Herrera */
+/**
+ * @file idb_schema.h
+ * @brief The schema: tables, their columns and key, secondary index definitions, and the binary
+ *        schema record the log (and later the manifest) carries.
+ *
+ * @status Tables and idb_column_add complete. Index definitions are encoded and decoded, but
+ *         nothing creates or maintains them yet (idb_index_create is not built).
+ * @issues None
+ * @todo None
+ *
+ * A schema is immutable once installed: a change clones it, edits the clone and installs the
+ * clone at the commit that writes its record, so a read transaction keeps the schema of its
+ * snapshot. Table and index ids share one id space (they are the first part of every key);
+ * id 0 is never used.
+ */
+#ifndef IDB_SCHEMA_H
+#define IDB_SCHEMA_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "idb_buf.h"
+#include "ingotdb.h"
+
+#define IDB_MAX_COLS 2000   /* columns per table (SQLite's default limit) */
+#define IDB_MAX_NAME 255    /* bytes in a table, column or index name */
+
+typedef struct {
+    char *name;
+    int type;          /* IDB_INT / REAL / TEXT / BLOB */
+    uint32_t flags;    /* IDB_COL_* */
+    idb_val dflt;      /* text/blob bytes owned by the schema */
+    uint32_t added;    /* the table version that added it (1 = created with the table) */
+} idb_scol;
+
+typedef struct {
+    uint64_t id;
+    char *name;
+    int unique;
+    int ncols;
+    int *cols;         /* table column indexes */
+} idb_sidx;
+
+typedef struct {
+    uint64_t id;
+    char *name;
+    uint32_t flags;    /* IDB_KEY_AUTO */
+    int nkey;
+    int ncols;
+    idb_scol *cols;    /* key columns first */
+    uint32_t version;  /* 1 at create, +1 per idb_column_add */
+    uint64_t blob_inline_max;
+    int nidx;
+    idb_sidx *idx;
+} idb_stable;
+
+typedef struct idb_schema {
+    uint64_t gen;          /* +1 per change */
+    uint64_t next_obj_id;  /* the id the next table or index gets */
+    int ntables;
+    idb_stable *tables;
+    struct idb_schema *older; /* the schema this one replaced (freed together at close) */
+} idb_schema;
+
+/** An empty schema (gen 0, next id 1). NULL when out of memory. */
+idb_schema *idb_schema_new(void);
+/** A deep copy (older = NULL). NULL when out of memory. */
+idb_schema *idb_schema_clone(const idb_schema *s);
+/** Free s and every schema in its older chain. NULL is a no-op. */
+void idb_schema_free(idb_schema *s);
+
+const idb_stable *idb_schema_table(const idb_schema *s, const char *name);
+const idb_stable *idb_schema_table_by_id(const idb_schema *s, uint64_t id);
+
+/** Add a table to s (a clone being edited). @return 0, IDB_EEXIST, IDB_ESCHEMA, IDB_EARG,
+ *  IDB_ENOTIMPL (IDB_TABLE_SQL) or IDB_ENOMEM */
+int idb_schema_add_table(idb_schema *s, const idb_table_def *def);
+/** Add a column (non-key, with a default) to table of s. @return 0, IDB_ENOTFOUND, IDB_ESCHEMA,
+ *  IDB_EARG or IDB_ENOMEM */
+int idb_schema_add_column(idb_schema *s, const char *table, const idb_col_def *col);
+
+/** Count of columns that existed at table version v. */
+int idb_stable_ncols_at(const idb_stable *t, uint32_t v);
+
+/** Append the schema record (docs/format.md, "Schema record"). */
+void idb_schema_encode(const idb_schema *s, idb_buf *b);
+/** Parse a schema record. @return 0, IDB_ECORRUPT or IDB_ENOMEM */
+int idb_schema_decode(const uint8_t *p, size_t n, idb_schema **out);
+
+#endif /* IDB_SCHEMA_H */
