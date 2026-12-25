@@ -278,7 +278,7 @@ static int read_store_file(idb *db)
     char path[1024], buf[256], hex[33];
     unsigned format;
     unsigned long long created;
-    size_t n;
+    size_t n = 0;
     int used = 0, rc;
 
     if (path_join(path, sizeof path, db->dir, "STORE") != 0)

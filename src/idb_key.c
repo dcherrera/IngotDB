@@ -285,7 +285,7 @@ int idb_key_decode(const uint8_t *k, size_t n, uint64_t *id, const int *types, i
     if (raw_total && !dst)
         return IDB_ENOMEM;
     for (int i = 0; i < nvals; i++) {
-        size_t enc_len, raw;
+        size_t enc_len, raw = 0;
 
         if (vals[i].type != IDB_TEXT && vals[i].type != IDB_BLOB)
             continue;

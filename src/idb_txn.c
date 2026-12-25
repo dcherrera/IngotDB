@@ -47,12 +47,8 @@ int idb_begin(idb *db, int mode, idb_txn **out)
         *out = NULL;
     if (!db || !out || (mode != IDB_READ && mode != IDB_WRITE))
         return IDB_EARG;
-    if (mode == IDB_WRITE) {
-        if (db->flags & IDB_OPEN_READONLY)
-            return IDB_EREADONLY;
-        if (db->failed)
-            return IDB_EFAILED;
-    }
+    if (mode == IDB_WRITE && (db->flags & IDB_OPEN_READONLY))
+        return IDB_EREADONLY;
     t = calloc(1, sizeof(*t));
     if (!t)
         return IDB_ENOMEM;
@@ -66,6 +62,10 @@ int idb_begin(idb *db, int mode, idb_txn **out)
             return IDB_ENOMEM;
         }
         rc = idb_writer_acquire(db);
+        if (rc == 0 && db->failed) { /* set only by a commit, which holds the writer slot */
+            idb_writer_release(db);
+            rc = IDB_EFAILED;
+        }
         if (rc) {
             txn_free(t);
             return rc;

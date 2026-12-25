@@ -1,8 +1,8 @@
 # IngotDB
 
 An embedded database in C whose sealed segments are IngotTS shards: typed rows, indexes and transactions, crash-safe, many readers
-and one writer per store. Work in progress: the API is declared (`include/ingotdb.h`) and every call returns `IDB_ENOTIMPL` until
-its part lands; the I/O layer (`src/idb_io.h`) is built and tested.
+and one writer per store. Work in progress: tables, typed rows, transactions and the write-ahead log are built
+(`include/ingotdb.h` says which calls); sealed segments, indexes and scans come next. Formats are in `docs/format.md`.
 
 ## Build
 
@@ -12,6 +12,7 @@ make test                        # library + test suite, products in build/<conf
 make CC=gcc-15 test              # any C11 compiler; CI checks clang and gcc 15
 make MARCH=x86-64-v2 test        # the baseline target: SSE4.2/POPCNT, no AVX
 make SAN=1 test                  # AddressSanitizer + UndefinedBehaviorSanitizer
+make redproof                    # break the library one line at a time: every break must fail a test
 ```
 
 Needs a C11 compiler, make, and a POSIX system (Linux or macOS). The only dependency is IngotTS, from
@@ -25,7 +26,7 @@ On macOS with Homebrew gcc, pass the SDK: `SDKROOT=$(xcrun --show-sdk-path) make
 | Path | What |
 |---|---|
 | `include/ingotdb.h` | public C API and error codes |
-| `src/` | the library (`idb_io.*`: every file, directory, lock and map call goes through this vtable) |
+| `src/` | the library: keys, rows, schema, log, memtable, transactions; `idb_io.*` is the vtable every file call goes through |
 | `tests/` | test suites (`make test`) |
 | `docs/format.md` | on-disk format |
 | `third_party/ingotts` | IngotTS (submodule) |

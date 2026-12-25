@@ -5,7 +5,7 @@
  * @brief The I/O vtable every IngotDB file call goes through, the POSIX backend, and helpers that
  *        loop over short counts and map errno to IDB_E* codes.
  *
- * @status POSIX backend complete; nothing in the engine uses it yet (no engine code yet).
+ * @status POSIX backend complete; the store, log and LOCK files all go through it.
  * @issues IngotTS's its_shard_* calls open, write, sync and mmap files themselves, so segment and
  *         blob shard I/O does not pass through this table yet (see docs/format.md, "I/O seam").
  * @todo None
