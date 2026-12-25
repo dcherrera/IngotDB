@@ -141,18 +141,17 @@ static int deliver_commit(const idb_frame *f, pending_txn *p, idb_log_txn_cb cb,
     return cb ? cb(arg, &txn) : 0;
 }
 
-int idb_log_scan(const uint8_t *buf, size_t n, uint64_t first_seq, idb_log_txn_cb cb, void *arg,
-                 idb_log_scan_result *res)
+/* Scan frames from buf[start..n); offsets in res are from buf. */
+static int scan_from(const uint8_t *buf, size_t n, size_t start, uint64_t first_seq,
+                     idb_log_txn_cb cb, void *arg, idb_log_scan_result *res)
 {
     pending_txn pend = {0};
-    size_t off = IDB_LOG_HDR_SIZE;
+    size_t off = start;
     int rc = 0;
 
     memset(res, 0, sizeof(*res));
-    res->valid_end = IDB_LOG_HDR_SIZE;
+    res->valid_end = start;
     res->next_seq = first_seq;
-    if (n < IDB_LOG_HDR_SIZE)
-        return IDB_ECORRUPT;
     for (;;) {
         idb_frame f;
         size_t size = 0;
@@ -181,4 +180,22 @@ int idb_log_scan(const uint8_t *buf, size_t n, uint64_t first_seq, idb_log_txn_c
     free(pend.frames);
     res->torn = res->valid_end < n;
     return rc;
+}
+
+int idb_log_scan(const uint8_t *buf, size_t n, uint64_t first_seq, idb_log_txn_cb cb, void *arg,
+                 idb_log_scan_result *res)
+{
+    if (n < IDB_LOG_HDR_SIZE) {
+        memset(res, 0, sizeof(*res));
+        res->valid_end = IDB_LOG_HDR_SIZE;
+        res->next_seq = first_seq;
+        return IDB_ECORRUPT;
+    }
+    return scan_from(buf, n, IDB_LOG_HDR_SIZE, first_seq, cb, arg, res);
+}
+
+int idb_log_scan_tail(const uint8_t *buf, size_t n, uint64_t next_seq, idb_log_txn_cb cb,
+                      void *arg, idb_log_scan_result *res)
+{
+    return scan_from(buf, n, 0, next_seq, cb, arg, res);
 }

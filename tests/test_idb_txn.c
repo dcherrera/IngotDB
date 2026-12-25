@@ -79,9 +79,10 @@ static void opening(void)
     CHECK(db != NULL);
     if (!db)
         return;
-    /* one writer handle per store; read-only handles may join */
+    /* LOCK is taken per write transaction, so a second writable handle opens (test_idb_lock) */
     o.reserved[0] = NULL;
-    CHECK_EQ_INT(idb_open(DIR, &o, &db2, NULL, 0), IDB_EBUSY);
+    CHECK_EQ_INT(idb_open(DIR, &o, &db2, NULL, 0), 0);
+    idb_close(db2);
     ro = open_db(DIR, IDB_OPEN_READONLY, NULL, 0);
     CHECK(ro != NULL);
     make_tables(db);

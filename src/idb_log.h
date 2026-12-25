@@ -100,4 +100,12 @@ typedef struct {
 int idb_log_scan(const uint8_t *buf, size_t n, uint64_t first_seq, idb_log_txn_cb cb, void *arg,
                  idb_log_scan_result *res);
 
+/**
+ * The same rules over frames that continue a log: buf[0..n) holds the bytes from a transaction
+ * boundary on (no header), next_seq is the seq the first transaction there must have. Offsets in
+ * res are from buf. Refresh uses it to read only what a log gained since the last read.
+ */
+int idb_log_scan_tail(const uint8_t *buf, size_t n, uint64_t next_seq, idb_log_txn_cb cb,
+                      void *arg, idb_log_scan_result *res);
+
 #endif /* IDB_LOG_H */

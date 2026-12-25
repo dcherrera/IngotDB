@@ -52,7 +52,9 @@ m() {
 		return
 	fi
 	mkdir -p "$dir/build/test-tmp"
-	if (cd "$dir" && "build/$(basename "$CC")/tests/$test" >test.log 2>&1); then
+	launch=""
+	case $test in *multiproc) launch=tests/run_capped.sh ;; esac
+	if (cd "$dir" && $launch "build/$(basename "$CC")/tests/$test" >test.log 2>&1); then
 		echo "MISSED  $name: $test passed with the mutant"
 		missed=$((missed + 1))
 	else
@@ -80,12 +82,14 @@ m log_no_frame_count src/idb_log.c test_idb_log \
 	's/if (idb_load_u32le(f->payload + 24) != (uint32_t)p->n)/if (0)/'
 m log_keeps_uncommitted src/idb_log.c test_idb_recover \
 	's/rc = pending_add(&pend, &f);/rc = pending_add(\&pend, \&f); res->valid_end = off;/'
-m log_no_torn_truncate src/idb_db.c test_idb_recover \
-	's/if (res.torn && !ro) {/if (0) {/'
-m log_no_torn_truncate_txn src/idb_db.c test_idb_txn \
-	's/if (res.torn && !ro) {/if (0) {/'
+m log_no_torn_truncate src/idb_refresh.c test_idb_recover \
+	's/if (torn \&\& writer) {/if (0 \&\& writer) {/'
+m log_no_torn_truncate_txn src/idb_refresh.c test_idb_txn \
+	's/if (torn \&\& writer) {/if (0 \&\& writer) {/'
+m log_no_torn_truncate_refresh src/idb_refresh.c test_idb_refresh \
+	's/if (torn \&\& writer) {/if (0 \&\& writer) {/'
 m log_no_sync src/idb_txn.c test_idb_txn \
-	's/        return io->fdatasync(io->ctx, db->log_fd);/        return 0;/'
+	's/        return io->fdatasync(io->ctx, log_fd);/        return 0;/'
 m commit_no_clock src/idb_txn.c test_idb_txn \
 	's/idb_log_commit(&b, seq, idb_wall_us(),/idb_log_commit(\&b, seq, 0,/'
 # transactions
@@ -113,6 +117,58 @@ m write_temps_pile_up src/idb_txn.c test_idb_txn \
 	's/idb_arena_reset(&t->work);/;/'
 m auto_key_no_bump src/idb_txn.c test_idb_txn \
 	's/key->i <= counter_now(t, tab))/1)/'
+
+# locking (spec §12)
+m no_lock_in_write_txn src/idb_txn.c test_idb_multiproc \
+	's/rc = idb_lock_take(db->io, db->lock_fd\[IDB_LOCK_WRITE\], deadline);/rc = (int)(0 * deadline);/'
+m no_lock_in_write_txn_lock src/idb_txn.c test_idb_lock \
+	's/rc = idb_lock_take(db->io, db->lock_fd\[IDB_LOCK_WRITE\], deadline);/rc = (int)(0 * deadline);/'
+m lock_never_released src/idb_txn.c test_idb_lock \
+	's/idb_lock_release(db->io, db->lock_fd\[IDB_LOCK_WRITE\]);/;/'
+m lock_no_wait src/idb_lock.c test_idb_lock \
+	's/        if (left <= 0)/        if (1)/'
+m no_remote_check src/idb_db.c test_idb_lock \
+	's/rc = idb_lock_check_local(io, db->dir);/rc = 0;/'
+# manifest (spec §7.3, §11)
+m manifest_no_hash src/idb_manifest.c test_idb_manifest \
+	's/if (idb_load_u64le(p + n - 8) != idb_xxh64(p, n - 8, 0))/if (0)/'
+m manifest_no_rules src/idb_manifest.c test_idb_manifest \
+	's/        rc = check_rules(m);/        rc = 0 * check_rules(m);/'
+m manifest_no_dir_fsync src/idb_manifest.c test_idb_manifest \
+	's/rc = io->sync_dir(io->ctx, dir); \/\* MANIFEST/rc = 0; \/* MANIFEST/'
+m current_no_dir_fsync src/idb_manifest.c test_idb_manifest \
+	's/        rc = io->sync_dir(io->ctx, dir);$/        rc = 0;/'
+m manifest_no_file_fsync src/idb_manifest.c test_idb_manifest \
+	's/rc = full ? io->full_fsync(io->ctx, fd) : io->fsync(io->ctx, fd);/rc = 0 * full;/'
+m manifests_never_deleted src/idb_manifest.c test_idb_manifest \
+	's/            io->unlink(io->ctx, path); \/\* no sync/            (void)path; \/* no sync/'
+m current_loose_parse src/idb_manifest.c test_idb_manifest \
+	's/    if (g < 1 || strlen(want) != n - 1 || memcmp(want, text, n - 1) != 0)/    if (g < 1)/'
+# refresh and catch-up (spec §9.2, §8.1 step 2)
+m no_catch_up src/idb_txn.c test_idb_multiproc \
+	's/        rc = idb_refresh(db, 1);/        rc = 0;/'
+m no_catch_up_lock src/idb_txn.c test_idb_lock \
+	's/        rc = idb_refresh(db, 1);/        rc = 0;/'
+m reader_no_refresh src/idb_txn.c test_idb_refresh \
+	's/        rc = idb_refresh(db, 0);/        rc = 0;/'
+m stale_manifest src/idb_refresh.c test_idb_refresh \
+	's/    if (current_moved(db, \&rc))/    if (db->cur_fd < 0 \&\& current_moved(db, \&rc))/'
+m reader_cuts_tail src/idb_refresh.c test_idb_refresh \
+	's/if (torn \&\& writer) {/if (torn + 0 * writer) {/'
+m frozen_torn_accepted src/idb_refresh.c test_idb_refresh \
+	's/            if (torn)$/            if (0)/'
+m log_gap_accepted src/idb_refresh.c test_idb_refresh \
+	's/            if (s->first_seq != db->last_seq + 1)/            if (0)/'
+m log_dropped_accepted src/idb_refresh.c test_idb_refresh \
+	's/        if (l->number != db->logs\[i\].number || l->first_seq != db->logs\[i\].first_seq ||/        if ((0 \&\& l->number) ||/'
+m gen_back_accepted src/idb_refresh.c test_idb_refresh \
+	's/    else if (m.gen < db->man.gen)/    else if (0)/'
+m freeze_no_old_sync src/idb_refresh.c test_idb_refresh \
+	's/        rc = sync_file(db, db->log_fd); /        rc = 0; /'
+m freeze_no_log_dir_sync src/idb_refresh.c test_idb_refresh \
+	's/        rc = io->sync_dir(io->ctx, path);/        rc = 0;/'
+m never_freeze src/idb_refresh.c test_idb_refresh \
+	's/    else if (db->log_end >= db->log_limit) {/    else if (0) {/'
 
 echo "redproof: $caught caught, $missed missed, $stale stale or broken"
 [ "$missed" -eq 0 ] && [ "$stale" -eq 0 ]
