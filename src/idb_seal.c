@@ -334,7 +334,7 @@ static int install(idb *db, const fold_t *f, uint64_t number, uint64_t seq_hi,
                    const idb_seg_info *info, int *installed)
 {
     idb_manifest m = {0};
-    int rc = idb_write_begin(db);
+    int rc = idb_write_begin(db, 1);
 
     *installed = 0;
     if (rc)

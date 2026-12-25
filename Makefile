@@ -71,6 +71,7 @@ IDB_OBJ := $(addprefix $(B)/,$(IDB_SRC:.c=.o))
 
 TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_idb_row test_idb_log test_idb_mem test_idb_txn test_idb_recover test_idb_diff test_idb_threads test_fts_unicode61 \
          test_idb_lock test_idb_manifest test_idb_refresh test_idb_multiproc \
+         test_idb_cache test_idb_seg test_idb_seal test_idb_iter test_idb_index \
          test_sql_tok test_sql_parse test_sql_features test_sql_golden test_sql_expr test_sql_value
 TEST_BINS := $(addprefix $(B)/tests/,$(TESTS))
 # Test tools: built with the tests, not run by make test.

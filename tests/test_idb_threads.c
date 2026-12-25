@@ -4,7 +4,8 @@
  * @file test_idb_threads.c
  * @brief Threads on one handle: a writer moves money between accounts while 3 reader threads
  *        (a fixed count) sum every account in their own snapshots. Every snapshot's total must
- *        be the starting total, and each reader's snapshot seq must never go backwards.
+ *        be the starting total, and each reader's snapshot seq must never go backwards. The
+ *        log freezes every 4 KiB, so the handle's seal thread swaps views under the readers.
  *
  * @status Active
  * @issues None
@@ -16,7 +17,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 
-#include "ingotdb.h"
+#include "idb_internal.h"
 #include "test_rng.h"
 
 #define ACCOUNTS 10
@@ -115,6 +116,7 @@ IDB_TEST_MAIN("test_idb_threads")
     CHECK_EQ_INT(idb_open(dir, &o, &DB, NULL, 0), 0);
     if (!DB)
         return 1;
+    DB->log_limit = 4096;
     CHECK_EQ_INT(idb_table_create(DB, &def), 0);
     CHECK_EQ_INT(idb_begin(DB, IDB_WRITE, &t), 0);
     for (int a = 0; a < ACCOUNTS; a++) {
@@ -137,7 +139,9 @@ IDB_TEST_MAIN("test_idb_threads")
     }
     CHECK_EQ_INT(failed, 0);
     CHECK(snaps > READERS);
-    printf("threads: %d transfers, %ld reader snapshots\n", TRANSFERS, snaps);
+    CHECK(DB->seals > 0 && DB->seal_error == 0);
+    printf("threads: %d transfers, %ld reader snapshots, %llu seals\n", TRANSFERS, snaps,
+           (unsigned long long)DB->seals);
     idb_close(DB);
     return 0;
 }

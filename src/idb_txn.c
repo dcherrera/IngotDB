@@ -50,10 +50,10 @@ static void txn_free(idb_txn *t)
 }
 
 /* Writer slot, then LOCK, then catch-up (spec §8.1 steps 1-2), all within lock_timeout_ms. */
-int idb_write_begin(idb *db)
+int idb_write_begin(idb *db, int prio)
 {
     int64_t deadline = idb_lock_deadline(db->lock_timeout_ms);
-    int rc = idb_writer_acquire(db);
+    int rc = idb_writer_acquire(db, prio);
 
     if (rc)
         return rc;
@@ -92,7 +92,7 @@ int idb_begin(idb *db, int mode, idb_txn **out)
     t->work.chunk_size = 16384;
     if (mode == IDB_WRITE) {
         t->overlay = idb_mem_new();
-        rc = t->overlay ? idb_write_begin(db) : IDB_ENOMEM;
+        rc = t->overlay ? idb_write_begin(db, 0) : IDB_ENOMEM;
     } else {
         rc = idb_refresh(db, 0);
     }

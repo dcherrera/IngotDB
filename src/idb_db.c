@@ -98,7 +98,7 @@ int idb_log_path(char *out, size_t cap, const char *dir, uint64_t number)
     return n > 0 && (size_t)n < cap ? 0 : IDB_EARG;
 }
 
-int idb_writer_acquire(idb *db)
+int idb_writer_acquire(idb *db, int prio)
 {
     int ms = db->lock_timeout_ms == 0 ? IDB_DEFAULT_LOCK_MS : db->lock_timeout_ms;
     struct timespec until;
@@ -114,10 +114,13 @@ int idb_writer_acquire(idb *db)
         }
     }
     pthread_mutex_lock(&db->wmu);
-    while (db->writer_busy && rc == 0) {
+    db->prio_waiting += prio;
+    /* a waiting seal install goes first: a busy writer thread never starves it */
+    while ((db->writer_busy || (!prio && db->prio_waiting)) && rc == 0) {
         if (ms < 0 || pthread_cond_timedwait(&db->wcv, &db->wmu, &until) == ETIMEDOUT)
-            rc = db->writer_busy ? IDB_EBUSY : 0;
+            rc = db->writer_busy || (!prio && db->prio_waiting) ? IDB_EBUSY : 0;
     }
+    db->prio_waiting -= prio;
     if (rc == 0)
         db->writer_busy = 1;
     pthread_mutex_unlock(&db->wmu);
@@ -128,7 +131,7 @@ void idb_writer_release(idb *db)
 {
     pthread_mutex_lock(&db->wmu);
     db->writer_busy = 0;
-    pthread_cond_signal(&db->wcv);
+    pthread_cond_broadcast(&db->wcv); /* the seal and the writers wait on one condition */
     pthread_mutex_unlock(&db->wmu);
 }
 

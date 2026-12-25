@@ -112,6 +112,7 @@ struct idb {
     pthread_mutex_t wmu;
     pthread_cond_t wcv;
     int writer_busy;
+    int prio_waiting;      /* seal installs waiting for the slot */
     int failed;            /* the error that failed the handle for writes, or 0 */
 
     /* sealing (idb_seal.c): one background thread per writable handle, started on demand */
@@ -149,8 +150,9 @@ int64_t *idb_counter_find(idb_counters *c, uint64_t table_id);
 int idb_counter_set(idb_counters *c, uint64_t table_id, int64_t last);
 /** Wall clock in microseconds since the epoch. */
 uint64_t idb_wall_us(void);
-/** Take / release the handle's writer slot (waits up to lock_timeout_ms; IDB_EBUSY). */
-int idb_writer_acquire(idb *db);
+/** Take / release the handle's writer slot (waits up to lock_timeout_ms; IDB_EBUSY). prio =
+ *  a seal install: it goes ahead of writers waiting for the slot. */
+int idb_writer_acquire(idb *db, int prio);
 void idb_writer_release(idb *db);
 /** Apply one committed transaction's frames to the store's state (replay and commit). The
  *  caller holds rw exclusively. */
@@ -173,8 +175,9 @@ int idb_refresh_committed(idb *db, const idb_log_txn *txn, uint64_t off, uint64_
 void idb_refresh_close(idb *db);
 
 /* idb_txn.c */
-/** Writer slot, then LOCK, then catch-up (spec §8.1 steps 1-2). @return 0 or IDB_E* */
-int idb_write_begin(idb *db);
+/** Writer slot, then LOCK, then catch-up (spec §8.1 steps 1-2). prio: as idb_writer_acquire.
+ *  @return 0 or IDB_E* */
+int idb_write_begin(idb *db, int prio);
 /** Release LOCK, then the writer slot. */
 void idb_write_end(idb *db);
 

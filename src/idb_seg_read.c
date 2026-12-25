@@ -397,10 +397,13 @@ int idb_seg_cur_seek(idb_seg_cur *c, idb_seg *s, const uint8_t *key, size_t klen
     rc = cur_load(c, blk < 0 ? 0 : (uint32_t)blk);
     if (rc || !c->b)
         return rc;
-    c->i = key ? idb_seg_block_seek(c->b, key, klen, seq) : 0;
-    if (c->i == idb_seg_block_nrec(c->b)) { /* everything here is below: the next block */
+    /* a key's versions can span blocks (several may even start with it): search on until
+     * a block holds a record at or past (key, seq) */
+    while ((c->i = key ? idb_seg_block_seek(c->b, key, klen, seq) : 0) ==
+           idb_seg_block_nrec(c->b)) {
         rc = cur_load(c, c->blk + 1);
-        c->i = 0;
+        if (rc || !c->b)
+            break;
     }
     return rc;
 }
