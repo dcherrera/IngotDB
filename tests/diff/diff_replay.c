@@ -304,8 +304,12 @@ static void ev_open(replay *rp)
         diff_map_put(&rp->files, file, f);
     }
     char *seed = diff_map_get(&rp->seeds, file);
-    if (f->open == 0 && (first || seed)) {
-        /* a first use, or a seed: the file starts from nothing (then the seed's content) */
+    size_t nn;
+    const char *mark = diff_corpus_field(&rp->cp, 5, &nn);
+    int fresh = mark && strcmp(mark, "new") == 0; /* the recording found the file absent or empty */
+    if (f->open == 0 && (first || seed || fresh)) {
+        /* a first use, a seed, or a file the recording found gone: the file starts from nothing
+         * (then the seed's content) */
         for (int i = 0; i < 2; i++) {
             char p[1100];
             file_path(rp, i, file, p, sizeof p);

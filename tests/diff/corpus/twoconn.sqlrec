@@ -1,7 +1,7 @@
 sqlrec	1
 # Two connections on one WAL file: upsert, INSERT OR IGNORE as a lock, AUTOINCREMENT, subqueries,
 # NOT IN with a NULL, CASE, GROUP BY/HAVING, UNION ALL, a seeded second database, and close vs
-# close_v2 with a live statement.
+# close_v2 with a live statement, and a file the recording found deleted (open ... new).
 meta	store	synthetic-queue
 meta	platform	darwin
 meta	now	1767225600000
@@ -85,5 +85,11 @@ prep	z	zs	-	0	SELECT count(*) FROM kv
 close	z	0	v2
 step	zs	100	i2
 final	zs	0
+open	n1	f9	6	0	new
+exec	n1	-	0	CREATE TABLE t9(x); INSERT INTO t9 VALUES (1)
+close	n1	0
+open	n2	f9	6	0	new
+exec	n2	-	0	CREATE TABLE t9(x)
+close	n2	0
 close	r	0
 close	w	0

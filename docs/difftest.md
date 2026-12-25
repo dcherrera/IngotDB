@@ -69,7 +69,7 @@ databases.
 | Event | Fields after the keyword | Call |
 |---|---|---|
 | `meta` | key, value | `store`, `source`, `platform` (`darwin`/`linux`), `sqlite` (library version), `now` (unix ms) |
-| `open` | conn, file, flags, rc | `sqlite3_open_v2` (`sqlite3_open` = flags 6) |
+| `open` | conn, file, flags, rc[, `new`] | `sqlite3_open_v2` (`sqlite3_open` = flags 6); `new`: the file was absent or empty (a program may delete a database between opens), so the replay starts it empty when no replay connection holds it |
 | `close` | conn, rc[, `v2`] | `sqlite3_close`, or `sqlite3_close_v2` when marked `v2` (its close completes after the last finalize; a plain close with live statements fails BUSY and the connection stays open) |
 | `prep` | conn, stmt, site, rc, sql | `sqlite3_prepare_v2`; `site` is `file:line` of the call; `sql` is the text the statement consumed |
 | `bind` | stmt, index, value, rc | `sqlite3_bind_*` |

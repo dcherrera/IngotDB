@@ -40,7 +40,7 @@ check pert-reorder orderdep -a sqlite -b pert-reorder "$CORPUS"/*.sqlrec
 check dump-caught red --dump txn -a sqlite -b pert-lower "$CORPUS"/dumponly.sqlrec
 check dump-off green --dump none -a sqlite -b pert-lower "$CORPUS"/dumponly.sqlrec
 check clock-pinned green --strict-fidelity "$CORPUS"/clock.sqlrec
-check seed-rule green --strict-fidelity "$CORPUS"/twoconn.sqlrec
+check seed-and-new-file green --strict-fidelity "$CORPUS"/twoconn.sqlrec
 check clock-unpinned red --strict-fidelity --no-clock-pin "$CORPUS"/clock.sqlrec
 
 if [ $fail -ne 0 ]; then
