@@ -6,7 +6,7 @@
  *        and manifest, the lock files, the first refresh (replay of every committed
  *        transaction), and applying a transaction's frames to the in-memory state.
  *
- * @status Complete for stores without segments.
+ * @status Complete
  * @issues None
  * @todo None
  *
@@ -98,7 +98,7 @@ int idb_log_path(char *out, size_t cap, const char *dir, uint64_t number)
     return n > 0 && (size_t)n < cap ? 0 : IDB_EARG;
 }
 
-int idb_writer_acquire(idb *db)
+int idb_writer_acquire(idb *db, int prio)
 {
     int ms = db->lock_timeout_ms == 0 ? IDB_DEFAULT_LOCK_MS : db->lock_timeout_ms;
     struct timespec until;
@@ -114,10 +114,13 @@ int idb_writer_acquire(idb *db)
         }
     }
     pthread_mutex_lock(&db->wmu);
-    while (db->writer_busy && rc == 0) {
+    db->prio_waiting += prio;
+    /* a waiting seal install goes first: a busy writer thread never starves it */
+    while ((db->writer_busy || (!prio && db->prio_waiting)) && rc == 0) {
         if (ms < 0 || pthread_cond_timedwait(&db->wcv, &db->wmu, &until) == ETIMEDOUT)
-            rc = db->writer_busy ? IDB_EBUSY : 0;
+            rc = db->writer_busy || (!prio && db->prio_waiting) ? IDB_EBUSY : 0;
     }
+    db->prio_waiting -= prio;
     if (rc == 0)
         db->writer_busy = 1;
     pthread_mutex_unlock(&db->wmu);
@@ -128,7 +131,7 @@ void idb_writer_release(idb *db)
 {
     pthread_mutex_lock(&db->wmu);
     db->writer_busy = 0;
-    pthread_cond_signal(&db->wcv);
+    pthread_cond_broadcast(&db->wcv); /* the seal and the writers wait on one condition */
     pthread_mutex_unlock(&db->wmu);
 }
 
@@ -158,11 +161,11 @@ static int apply_row_frame(idb *db, const idb_frame *f)
 
     if (split_keyed(f, &key, &klen, &rest, &rlen) != 0)
         return IDB_ECORRUPT;
-    if (idb_key_get_id(key, klen, &id) == 0 || !idb_schema_table_by_id(db->schema, id))
-        return IDB_ECORRUPT;
+    if (idb_key_get_id(key, klen, &id) == 0 || !idb_schema_owner(db->schema, id, NULL))
+        return IDB_ECORRUPT; /* a key of no table or index */
     if ((kind == IDB_VK_TOMB) != (rlen == 0))
         return IDB_ECORRUPT;
-    return idb_mem_add(db->mem, key, klen, f->seq, kind, rest, rlen);
+    return idb_mem_add(db->view->mem, key, klen, f->seq, kind, rest, rlen);
 }
 
 static int apply_schema_frame(idb *db, const idb_frame *f)
@@ -437,6 +440,7 @@ static int check_opts(const idb_opts *o)
 static idb *new_handle(const char *dir, const idb_opts *o)
 {
     idb *db = calloc(1, sizeof(*db));
+    idb_mem *mem;
 
     if (!db)
         return NULL;
@@ -445,16 +449,24 @@ static idb *new_handle(const char *dir, const idb_opts *o)
     db->sync = o && o->sync ? o->sync : IDB_SYNC_DATA;
     db->lock_timeout_ms = o ? o->lock_timeout_ms : 0;
     db->log_limit = IDB_LOG_FREEZE_BYTES;
+    db->log_age_us = IDB_LOG_FREEZE_AGE_US;
+    db->seal_auto = idb_seal_default;
     db->log_fd = db->cur_fd = -1;
     for (int i = 0; i < IDB_LOCK_COUNT; i++)
         db->lock_fd[i] = -1;
     db->dir = malloc(strlen(dir) + 1);
-    db->mem = idb_mem_new();
+    mem = idb_mem_new();
+    db->view = mem ? idb_view_new(mem, 1) : NULL;
     db->schema = idb_schema_new();
-    if (!db->dir || !db->mem || !db->schema) {
+    db->cache = idb_cache_new(o ? o->cache_bytes : 0);
+    if (!db->dir || !db->view || !db->schema || !db->cache) {
         free(db->dir);
-        idb_mem_free(db->mem);
+        if (db->view)
+            idb_view_unref(db->view);
+        else
+            idb_mem_free(mem);
         idb_schema_free(db->schema);
+        idb_cache_free(db->cache);
         free(db);
         return NULL;
     }
@@ -463,6 +475,9 @@ static idb *new_handle(const char *dir, const idb_opts *o)
     pthread_mutex_init(&db->wmu, NULL);
     pthread_cond_init(&db->wcv, NULL);
     pthread_mutex_init(&db->rmu, NULL);
+    pthread_mutex_init(&db->smu, NULL);
+    pthread_cond_init(&db->scv, NULL);
+    pthread_mutex_init(&db->sealmu, NULL);
     return db;
 }
 
@@ -510,6 +525,8 @@ static int first_refresh(idb *db)
         return idb_refresh(db, 0);
     rc = idb_refresh(db, 1);
     idb_lock_release(db->io, fd);
+    if (rc == 0 && db->man.nlogs > 1)
+        idb_seal_kick(db); /* frozen logs a crashed or closed process left unsealed */
     return rc;
 }
 
@@ -565,18 +582,23 @@ void idb_close(idb *db)
 {
     if (!db)
         return;
+    idb_seal_stop(db);
     idb_refresh_close(db);
     for (int i = 0; i < IDB_LOCK_COUNT; i++) {
         if (db->lock_fd[i] >= 0)
             db->io->close(db->io->ctx, db->lock_fd[i]); /* releases any flock */
     }
-    idb_mem_free(db->mem);
+    idb_view_unref(db->view);
+    idb_cache_free(db->cache); /* after the last segment unpins its blocks */
     idb_schema_free(db->schema);
     free(db->counters.v);
     pthread_rwlock_destroy(&db->rw);
     pthread_mutex_destroy(&db->wmu);
     pthread_cond_destroy(&db->wcv);
     pthread_mutex_destroy(&db->rmu);
+    pthread_mutex_destroy(&db->smu);
+    pthread_cond_destroy(&db->scv);
+    pthread_mutex_destroy(&db->sealmu);
     free(db->dir);
     free(db);
 }

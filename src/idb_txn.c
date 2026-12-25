@@ -2,11 +2,12 @@
 /* Copyright (C) 2026 David (Corey) Herrera */
 /**
  * @file idb_txn.c
- * @brief Implementation of transactions and the row calls on the memtable: begin, commit,
- *        rollback, get, put, put_new, update, append, delete, next_id, and the schema calls
- *        (idb_table_create, idb_column_add) as one-change write transactions.
+ * @brief Implementation of transactions and the row calls: begin, commit, rollback, get, put,
+ *        put_new, update, append, delete, next_id, and the schema calls (idb_table_create,
+ *        idb_column_add) as one-change write transactions. Reads go through idb_read.c (overlay,
+ *        memtable, segments); row writes keep the table's indexes in step (idb_index.c).
  *
- * @status Complete over the memtable (no segments yet).
+ * @status Complete
  * @issues None
  * @todo None
  *
@@ -26,8 +27,7 @@
 
 /* ---- transaction objects ---- */
 
-/* Release LOCK, then the writer slot. */
-static void end_write(idb *db)
+void idb_write_end(idb *db)
 {
     if (db->have_lock) {
         db->have_lock = 0;
@@ -41,19 +41,19 @@ static void txn_free(idb_txn *t)
     idb_arena_free(&t->scratch);
     idb_arena_free(&t->work);
     idb_mem_free(t->overlay);
+    idb_view_unref(t->view);
     free(t->counters.v);
     idb_schema_free(t->new_schema);
     idb_buf_free(&t->kbuf);
     idb_buf_free(&t->vbuf);
-    free(t->apps);
     free(t);
 }
 
 /* Writer slot, then LOCK, then catch-up (spec §8.1 steps 1-2), all within lock_timeout_ms. */
-static int begin_write(idb *db)
+int idb_write_begin(idb *db, int prio)
 {
     int64_t deadline = idb_lock_deadline(db->lock_timeout_ms);
-    int rc = idb_writer_acquire(db);
+    int rc = idb_writer_acquire(db, prio);
 
     if (rc)
         return rc;
@@ -65,7 +65,7 @@ static int begin_write(idb *db)
         db->have_lock = 1;
         rc = idb_refresh(db, 1);
         if (rc)
-            end_write(db);
+            idb_write_end(db);
     } else {
         idb_writer_release(db);
     }
@@ -92,7 +92,7 @@ int idb_begin(idb *db, int mode, idb_txn **out)
     t->work.chunk_size = 16384;
     if (mode == IDB_WRITE) {
         t->overlay = idb_mem_new();
-        rc = t->overlay ? begin_write(db) : IDB_ENOMEM;
+        rc = t->overlay ? idb_write_begin(db, 0) : IDB_ENOMEM;
     } else {
         rc = idb_refresh(db, 0);
     }
@@ -103,6 +103,8 @@ int idb_begin(idb *db, int mode, idb_txn **out)
     pthread_rwlock_rdlock(&db->rw);
     t->snap = db->last_seq;
     t->schema = db->schema;
+    t->view = db->view;
+    idb_view_ref(t->view);
     pthread_rwlock_unlock(&db->rw);
     *out = t;
     return 0;
@@ -113,58 +115,34 @@ void idb_rollback(idb_txn *t)
     if (!t)
         return;
     if (t->mode == IDB_WRITE)
-        end_write(t->db);
+        idb_write_end(t->db);
     txn_free(t);
 }
 
 /* ---- lookups ---- */
 
-static int push_app(idb_txn *t, const idb_mem_rec *r)
+/*
+ * Look up the encoded key as t sees it. With row != NULL the full row (tab->ncols values) is
+ * built there, its bytes in arena a; *res (may be NULL) gets the versions found. @return 1
+ * found, 0 not, or < 0
+ */
+static int lookup_res(idb_txn *t, const idb_stable *tab, const uint8_t *key, size_t klen,
+                      idb_val *row, idb_arena *a, idb_resolved *res)
 {
-    if (t->napps == t->capapps) {
-        int cap = t->capapps ? t->capapps * 2 : 16;
-        const idb_mem_rec **a = realloc((void *)t->apps, (size_t)cap * sizeof(*a));
+    idb_resolved local;
+    idb_resolved *r = res ? res : &local;
+    int rc = idb_read_point(t, key, klen, r, a);
 
-        if (!a)
-            return IDB_ENOMEM;
-        t->apps = a;
-        t->capapps = cap;
-    }
-    t->apps[t->napps++] = r;
-    return 0;
+    if (rc <= 0 || !row)
+        return rc;
+    rc = idb_read_row(tab, key, klen, r, row, a);
+    return rc ? rc : 1;
 }
 
-/*
- * From it (at the first record >= (key, snap)), gather key's versions visible at snap: *base =
- * the PUT under them (NULL if deleted or absent), t->apps = APPEND versions above it, newest
- * first. With to_next_key, leaves it at the next key's first record. Caller holds db->rw.
- * @return 1 found, 0 not, IDB_ECORRUPT (appends with no row below) or IDB_ENOMEM
- */
-static int gather(idb_txn *t, idb_mem_it *it, const uint8_t *key, size_t klen, uint64_t snap,
-                  const idb_mem_rec **base, int to_next_key)
+static int lookup(idb_txn *t, const idb_stable *tab, const uint8_t *key, size_t klen,
+                  idb_val *row, idb_arena *a)
 {
-    const idb_mem_rec *r;
-    int done = 0;
-
-    *base = NULL;
-    t->napps = 0;
-    for (; (r = idb_mem_rec_at(it)) && idb_key_cmp(r->key, r->klen, key, klen) == 0;
-         idb_mem_next(it)) {
-        if (r->seq > snap || done)
-            continue;
-        if (r->kind == IDB_VK_APPEND) {
-            if (push_app(t, r) != 0)
-                return IDB_ENOMEM;
-            continue;
-        }
-        *base = r->kind == IDB_VK_PUT ? r : NULL;
-        done = 1;
-        if (!to_next_key)
-            break;
-    }
-    if (!*base && t->napps)
-        return IDB_ECORRUPT;
-    return *base != NULL;
+    return lookup_res(t, tab, key, klen, row, a, NULL);
 }
 
 /* The overlay's version of key (write transactions), or NULL. */
@@ -173,77 +151,9 @@ static const idb_mem_rec *overlay_rec(const idb_txn *t, const uint8_t *key, size
     idb_mem_it it;
     const idb_mem_rec *r;
 
-    if (!t->overlay)
-        return NULL;
     idb_mem_seek(t->overlay, &it, key, klen, UINT64_MAX);
     r = idb_mem_rec_at(&it);
     return r && idb_key_cmp(r->key, r->klen, key, klen) == 0 ? r : NULL;
-}
-
-/* Decode key + base + appends (oldest first) into row[0..tab->ncols), in arena a. */
-static int materialize(idb_txn *t, const idb_stable *tab, const uint8_t *key, size_t klen,
-                       const idb_mem_rec *base, const idb_mem_rec *top_app, idb_val *row,
-                       idb_arena *a)
-{
-    int types[IDB_KEY_MAXCOLS], napps = t->napps + (top_app != NULL);
-    const uint8_t **recs = NULL;
-    size_t *lens = NULL;
-    uint64_t id;
-    int rc;
-
-    for (int c = 0; c < tab->nkey; c++)
-        types[c] = tab->cols[c].type;
-    rc = idb_key_decode(key, klen, &id, types, row, tab->nkey, a);
-    if (rc == 0)
-        rc = idb_row_decode(tab, base->val, base->vlen, row);
-    if (rc || napps == 0)
-        return rc ? IDB_ECORRUPT : 0;
-    recs = idb_arena_alloc(a, (size_t)napps * sizeof(*recs));
-    lens = idb_arena_alloc(a, (size_t)napps * sizeof(*lens));
-    if (!recs || !lens)
-        return IDB_ENOMEM;
-    for (int i = 0; i < t->napps; i++) {
-        recs[i] = t->apps[t->napps - 1 - i]->val;
-        lens[i] = t->apps[t->napps - 1 - i]->vlen;
-    }
-    if (top_app) {
-        recs[napps - 1] = top_app->val;
-        lens[napps - 1] = top_app->vlen;
-    }
-    return idb_row_apply_appends(tab, row, recs, lens, napps, a);
-}
-
-/*
- * Look up the encoded key in the overlay, then the memtable at the snapshot. With row != NULL
- * the full row (tab->ncols values) is built there, its bytes in arena a. @return 1 found, 0
- * not, or < 0
- */
-static int lookup(idb_txn *t, const idb_stable *tab, const uint8_t *key, size_t klen,
-                  idb_val *row, idb_arena *a)
-{
-    const idb_mem_rec *ov = overlay_rec(t, key, klen), *base = NULL, *top = NULL;
-    idb_mem_it it;
-    int rc;
-
-    if (ov && ov->kind == IDB_VK_TOMB)
-        return 0;
-    if (ov && ov->kind == IDB_VK_PUT) {
-        t->napps = 0;
-        base = ov;
-        rc = 1;
-    } else {
-        top = ov; /* an APPEND overlay version sits on the committed row */
-        pthread_rwlock_rdlock(&t->db->rw);
-        idb_mem_seek(t->db->mem, &it, key, klen, t->snap);
-        rc = gather(t, &it, key, klen, t->snap, &base, 0);
-        pthread_rwlock_unlock(&t->db->rw);
-        if (rc == 0 && top)
-            rc = IDB_ECORRUPT;
-    }
-    if (rc <= 0 || !row)
-        return rc;
-    rc = materialize(t, tab, key, klen, base, top, row, a);
-    return rc ? rc : 1;
 }
 
 /* ---- argument checks shared by the row calls ---- */
@@ -278,6 +188,8 @@ static int overlay_put(idb_txn *t, int kind, const idb_buf *val)
 
     if (t->kbuf.failed || (val && val->failed))
         return IDB_ENOMEM;
+    if (t->kbuf.len + (val ? val->len : 0) + 32 > IDB_SEG_REC_MAX)
+        return IDB_EARG; /* a version must fit one segment block (blob extents: Phase 5) */
     rc = idb_mem_add(t->overlay, t->kbuf.p, t->kbuf.len, t->snap + 1, kind,
                      val ? val->p : NULL, val ? val->len : 0);
     if (rc == 0)
@@ -341,7 +253,7 @@ static int bump_counter(idb_txn *t, const idb_stable *tab, const idb_val *key)
 static int put_row(idb_txn *t, const char *table, const idb_val *row, int ncols, int must_new)
 {
     const idb_stable *tab;
-    idb_val *full;
+    idb_val *full, *old = NULL;
     int rc = want_table(t, table, 1, &tab);
 
     if (rc)
@@ -364,14 +276,21 @@ static int put_row(idb_txn *t, const char *table, const idb_val *row, int ncols,
     rc = encode_key(t, tab, full);
     if (rc)
         return rc;
-    if (must_new) {
-        rc = lookup(t, tab, t->kbuf.p, t->kbuf.len, NULL, NULL);
-        if (rc)
+    if (must_new || tab->nidx) {
+        old = tab->nidx ? idb_arena_alloc(&t->work, (size_t)tab->ncols * sizeof(*old)) : NULL;
+        if (tab->nidx && !old)
+            return IDB_ENOMEM;
+        rc = lookup(t, tab, t->kbuf.p, t->kbuf.len, old, &t->work);
+        if (rc < 0 || (rc > 0 && must_new))
             return rc > 0 ? IDB_EEXIST : rc;
+        if (rc == 0)
+            old = NULL;
     }
     t->vbuf.len = 0;
     idb_row_encode(&t->vbuf, tab, full);
     rc = bump_counter(t, tab, &full[0]);
+    if (rc == 0)
+        rc = idb_index_update(t, tab, old, full);
     return rc ? rc : overlay_put(t, IDB_VK_PUT, &t->vbuf);
 }
 
@@ -389,7 +308,7 @@ int idb_update(idb_txn *t, const char *table, const idb_val *key, const int *col
                const idb_val *vals, int n)
 {
     const idb_stable *tab;
-    idb_val *full;
+    idb_val *full, *old = NULL;
     int rc = want_table(t, table, 1, &tab);
 
     if (rc)
@@ -415,11 +334,18 @@ int idb_update(idb_txn *t, const char *table, const idb_val *key, const int *col
     rc = lookup(t, tab, t->kbuf.p, t->kbuf.len, full, &t->work);
     if (rc <= 0)
         return rc ? rc : IDB_ENOTFOUND;
+    if (tab->nidx) {
+        old = idb_arena_alloc(&t->work, (size_t)tab->ncols * sizeof(*old));
+        if (!old)
+            return IDB_ENOMEM;
+        memcpy(old, full, (size_t)tab->ncols * sizeof(*old));
+    }
     for (int i = 0; i < n; i++)
         full[cols[i]] = vals[i];
     t->vbuf.len = 0;
     idb_row_encode(&t->vbuf, tab, full);
-    return overlay_put(t, IDB_VK_PUT, &t->vbuf);
+    rc = old ? idb_index_update(t, tab, old, full) : 0;
+    return rc ? rc : overlay_put(t, IDB_VK_PUT, &t->vbuf);
 }
 
 /* Add one piece to the overlay's APPEND record for the key in t->kbuf (ov may be NULL). */
@@ -456,12 +382,25 @@ static int extend_append(idb_txn *t, const idb_mem_rec *ov, int col, const void 
     return rc;
 }
 
+/* 1 when column col of tab is in one of its indexes. */
+static int col_indexed(const idb_stable *tab, int col)
+{
+    for (int x = 0; x < tab->nidx; x++) {
+        for (int c = 0; c < tab->idx[x].ncols; c++) {
+            if (tab->idx[x].cols[c] == col)
+                return 1;
+        }
+    }
+    return 0;
+}
+
 int idb_append(idb_txn *t, const char *table, const idb_val *key, int col, const void *p,
                size_t len)
 {
     const idb_stable *tab;
     const idb_mem_rec *ov;
-    idb_val *full;
+    idb_resolved res;
+    idb_val *full, *old = NULL;
     int rc = want_table(t, table, 1, &tab);
 
     if (rc)
@@ -473,15 +412,18 @@ int idb_append(idb_txn *t, const char *table, const idb_val *key, int col, const
     rc = encode_key(t, tab, key);
     if (rc)
         return rc;
-    rc = lookup(t, tab, t->kbuf.p, t->kbuf.len, NULL, NULL);
+    idb_arena_reset(&t->work);
+    rc = lookup_res(t, tab, t->kbuf.p, t->kbuf.len, NULL, &t->work, &res);
     if (rc <= 0)
         return rc ? rc : IDB_ENOTFOUND;
     if (len == 0)
         return 0;
+    if (res.nbase + res.app_bytes + len + t->kbuf.len + 64 > IDB_SEG_REC_MAX)
+        return IDB_EARG; /* the row would outgrow a segment block (blob extents: Phase 5) */
     ov = overlay_rec(t, t->kbuf.p, t->kbuf.len);
-    if (!ov || ov->kind == IDB_VK_APPEND)
+    if ((!ov || ov->kind == IDB_VK_APPEND) && !col_indexed(tab, col))
         return extend_append(t, ov, col, p, len);
-    /* the row was put in this transaction: rewrite it with the column extended */
+    /* the row was put in this transaction, or the column is indexed: rewrite the row */
     idb_arena_reset(&t->work);
     full = idb_arena_alloc(&t->work, (size_t)tab->ncols * sizeof(*full));
     if (!full)
@@ -489,6 +431,12 @@ int idb_append(idb_txn *t, const char *table, const idb_val *key, int col, const
     rc = lookup(t, tab, t->kbuf.p, t->kbuf.len, full, &t->work);
     if (rc <= 0)
         return rc ? rc : IDB_ECORRUPT;
+    if (tab->nidx) {
+        old = idb_arena_alloc(&t->work, (size_t)tab->ncols * sizeof(*old));
+        if (!old)
+            return IDB_ENOMEM;
+        memcpy(old, full, (size_t)tab->ncols * sizeof(*old));
+    }
     {
         idb_append_piece piece = {col, p, len};
         const uint8_t *rec;
@@ -508,12 +456,14 @@ int idb_append(idb_txn *t, const char *table, const idb_val *key, int col, const
     }
     t->vbuf.len = 0;
     idb_row_encode(&t->vbuf, tab, full);
-    return overlay_put(t, IDB_VK_PUT, &t->vbuf);
+    rc = old ? idb_index_update(t, tab, old, full) : 0;
+    return rc ? rc : overlay_put(t, IDB_VK_PUT, &t->vbuf);
 }
 
 int idb_delete(idb_txn *t, const char *table, const idb_val *key)
 {
     const idb_stable *tab;
+    idb_val *old = NULL;
     int rc = want_table(t, table, 1, &tab);
 
     if (rc)
@@ -521,10 +471,18 @@ int idb_delete(idb_txn *t, const char *table, const idb_val *key)
     rc = encode_key(t, tab, key);
     if (rc)
         return rc;
-    rc = lookup(t, tab, t->kbuf.p, t->kbuf.len, NULL, NULL);
+    idb_arena_reset(&t->work);
+    if (tab->nidx) {
+        old = idb_arena_alloc(&t->work, (size_t)tab->ncols * sizeof(*old));
+        if (!old)
+            return IDB_ENOMEM;
+    }
+    rc = lookup(t, tab, t->kbuf.p, t->kbuf.len, old, &t->work);
     if (rc <= 0)
         return rc;
-    rc = overlay_put(t, IDB_VK_TOMB, NULL);
+    rc = old ? idb_index_update(t, tab, old, NULL) : 0;
+    if (rc == 0)
+        rc = overlay_put(t, IDB_VK_TOMB, NULL);
     return rc ? rc : 1;
 }
 
@@ -607,7 +565,7 @@ static int sync_log(idb *db, int log_fd)
 static int commit_write(idb_txn *t, uint64_t *seq_out)
 {
     idb *db = t->db;
-    uint64_t seq = t->snap + 1, off;
+    uint64_t seq = t->snap + 1, off, now = idb_wall_us();
     int nmarks = (int)idb_mem_count(t->overlay) + t->counters.n + 1, n = 0, log_fd, rc;
     frame_mark *marks = malloc((size_t)nmarks * sizeof(*marks));
     idb_frame *frames = malloc((size_t)nmarks * sizeof(*frames));
@@ -620,7 +578,7 @@ static int commit_write(idb_txn *t, uint64_t *seq_out)
     pthread_mutex_unlock(&db->rmu);
     rc = marks && frames ? build_frames(t, &b, seq, marks, &n) : IDB_ENOMEM;
     if (rc == 0) {
-        idb_log_commit(&b, seq, idb_wall_us(), db->store_id, (uint32_t)n);
+        idb_log_commit(&b, seq, now, db->store_id, (uint32_t)n);
         rc = b.failed ? IDB_ENOMEM : 0;
     }
     if (rc == 0) {
@@ -640,6 +598,7 @@ static int commit_write(idb_txn *t, uint64_t *seq_out)
             frames[i].len = idb_load_u32le(b.p + marks[i].off);
         }
         txn.seq = seq;
+        txn.wall_us = now;
         txn.frames = frames;
         txn.nframes = n;
         rc = idb_refresh_committed(db, &txn, off, b.len);
@@ -703,50 +662,4 @@ int idb_table_create(idb *db, const idb_table_def *def)
 int idb_column_add(idb *db, const char *table, const idb_col_def *col)
 {
     return table && col ? schema_change(db, NULL, table, col) : IDB_EARG;
-}
-
-/* ---- visible rows of a table (read transactions) ---- */
-
-int idb_txn_rows(idb_txn *t, const char *table, idb_row_cb cb, void *arg)
-{
-    const idb_stable *tab;
-    idb_val *row;
-    idb_mem_it it;
-    const idb_mem_rec *r, *base;
-    uint8_t prefix[9];
-    size_t plen;
-    int rc = want_table(t, table, 0, &tab);
-
-    if (rc)
-        return rc;
-    if (t->mode != IDB_READ || !cb)
-        return IDB_EARG;
-    t->kbuf.len = 0;
-    idb_key_put_id(&t->kbuf, tab->id);
-    if (t->kbuf.failed)
-        return IDB_ENOMEM;
-    plen = t->kbuf.len;
-    memcpy(prefix, t->kbuf.p, plen);
-    pthread_rwlock_rdlock(&t->db->rw);
-    idb_mem_seek(t->db->mem, &it, prefix, plen, UINT64_MAX);
-    while ((r = idb_mem_rec_at(&it)) && r->klen >= plen && memcmp(r->key, prefix, plen) == 0) {
-        const uint8_t *key = r->key;
-        size_t klen = r->klen;
-
-        rc = gather(t, &it, key, klen, t->snap, &base, 1);
-        if (rc <= 0) {
-            if (rc < 0)
-                break;
-            continue;
-        }
-        idb_arena_reset(&t->scratch);
-        row = idb_arena_alloc(&t->scratch, (size_t)tab->ncols * sizeof(*row));
-        rc = row ? materialize(t, tab, key, klen, base, NULL, row, &t->scratch) : IDB_ENOMEM;
-        if (rc == 0)
-            rc = cb(arg, row, tab->ncols);
-        if (rc)
-            break;
-    }
-    pthread_rwlock_unlock(&t->db->rw);
-    return rc < 0 ? rc : 0;
 }

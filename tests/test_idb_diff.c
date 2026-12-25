@@ -3,12 +3,14 @@
 /**
  * @file test_idb_diff.c
  * @brief Reference-model differential: random operation sequences (put, put_new, update,
- *        append, delete, next_id, get, column add, commit, rollback, held read snapshots,
- *        reopen) run against a store and against an in-memory model written independently
- *        here. Every call's result code and every read are compared, and the whole store is
- *        dumped and compared after each commit and each reopen.
+ *        append, delete, next_id, get, scan, count, column add, index create, commit,
+ *        rollback, held read snapshots, reopen, seal) run against a store and against an
+ *        in-memory model written independently here. Every call's result code and every read
+ *        are compared, and the whole store is dumped and compared after each commit and each
+ *        reopen. Logs freeze every few KiB, so reads span the memtable and many segments.
  *
- * @status Active, memtable-only stores. Replay a failure: test_idb_diff --seed S [--txns N]
+ * @status Active. Seeds 1-2 seal by hand at random points (deterministic); seeds 3-4 leave it
+ *         to the background seal thread. Replay a failure: test_idb_diff --seed S [--txns N]
  * @issues None
  * @todo None
  */
@@ -49,6 +51,10 @@ typedef struct {
     mrow *rows[MAXROWS];
     int nrows;
     int64_t counter;
+    /* one secondary index (spec §5): a(v, n), unique c(val) */
+    const char *idx_name;
+    int idx_on, idx_unique, nidx_cols;
+    int idx_cols[2];
 } mtable;
 
 typedef struct {
@@ -230,6 +236,11 @@ typedef struct {
     uint64_t seed;
     long op;
     int bad;
+    int manual_seal;
+    long scans, idx_scans, scan_rows, unique_refused;
+    uint64_t log_limit;
+    size_t cache;
+    long seals;
     idb_buf a, b;   /* dumps */
     uint8_t bytes[4][64];
 } run;
@@ -255,9 +266,34 @@ static void setup_model(model *m)
                   .types = {IDB_TEXT, IDB_INT, IDB_TEXT, IDB_INT, IDB_REAL, IDB_BLOB}};
     a->notnull[0] = a->notnull[3] = 1;
     a->dflt[3] = (mval){.type = IDB_INT};
+    a->idx_name = "a_vn";
+    a->nidx_cols = 2;
+    a->idx_cols[0] = 2;
+    a->idx_cols[1] = 3;
     *b = (mtable){.name = "b", .exists = 1, .nkey = 1, .ncols = 2, .autokey = 1,
                   .types = {IDB_INT, IDB_TEXT}};
-    *c = (mtable){.name = "c", .exists = 0, .nkey = 1, .ncols = 2, .types = {IDB_BLOB, IDB_INT}};
+    *c = (mtable){.name = "c", .exists = 0, .nkey = 1, .ncols = 2, .types = {IDB_BLOB, IDB_INT},
+                  .idx_name = "c_val", .idx_unique = 1, .nidx_cols = 1, .idx_cols = {1}};
+}
+
+/* Another row (key != row's) has row's indexed values in t's unique index, none NULL. */
+static int unique_clash(const mtable *t, const mval *row)
+{
+    if (!t->idx_on || !t->idx_unique)
+        return 0;
+    for (int i = 0; i < t->nidx_cols; i++) {
+        if (row[t->idx_cols[i]].type == IDB_NULL)
+            return 0;
+    }
+    for (int r = 0; r < t->nrows; r++) {
+        int same = key_cmp(t, t->rows[r]->c, row) != 0;
+
+        for (int i = 0; same && i < t->nidx_cols; i++)
+            same = mcmp(&t->rows[r]->c[t->idx_cols[i]], &row[t->idx_cols[i]]) == 0;
+        if (same)
+            return 1;
+    }
+    return 0;
 }
 
 static void create_tables(idb *db)
@@ -279,13 +315,25 @@ static void create_tables(idb *db)
 
 static idb *reopen(void)
 {
-    idb_opts o = {.flags = IDB_OPEN_CREATE, .sync = IDB_SYNC_NONE};
+    idb_opts o = {.flags = IDB_OPEN_CREATE, .sync = IDB_SYNC_NONE, .cache_bytes = R.cache};
     idb *db = NULL;
 
     idb_close(R.db);
     EXPECT(idb_open(R.dir, &o, &db, NULL, 0), 0, "open");
     R.db = db;
+    if (db)
+        db->log_limit = R.log_limit;
     return db;
+}
+
+/* Seal every frozen log now (the hand-sealed seeds). */
+static void seal_now(void)
+{
+    int rc;
+
+    while ((rc = idb_seal_step(R.db)) == 1)
+        R.seals++;
+    EXPECT(rc, 0, "seal");
 }
 
 static void compare_all(const model *m, const char *when)
@@ -430,6 +478,10 @@ static void op_put(idb_txn *tx, int ti, int must_new)
         if (mr[c].type == IDB_NULL && t->notnull[c])
             want = IDB_ETYPE;
     }
+    if (want == 0 && unique_clash(t, mr)) {
+        want = IDB_EEXIST;
+        R.unique_refused++;
+    }
     EXPECT(must_new ? idb_put_new(tx, t->name, row, n) : idb_put(tx, t->name, row, n), want,
            must_new ? "put_new" : "put");
     if (want == 0)
@@ -441,7 +493,7 @@ static void op_update(idb_txn *tx, int ti)
 {
     mtable *t = &R.pend.t[ti];
     idb_val key[2], vals[2];
-    int cols[2], n = 1 + (int)rng_below(&R.r, 2), at;
+    int cols[2], n = 1 + (int)rng_below(&R.r, 2), at, clash = 0;
     mval mk[MAXCOLS];
 
     if (!t->exists || t->ncols == t->nkey)
@@ -455,8 +507,21 @@ static void op_update(idb_txn *tx, int ti)
         n = 1;
     to_mvals(t, key, t->nkey, mk);
     at = find_row(t, mk);
-    EXPECT(idb_update(tx, t->name, key, cols, vals, n), at >= 0 ? 0 : IDB_ENOTFOUND, "update");
-    for (int i = 0; at >= 0 && i < n; i++)
+    if (at >= 0) { /* the updated row, to check the unique index */
+        idb_val full[MAXCOLS];
+
+        for (int c = 0; c < t->ncols; c++)
+            full[c] = as_val(&t->rows[at]->c[c]);
+        for (int i = 0; i < n; i++)
+            full[cols[i]] = vals[i];
+        free_mvals(mk);
+        to_mvals(t, full, t->ncols, mk);
+        clash = unique_clash(t, mk);
+        R.unique_refused += clash;
+    }
+    EXPECT(idb_update(tx, t->name, key, cols, vals, n),
+           at < 0 ? IDB_ENOTFOUND : clash ? IDB_EEXIST : 0, "update");
+    for (int i = 0; at >= 0 && !clash && i < n; i++)
         mval_set(&t->rows[at]->c[cols[i]], &vals[i]);
     free_mvals(mk);
 }
@@ -526,6 +591,8 @@ static void op_next_id(idb_txn *tx)
     }
 }
 
+#include "test_idb_diff_scan.h"
+
 static void write_txn(void)
 {
     idb_txn *tx;
@@ -539,7 +606,7 @@ static void write_txn(void)
     for (int i = 0; i < nops; i++, R.op++) {
         int ti = (int)rng_below(&R.r, NTABLES);
 
-        switch (rng_below(&R.r, 9)) {
+        switch (rng_below(&R.r, 10)) {
         case 0:
         case 1:
             op_put(tx, ti, 0);
@@ -559,6 +626,9 @@ static void write_txn(void)
         case 6:
             op_next_id(tx);
             break;
+        case 7:
+            op_scan(tx, &R.pend, ti); /* the overlay merged with the store */
+            break;
         default:
             op_get(tx, &R.pend, ti); /* reads its own writes */
             break;
@@ -573,16 +643,39 @@ static void write_txn(void)
     model_free(&R.m);
     R.m = R.pend;
     memset(&R.pend, 0, sizeof R.pend);
+    if (R.manual_seal && rng_below(&R.r, 4) == 0)
+        seal_now();
     compare_all(&R.m, "after commit");
 }
 
-/* Between transactions: add a column to "a" or create "c". */
+/* Create t's index; a unique index over duplicate values is IDB_EEXIST (and not created). */
+static void index_step(mtable *t)
+{
+    const char *cols[2];
+    int dup = 0;
+
+    for (int i = 0; i < t->nidx_cols; i++)
+        cols[i] = t->idx_cols[i] == 1 ? "val" : t->idx_cols[i] == 2 ? "v" : "n";
+    t->idx_on = 1;
+    for (int r = 0; t->idx_unique && r < t->nrows && !dup; r++)
+        dup = unique_clash(t, t->rows[r]->c);
+    t->idx_on = !dup;
+    EXPECT(idb_index_create(R.db, t->name, t->idx_name, cols, t->nidx_cols, t->idx_unique),
+           dup ? IDB_EEXIST : 0, "index_create");
+}
+
+/* Between transactions: add a column to "a", create "c", or create an index. */
 static void schema_step(void)
 {
     static const char *NAMES[] = {"x6", "x7"};
     mtable *a = &R.m.t[0], *c = &R.m.t[2];
+    uint64_t pick = rng_below(&R.r, 3);
 
-    if (!c->exists && rng_below(&R.r, 2)) {
+    if (pick == 0 && !a->idx_on) {
+        index_step(a);
+    } else if (pick == 1 && c->exists && !c->idx_on) {
+        index_step(c);
+    } else if (!c->exists && rng_below(&R.r, 2)) {
         static const idb_col_def C[] = {{.name = "key", .type = IDB_BLOB}, {.name = "val", .type = IDB_INT}};
         idb_table_def def = {.name = "c", .cols = C, .ncols = 2, .nkey = 1};
 
@@ -613,6 +706,10 @@ static void one_seed(uint64_t seed, long ntxn, const char *base)
     memset(&R, 0, sizeof R);
     R.seed = seed;
     R.r.s = seed;
+    R.manual_seal = seed % 4 == 1 || seed % 4 == 2;
+    idb_seal_default = !R.manual_seal;
+    R.log_limit = 1024 + rng_below(&R.r, 4096); /* a freeze every few transactions */
+    R.cache = rng_below(&R.r, 2) ? 1 : 0;       /* 1 byte: every block read is a decode */
     snprintf(R.dir, sizeof R.dir, "%s/s%llu.idb", base, (unsigned long long)seed);
     setup_model(&R.m);
     if (!reopen())
@@ -639,8 +736,12 @@ static void one_seed(uint64_t seed, long ntxn, const char *base)
             write_txn();
         }
         if (held && --held_left == 0) {
-            for (int g = 0; g < 20; g++, R.op++)
-                op_get(held, &held_m, (int)rng_below(&R.r, NTABLES));
+            for (int g = 0; g < 20; g++, R.op++) {
+                if (g % 4 == 3)
+                    op_scan(held, &held_m, (int)rng_below(&R.r, NTABLES));
+                else
+                    op_get(held, &held_m, (int)rng_below(&R.r, NTABLES));
+            }
             idb_rollback(held);
             held = NULL;
             model_free(&held_m);
@@ -652,10 +753,23 @@ static void one_seed(uint64_t seed, long ntxn, const char *base)
     }
     reopen();
     compare_all(&R.m, "final reopen");
-    printf("diff: seed %llu, %ld txns, %ld ops, rows a=%d b=%d c=%d, %d mismatches\n",
+    for (int s = 0; s < 40; s++, R.op++) { /* scans of the reopened store */
+        idb_txn *t = NULL;
+
+        EXPECT(idb_begin(R.db, IDB_READ, &t), 0, "begin read");
+        if (t)
+            op_scan(t, &R.m, (int)rng_below(&R.r, NTABLES));
+        idb_rollback(t);
+    }
+    if (R.manual_seal)
+        seal_now();
+    printf("diff: seed %llu, %ld txns, %ld ops, rows a=%d b=%d c=%d, %s seals, %d segments, "
+           "%ld scans (%ld index, %ld rows), %ld unique refusals, %d mismatches\n",
            (unsigned long long)seed, ntxn, R.op, R.m.t[0].nrows, R.m.t[1].nrows, R.m.t[2].nrows,
-           R.bad);
+           R.manual_seal ? "hand" : "background", R.db ? R.db->man.nsegs : -1, R.scans,
+           R.idx_scans, R.scan_rows, R.unique_refused, R.bad);
     CHECK_EQ_INT(R.bad, 0);
+    CHECK(R.db && R.db->man.nsegs > 0); /* the reads above spanned segments */
     idb_close(R.db);
     model_free(&R.m);
     idb_buf_free(&R.a);

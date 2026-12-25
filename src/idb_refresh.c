@@ -6,8 +6,8 @@
  *        manifest reload, log-tail reads; and the log freeze a commit triggers (new log +
  *        manifest install, §9.3 step 1).
  *
- * @status Complete for stores without segments (sealing is Phase 4: frozen logs are kept and
- *         replayed until then).
+ * @status Complete. A manifest that drops sealed logs moves the checkpoint forward and swaps
+ *         in a view with the new segments (spec §9.2 "CURRENT changed").
  * @issues None
  * @todo None
  *
@@ -34,14 +34,22 @@ static int path_in(char *out, size_t cap, const char *dir, const char *name)
     return n > 0 && (size_t)n < cap ? 0 : IDB_EARG;
 }
 
+typedef struct {
+    idb *db;
+    idb_log_slot *slot;
+} apply_arg;
+
 static int apply_cb(void *arg, const idb_log_txn *txn)
 {
-    idb *db = arg;
+    apply_arg *a = arg;
+    idb *db = a->db;
     int rc;
 
     pthread_rwlock_wrlock(&db->rw);
     rc = txn->seq == db->last_seq + 1 ? idb_apply_txn(db, txn) : IDB_ECORRUPT;
     pthread_rwlock_unlock(&db->rw);
+    if (rc == 0 && a->slot->first_us == 0)
+        a->slot->first_us = txn->wall_us ? txn->wall_us : 1;
     return rc == IDB_ENOMEM ? rc : rc ? IDB_ECORRUPT : 0;
 }
 
@@ -70,58 +78,133 @@ static int current_moved(idb *db, int *rc)
            st.mtime_ns != db->cur_st.mtime_ns;
 }
 
-/* The first manifest a handle loads: its checkpoint becomes the store state. */
-static int adopt_checkpoint(idb *db, const idb_manifest *m)
+/* The checkpoint of manifest m (decoded): its schema and id counters. */
+static int decode_checkpoint(const idb_manifest *m, idb_schema **schema, idb_counters *ids)
 {
     idb_schema *s;
     int rc = idb_schema_decode(m->schema, m->nschema, &s);
 
+    memset(ids, 0, sizeof(*ids));
     if (rc)
         return rc == IDB_ENOMEM ? rc : IDB_ECORRUPT;
     for (int i = 0; i < m->nids && rc == 0; i++) {
         const idb_stable *t = idb_schema_table_by_id(s, m->ids[i].table_id);
 
-        rc = t && (t->flags & IDB_KEY_AUTO) ? idb_counter_set(&db->counters, m->ids[i].table_id,
+        rc = t && (t->flags & IDB_KEY_AUTO) ? idb_counter_set(ids, m->ids[i].table_id,
                                                               m->ids[i].last)
                                             : IDB_ECORRUPT;
     }
     if (rc) {
         idb_schema_free(s);
+        free(ids->v);
         return rc;
     }
-    idb_schema_free(db->schema);
-    db->schema = s;
-    db->last_seq = m->next_seq - 1;
+    *schema = s;
     return 0;
 }
 
-/* Fit the logs of a newer manifest m to the slots read so far: every slot keeps its log (logs
- * are only dropped once sealing exists), an active log may become frozen, new logs follow. */
-static int merge_logs(idb *db, const idb_manifest *m)
+/* Take checkpoint (schema, ids) when it is ahead of what this handle has read: a handle that
+ * had not read to the end of a log that was sealed since. Caller holds rw exclusively. */
+static void adopt_checkpoint(idb *db, const idb_manifest *m, idb_schema *s, idb_counters *ids)
+{
+    if (db->last_seq + 1 >= m->next_seq) { /* already read past it */
+        idb_schema_free(s);
+        free(ids->v);
+        return;
+    }
+    if (s->gen > db->schema->gen) {
+        s->older = db->schema; /* older schemas stay for transactions still using them */
+        db->schema = s;
+    } else {
+        idb_schema_free(s);
+    }
+    for (int i = 0; i < ids->n; i++) {
+        int64_t *cur = idb_counter_find(&db->counters, ids->v[i].table_id);
+
+        if (!cur || *cur < ids->v[i].last)
+            (void)idb_counter_set(&db->counters, ids->v[i].table_id, ids->v[i].last);
+    }
+    free(ids->v);
+    db->last_seq = m->next_seq - 1;
+}
+
+/*
+ * Fit the logs of a newer manifest m to the slots read so far. Sealed logs leave from the front
+ * (only when the checkpoint moved past them: a segment holds them now), kept logs match their
+ * slots (an active log may become frozen), new logs follow. The new slot array goes to *out
+ * (nothing changes here). @return 0, IDB_ECORRUPT or IDB_ENOMEM
+ */
+static int merge_logs(const idb *db, const idb_manifest *m, idb_log_slot **out, int *ndrop)
 {
     idb_log_slot *slots;
+    int d = 0;
 
-    if (m->nlogs < db->nlogs)
+    *out = NULL;
+    while (d < db->nlogs && db->logs[d].number < m->logs[0].number)
+        d++;
+    *ndrop = d;
+    if (d > 0 && (m->next_seq <= db->man.next_seq || db->logs[d - 1].first_seq >= m->next_seq))
+        return IDB_ECORRUPT; /* a log dropped that no segment holds */
+    if (m->nlogs < db->nlogs - d)
         return IDB_ECORRUPT;
-    for (int i = 0; i < db->nlogs; i++) {
-        const idb_man_log *l = &m->logs[i];
+    for (int i = d; i < db->nlogs; i++) {
+        const idb_man_log *l = &m->logs[i - d];
 
         if (l->number != db->logs[i].number || l->first_seq != db->logs[i].first_seq ||
             (db->logs[i].frozen && l->state != IDB_LOG_FROZEN))
             return IDB_ECORRUPT;
     }
-    slots = realloc(db->logs, (size_t)m->nlogs * sizeof(*slots));
+    if (d == db->nlogs && db->nlogs && m->logs[0].number <= db->logs[db->nlogs - 1].number)
+        return IDB_ECORRUPT;
+    slots = malloc((size_t)m->nlogs * sizeof(*slots));
     if (!slots)
         return IDB_ENOMEM;
-    db->logs = slots;
     for (int i = 0; i < m->nlogs; i++) {
-        if (i >= db->nlogs) {
+        if (d + i < db->nlogs)
+            slots[i] = db->logs[d + i];
+        else
             slots[i] = (idb_log_slot){.number = m->logs[i].number,
                                       .first_seq = m->logs[i].first_seq, .fd = -1};
-        }
         slots[i].frozen = m->logs[i].state == IDB_LOG_FROZEN;
     }
-    db->nlogs = m->nlogs;
+    *out = slots;
+    return 0;
+}
+
+/* A checkpoint that moved past row versions this handle read must come with a new segment
+ * holding them (a seal); a log dropped with nothing to show for it is ECORRUPT. Caller holds
+ * rmu (the memtable changes only under it). */
+static int covered(idb *db, const idb_manifest *m)
+{
+    idb_mem_it it;
+    const idb_mem_rec *r;
+    int rows = 0;
+
+    for (int i = 0; i < m->nsegs; i++) {
+        int known = 0;
+
+        for (int j = 0; j < db->man.nsegs && !known; j++)
+            known = db->man.segs[j].number == m->segs[i].number;
+        if (!known && m->segs[i].seq_hi >= db->man.next_seq && m->segs[i].seq_hi < m->next_seq)
+            return 0;
+    }
+    pthread_rwlock_rdlock(&db->rw);
+    idb_mem_seek(db->view->mem, &it, NULL, 0, 0);
+    for (; !rows && (r = idb_mem_rec_at(&it)); idb_mem_next(&it))
+        rows = r->seq < m->next_seq;
+    pthread_rwlock_unlock(&db->rw);
+    return rows ? IDB_ECORRUPT : 0;
+}
+
+/* 1 when m names other segments than the handle's manifest (or moved the checkpoint). */
+static int segs_changed(const idb_manifest *old, const idb_manifest *m)
+{
+    if (old->nsegs != m->nsegs || old->next_seq != m->next_seq)
+        return 1;
+    for (int i = 0; i < m->nsegs; i++) {
+        if (old->segs[i].number != m->segs[i].number)
+            return 1;
+    }
     return 0;
 }
 
@@ -129,23 +212,50 @@ static int reload_manifest(idb *db)
 {
     idb_manifest m;
     idb_io_stat_t st;
-    int fd, rc = idb_manifest_load(db->io, db->dir, &m, &fd, &st);
+    idb_log_slot *slots = NULL;
+    idb_view *view = NULL;
+    idb_schema *schema = NULL;
+    idb_counters ids = {0};
+    int fd, ndrop = 0, first = db->nlogs == 0;
+    int rc = idb_manifest_load(db->io, db->dir, &m, &fd, &st);
 
     if (rc)
         return rc;
-    if (m.nsegs || m.nblobs || m.ndicts)
-        rc = IDB_ENOTIMPL; /* segments, blobs and dictionaries are read from Phase 4 on */
-    else if (m.gen < db->man.gen)
-        rc = IDB_ECORRUPT; /* CURRENT went backwards */
-    else if (db->nlogs == 0)
-        rc = adopt_checkpoint(db, &m);
+    if (m.nblobs || m.ndicts)
+        rc = IDB_ENOTIMPL; /* blob shards and dictionaries are read from Phase 5 on */
+    else if (m.gen < db->man.gen || (!first && m.next_seq < db->man.next_seq))
+        rc = IDB_ECORRUPT; /* CURRENT or the checkpoint went backwards */
+    if (rc == 0 && !first && m.next_seq > db->man.next_seq)
+        rc = covered(db, &m);
     if (rc == 0)
-        rc = merge_logs(db, &m);
+        rc = merge_logs(db, &m, &slots, &ndrop);
+    if (rc == 0 && (first || segs_changed(&db->man, &m)))
+        rc = idb_view_build(db, &m, first ? NULL : db->view, &view);
+    if (rc == 0 && (first || m.next_seq > db->man.next_seq))
+        rc = decode_checkpoint(&m, &schema, &ids);
     if (rc) {
+        free(slots);
+        idb_view_unref(view);
         idb_manifest_clear(&m);
         db->io->close(db->io->ctx, fd);
         return rc;
     }
+    /* nothing below fails: the new manifest, slots, checkpoint and view go in together */
+    for (int i = 0; i < ndrop; i++) {
+        if (db->logs[i].fd >= 0)
+            db->io->close(db->io->ctx, db->logs[i].fd);
+    }
+    free(db->logs);
+    db->logs = slots;
+    db->nlogs = m.nlogs;
+    pthread_rwlock_wrlock(&db->rw);
+    if (schema)
+        adopt_checkpoint(db, &m, schema, &ids);
+    if (view) {
+        idb_view_unref(db->view);
+        db->view = view;
+    }
+    pthread_rwlock_unlock(&db->rw);
     idb_manifest_clear(&db->man);
     db->man = m;
     if (db->cur_fd >= 0)
@@ -195,6 +305,7 @@ static int read_tail(idb *db, idb_log_slot *s, int *torn)
     const struct idb_io *io = db->io;
     idb_io_stat_t st;
     idb_log_scan_result res;
+    apply_arg arg = {db, s};
     uint8_t *buf;
     size_t n;
     int rc = io->fstat(io->ctx, s->fd, &st);
@@ -217,7 +328,7 @@ static int read_tail(idb *db, idb_log_slot *s, int *torn)
         free(buf);
         return idb_io_err(rc);
     }
-    rc = idb_log_scan_tail(buf, n, db->last_seq + 1, apply_cb, db, &res);
+    rc = idb_log_scan_tail(buf, n, db->last_seq + 1, apply_cb, &arg, &res);
     free(buf);
     s->end += res.valid_end; /* the transactions applied, even if a later one failed */
     *torn = res.torn || n == 0;
@@ -283,7 +394,7 @@ int idb_refresh(idb *db, int writer)
     return rc;
 }
 
-/* ---- freezing the active log (spec §9.3 step 1; the seal itself is Phase 4) ---- */
+/* ---- freezing the active log (spec §9.3 step 1; the seal is idb_seal.c) ---- */
 
 static int sync_file(idb *db, int fd)
 {
@@ -341,6 +452,18 @@ static int freeze_log(idb *db)
     return rc ? rc : refresh_locked(db, 1);
 }
 
+/* The active log is due for a freeze: past log_limit bytes, or its first commit is older
+ * than log_age_us. */
+static int freeze_due(const idb *db, uint64_t now_us)
+{
+    const idb_log_slot *s = &db->logs[db->nlogs - 1];
+
+    if (db->log_end >= db->log_limit)
+        return 1;
+    return db->log_age_us && s->first_us && now_us >= s->first_us &&
+           now_us - s->first_us >= db->log_age_us;
+}
+
 int idb_refresh_committed(idb *db, const idb_log_txn *txn, uint64_t off, uint64_t len)
 {
     int rc = 0;
@@ -355,14 +478,18 @@ int idb_refresh_committed(idb *db, const idb_log_txn *txn, uint64_t off, uint64_
             db->logs[db->nlogs - 1].end = db->log_end;
         }
     }
+    if (rc == 0 && db->logs[db->nlogs - 1].first_us == 0)
+        db->logs[db->nlogs - 1].first_us = txn->wall_us ? txn->wall_us : 1;
     if (rc)
         db->failed = rc; /* durable but not applied here: reopen to see it */
-    else if (db->log_end >= db->log_limit) {
+    else if (freeze_due(db, idb_wall_us())) {
         int frc = freeze_log(db);
 
         if (frc)
             db->failed = frc; /* the commit stands; this handle writes no more */
     }
+    if (rc == 0 && db->nlogs > 1)
+        idb_seal_kick(db); /* a frozen log waits for its segment */
     pthread_mutex_unlock(&db->rmu);
     return rc;
 }

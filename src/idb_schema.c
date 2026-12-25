@@ -5,7 +5,7 @@
  * @brief Implementation of the schema: table and column validation, clone/free, and the schema
  *        record encode/decode.
  *
- * @status Complete for tables and columns; index definitions are carried, not created.
+ * @status Complete
  * @issues None
  * @todo None
  */
@@ -155,6 +155,26 @@ const idb_stable *idb_schema_table_by_id(const idb_schema *s, uint64_t id)
     return NULL;
 }
 
+const idb_stable *idb_schema_owner(const idb_schema *s, uint64_t id, const idb_sidx **ix)
+{
+    if (ix)
+        *ix = NULL;
+    for (int i = 0; i < s->ntables; i++) {
+        const idb_stable *t = &s->tables[i];
+
+        if (t->id == id)
+            return t;
+        for (int x = 0; x < t->nidx; x++) {
+            if (t->idx[x].id == id) {
+                if (ix)
+                    *ix = &t->idx[x];
+                return t;
+            }
+        }
+    }
+    return NULL;
+}
+
 int idb_stable_ncols_at(const idb_stable *t, uint32_t v)
 {
     int n = 0;
@@ -289,6 +309,62 @@ int idb_schema_add_column(idb_schema *s, const char *table, const idb_col_def *c
     cols[t->ncols].added = t->version + 1;
     t->ncols++;
     t->version++;
+    s->gen++;
+    return 0;
+}
+
+int idb_schema_add_index(idb_schema *s, const char *table, const char *name,
+                         const char *const *cols, int ncols, int unique)
+{
+    idb_stable *t = (idb_stable *)idb_schema_table(s, table);
+    idb_sidx *idx, *ix;
+
+    if (!t)
+        return IDB_ENOTFOUND;
+    if (!valid_name(name) || !cols || ncols < 1 || ncols > IDB_KEY_MAXCOLS - t->nkey ||
+        (unique != 0 && unique != 1))
+        return IDB_ESCHEMA;
+    for (int i = 0; i < s->ntables; i++) {
+        for (int x = 0; x < s->tables[i].nidx; x++) {
+            if (strcmp(s->tables[i].idx[x].name, name) == 0)
+                return IDB_EEXIST;
+        }
+    }
+    idx = realloc(t->idx, (size_t)(t->nidx + 1) * sizeof(*idx));
+    if (!idx)
+        return IDB_ENOMEM;
+    t->idx = idx;
+    ix = &idx[t->nidx];
+    memset(ix, 0, sizeof(*ix));
+    ix->cols = malloc((size_t)ncols * sizeof(int));
+    ix->name = dup_name(name, strlen(name));
+    if (!ix->cols || !ix->name) {
+        free(ix->cols);
+        free(ix->name);
+        return IDB_ENOMEM;
+    }
+    for (int c = 0; c < ncols; c++) {
+        int found = -1;
+
+        for (int k = 0; cols[c] && k < t->ncols && found < 0; k++) {
+            if (strcmp(t->cols[k].name, cols[c]) == 0)
+                found = k;
+        }
+        for (int o = 0; o < c && found >= 0; o++) {
+            if (ix->cols[o] == found)
+                found = -2; /* the same column twice */
+        }
+        if (found < 0) {
+            free(ix->cols);
+            free(ix->name);
+            return found == -1 ? IDB_ENOTFOUND : IDB_ESCHEMA;
+        }
+        ix->cols[c] = found;
+    }
+    ix->ncols = ncols;
+    ix->unique = unique;
+    ix->id = s->next_obj_id++;
+    t->nidx++;
     s->gen++;
     return 0;
 }
@@ -436,17 +512,30 @@ static int decode_table(idb_rd *r, idb_stable *t)
     return 0;
 }
 
-/* Ids unique and below next_obj_id; table names unique. */
+/* Ids unique (tables and indexes share one space) and below next_obj_id; table names and
+ * index names unique. */
 static int check_ids(const idb_schema *s)
 {
     for (int i = 0; i < s->ntables; i++) {
         const idb_stable *t = &s->tables[i];
+        const idb_sidx *self = NULL;
 
-        if (t->id >= s->next_obj_id)
+        if (t->id >= s->next_obj_id || idb_schema_owner(s, t->id, &self) != t || self)
             return IDB_ECORRUPT;
         for (int x = 0; x < t->nidx; x++) {
-            if (t->idx[x].id == 0 || t->idx[x].id >= s->next_obj_id)
+            const idb_sidx *ix = &t->idx[x];
+            const idb_sidx *other = NULL;
+
+            if (ix->id == 0 || ix->id >= s->next_obj_id || ix->ncols > IDB_KEY_MAXCOLS - t->nkey)
                 return IDB_ECORRUPT;
+            if (idb_schema_owner(s, ix->id, &other) != t || other != ix)
+                return IDB_ECORRUPT; /* the id names an earlier table or index */
+            for (int j = 0; j <= i; j++) {
+                for (int y = 0; y < (j == i ? x : s->tables[j].nidx); y++) {
+                    if (strcmp(s->tables[j].idx[y].name, ix->name) == 0)
+                        return IDB_ECORRUPT;
+                }
+            }
         }
         for (int o = 0; o < i; o++) {
             if (s->tables[o].id == t->id || strcmp(s->tables[o].name, t->name) == 0)

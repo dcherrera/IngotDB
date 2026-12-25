@@ -6,8 +6,8 @@
  *        once. Each write transaction moves money between two accounts and adds 1 to the
  *        child's counter and to the total counter; each read transaction checks its snapshot.
  *
- * @status Active (seal and compaction join the run when Phases 4-5 build them; until then the
- *         log freeze, a new log + manifest install, runs during the test instead)
+ * @status Active. Log freezes (every ~64 KiB) and seals (each child's background seal thread)
+ *         run during the test; compaction joins in Phase 5.
  * @issues None
  * @todo None
  *
@@ -16,7 +16,8 @@
  *   - the total counter equals the sum of the per-child counters (one snapshot, one commit);
  *   - a child's snapshot seq and the total counter never go backwards.
  * And at the end, by the parent: every child's counter equals the commits it was acked (no lost
- * increments, none counted twice), the total equals their sum, and the log was frozen.
+ * increments, none counted twice), the total equals their sum, and logs were frozen and sealed
+ * into segments during the run.
  *
  *   test_idb_multiproc                 10 s (make test)
  *   test_idb_multiproc --seconds 60    the spec's 60 s run
@@ -299,9 +300,10 @@ IDB_TEST_MAIN_CHILD("test_idb_multiproc", child_main)
         CHECK_EQ_INT(v, acked);
     }
     idb_rollback(t);
-    CHECK(db->man.gen > 1 && db->nlogs > 1); /* the log was frozen during the run */
-    printf("multiproc: %ld commits, %ld reader snapshots, %ld busy, %d logs, manifest gen %" PRIu64
-           "\n", acked, reads, busy, db->nlogs, db->man.gen);
+    CHECK(db->man.gen > 1 && db->man.nsegs >= 1); /* logs were frozen and sealed meanwhile */
+    printf("multiproc: %ld commits, %ld reader snapshots, %ld busy, %d logs, %d segments, "
+           "manifest gen %" PRIu64 "\n", acked, reads, busy, db->nlogs, db->man.nsegs,
+           db->man.gen);
     idb_close(db);
     return 0;
 }

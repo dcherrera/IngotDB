@@ -51,7 +51,9 @@ ITS_OBJ := $(addprefix $(B)/its/,$(ITS_SRC:.c=.o))
 IDB_SRC := src/idb_error.c src/idb_io.c src/idb_stub.c src/idb_buf.c src/idb_hash.c \
            src/idb_arena.c src/idb_key.c src/idb_row.c src/idb_schema.c src/idb_log.c \
            src/idb_mem.c src/idb_db.c src/idb_txn.c src/idb_lock.c src/idb_manifest.c \
-           src/idb_refresh.c \
+           src/idb_refresh.c src/idb_ingotts.c src/idb_cache.c src/idb_seg_write.c \
+           src/idb_seg_read.c src/idb_view.c src/idb_read.c src/idb_iter.c src/idb_seal.c \
+           src/idb_index.c \
            src/fts/tok_unicode61.c src/fts/tok_unicode61_tables.c
 
 # SQL front end (spec v2 §23.1): tokenizer, parser, printer, dump.
@@ -69,6 +71,7 @@ IDB_OBJ := $(addprefix $(B)/,$(IDB_SRC:.c=.o))
 
 TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_idb_row test_idb_log test_idb_mem test_idb_txn test_idb_recover test_idb_diff test_idb_threads test_fts_unicode61 \
          test_idb_lock test_idb_manifest test_idb_refresh test_idb_multiproc \
+         test_idb_cache test_idb_seg test_idb_seal test_idb_iter test_idb_index \
          test_sql_tok test_sql_parse test_sql_features test_sql_golden test_sql_expr test_sql_value
 TEST_BINS := $(addprefix $(B)/tests/,$(TESTS))
 # Test tools: built with the tests, not run by make test.
@@ -79,10 +82,10 @@ TEST_TMP := build/test-tmp
 LIB_IDB := $(B)/libingotdb.a
 LIB_ITS := $(B)/libingotts.a
 
-.PHONY: all lib test redproof clean submodule-check fts-tables fts-tables-check fts-oracle \
+.PHONY: all lib test bench redproof clean submodule-check fts-tables fts-tables-check fts-oracle \
         sql-oracle sql-golden sql-golden-ast sql-diff sql-redproof fuzz-sql fuzz-sql-driver \
         expr-oracle expr-diff expr-golden expr-fuzz expr-real expr-redproof
-.SECONDARY: $(TEST_BINS:=.o) $(TOOL_BINS:=.o)
+.SECONDARY: $(TEST_BINS:=.o) $(TOOL_BINS:=.o) $(B)/tests/bench_idb.o
 .DEFAULT_GOAL := all
 
 all: lib $(TEST_BINS) $(TOOL_BINS)
@@ -123,6 +126,11 @@ test: all
 	@set -e; for t in $(TEST_BINS); do case $$t in \
 	    *multiproc) tests/run_capped.sh $(RUN) $$t ;; *) $(RUN) $$t ;; esac; done
 	@echo "make test: $(words $(TESTS)) suites passed ($(CONFIG))"
+
+# The spec §17 targets (tests/bench_idb.c): one run, not part of make test.
+bench: $(B)/tests/bench_idb
+	@mkdir -p $(TEST_TMP)
+	$(RUN) $(B)/tests/bench_idb
 
 # Every mutant in tests/idb_redproof.sh must make its test fail (slow: one rebuild per mutant).
 redproof:

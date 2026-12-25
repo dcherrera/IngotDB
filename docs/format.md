@@ -1,7 +1,7 @@
 # IngotDB on-disk format
 
-Status: keys, rows, the schema record, the logs and the manifest are on disk (below). Segments and blobs are planned; their
-sections say so. How processes share these files is in [concurrency.md](concurrency.md).
+Status: keys, rows, the schema record, the logs, the manifest and segments are on disk (below). Blob shards and dictionaries
+are planned (Phase 5); their sections say so. How processes share these files is in [concurrency.md](concurrency.md).
 
 All fixed-width integers outside sort keys are little-endian. `uvarint` is unsigned LEB128, at most 10 bytes, with no overlong
 forms (a reader refuses them). Every checksum is XXH64 with seed 0.
@@ -16,18 +16,19 @@ mydb.idb/
   CURRENT          "MANIFEST-<gen>\n": the live manifest, replaced by temp + fsync + rename + dir fsync
   MANIFEST-<gen>   checkpoint (schema, ids, next seq), logs, segments, blob shards, dictionaries; the last 4 are kept
   log/<n>.log      write-ahead logs: frozen ones, then the active one (n from 000001, 6+ digits)
+  seg/s-<n>.its    sealed segment: an IngotTS v2 shard of sorted row blocks + a directory block (n = the log it sealed)
 ```
 
-Planned:
+Planned (Phase 5):
 
 ```
-  seg/s-<n>.its    sealed segment: an IngotTS v2 shard of sorted row blocks + a directory block
   blob/b-<n>.its   blob shard: large values as 1 MiB frames
   dict/<sha256>.dict  raw-content dictionaries
 ```
 
 A new store is made under `LOCK` in this order: `log/000001.log` (header, first seq 1), `MANIFEST-000001` + `CURRENT`, then
-`STORE`. `STORE` present = the store exists. Files in `log/` not named by the manifest are leftovers of a crashed freeze.
+`STORE`. `STORE` present = the store exists. Files in `log/` or `seg/` not named by the manifest are leftovers of a crashed
+freeze or seal; the next freeze or seal of that number replaces them.
 
 Directories 0700, files 0600. Every file but `CURRENT`, the active log and the open blob shard is immutable once named; a file is
 named only after its contents and its directory are fsynced.
@@ -54,7 +55,8 @@ One ordered keyspace per store; keys compare with plain `memcmp` (shorter first 
 typed order of the tuples.
 
 ```
-key   = id ‖ col*            id = the table id (later: or an index id), ordered varint
+key   = id ‖ col*            id = the table id, ordered varint
+ikey  = index id ‖ indexed col* ‖ primary key col*     a secondary index entry; its value is the one byte 0x00
 col   = 0x00                 NULL (sorts first)
       | 0x01 ‖ value
 int   = 8 bytes big-endian with the sign bit flipped
@@ -164,11 +166,13 @@ replica = origin store_id[16] ‖ u64 epoch      all zero until replication exis
 ```
 
 - **Checkpoint:** the schema, ids and `next_seq` are the state after commit `next_seq - 1` as segments hold it; the logs carry
-  every commit from `next_seq` on and are replayed over it. Until sealing (Phase 4) the checkpoint is the empty store
-  (`next_seq` 1, the empty schema record), every log is kept, and a manifest changes only when a log is frozen.
+  every commit from `next_seq` on and are replayed over it. A new store's checkpoint is the empty store (`next_seq` 1, the empty
+  schema record). A seal drops the oldest frozen log and folds it in: its schema and next_id frames into the checkpoint, its rows
+  into a segment, `next_seq` = the log's last seq + 1.
 - **Rules (else `IDB_ECORRUPT`):** the hash, version and flags; no bytes left over; `gen` ≥ 1; at least one log, exactly one
   active and it is the last; log numbers increase, `first_seq` never goes back, the first log starts at `next_seq`; table ids
-  increase. A manifest naming segments, blob shards or dictionaries is `IDB_ENOTIMPL` until Phases 4-5 read them.
+  increase. Segments are listed in install order; on open each one's `seq_hi` is below `next_seq` and their seq ranges do not
+  overlap. A manifest naming blob shards or dictionaries is `IDB_ENOTIMPL` until Phase 5 reads them.
 - **CURRENT** is exactly `MANIFEST-` + the gen as at least 6 digits (`%06llu`) + `\n`. A missing or bad CURRENT, a missing
   manifest, or one whose `gen` is not its name's is `IDB_ECORRUPT`; there is no silent fallback to an older manifest.
 - **Install** (holding `LOCK`): `MANIFEST-<gen>.tmp` → fsync → rename → fsync dir → `CURRENT.tmp` → fsync → rename → fsync dir →
@@ -178,12 +182,45 @@ replica = origin store_id[16] ‖ u64 epoch      all zero until replication exis
 `replica` is reserved now so read replicas (a primary shipping log frames) need no format change: a replica records the store it
 follows and an epoch that changes when it is re-seeded.
 
-## Segments and blobs
+## Segments
 
-To come.
+A segment is a sealed IngotTS v2 shard (no separator, no dictionary, `ingotts`'s own tools verify and decode it): row blocks
+0 .. N−2 and the directory as block N−1. New segments use 16 KiB blocks at level 1 (D-M2). A block holds at least one record
+and a record never crosses a block, so one record may make a block bigger (a record is at most 15 MiB − 64: rows that grow past
+that are refused until Phase 5's blob extents).
+
+```
+record    = uvarint klen ‖ key ‖ u64 BIG-endian ~seq ‖ u8 kind (1 put, 2 tombstone) ‖ uvarint vlen ‖ value
+row block = "IDBRB1" ‖ u16 flags (0) ‖ u32 nrec ‖ u32 offset[nrec] ‖ records
+directory = "IDBSD1" ‖ u32 version (1) ‖ u64 seq_lo ‖ u64 seq_hi ‖ u64 nrec ‖ uvarint len ‖ last key ‖
+            u32 nblocks ‖ (uvarint len ‖ first key ‖ u32 nrec)* ‖
+            u32 bloom_bits ‖ u8 k (7) ‖ bloom[bloom_bits / 8] ‖ u32 nstats (0) ‖ u8 dict (0) ‖ sha256[32] (0) ‖
+            u64 xxh64 of everything before it
+```
+
+- **Records** are in (key ascending, seq descending) order, across blocks too; `~seq` makes newer versions sort first. A
+  tombstone has no value. Offsets are from the block start; the first is `12 + 4 × nrec`. A key's versions may span blocks, so
+  consecutive blocks may start with the same key.
+- **Bloom filter:** 10 bits per distinct key, rounded up to whole bytes, at least 64; `h = xxh64(key, seed 0x1DB5EED)`, bit
+  `i` (0..6) = `(low32(h) + i × (high32(h) | 1)) mod bits`, little bit first in each byte.
+- **Sealed content:** per key, the newest version as of the log's last seq. A put with appends above it (in the log, or a put
+  in an older segment under appends in the log) is written as the resolved row, at the checkpoint's table version.
+- **Open (every rule, else `IDB_ECORRUPT`):** the file's size and xxh64 are the manifest's; IngotTS checks its header, index,
+  footer and frame headers; the directory's hash, magic, version, `nblocks` = shard blocks − 1, block counts adding up to `nrec`,
+  first keys non-decreasing, the last first key ≤ the last key, k = 7, no stats, no dictionary, no bytes left over; the seq range
+  and first/last keys equal the manifest's. **Each row block when it is first decoded:** IngotTS's frame checks and content
+  checksum, then magic, flags, `nrec` as the directory says, offsets, every record whole, kinds, seqs within the segment's range,
+  order inside the block, its first key as the directory says, its last key ≤ the next block's first key (the last block's =
+  the segment's last key).
+
+## Blobs
+
+Planned (Phase 5, spec §7.6).
 
 ## I/O seam
 
 Every file, directory, lock and map call IngotDB makes goes through `struct idb_io` (`src/idb_io.h`), so tests can swap in
-recording and fault-injecting backends. IngotTS's shard calls (`its_shard_*`) open, write, sync and map their files themselves,
-so segment and blob shard I/O is outside this seam until IngotDB writes those files through it.
+recording and fault-injecting backends. The exception is inside IngotTS: its shard calls open, write, sync and map segment files
+themselves. All of them are in one file, `src/idb_ingotts.c`; the IngotTS I/O hook that routes them through `idb_io` comes with
+the Ingot repository split. IngotDB's own segment I/O does go through `idb_io`: the size and hash check at open, the hash after
+writing, `mkdir seg/`, the `seg/` fsync and the unlinks.

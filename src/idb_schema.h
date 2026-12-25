@@ -5,8 +5,8 @@
  * @brief The schema: tables, their columns and key, secondary index definitions, and the binary
  *        schema record the log (and later the manifest) carries.
  *
- * @status Tables and idb_column_add complete. Index definitions are encoded and decoded, but
- *         nothing creates or maintains them yet (idb_index_create is not built).
+ * @status Complete: tables, idb_column_add, secondary index definitions (created by
+ *         idb_index_create, maintained by idb_index.c).
  * @issues None
  * @todo None
  *
@@ -80,6 +80,14 @@ int idb_schema_add_table(idb_schema *s, const idb_table_def *def);
 /** Add a column (non-key, with a default) to table of s. @return 0, IDB_ENOTFOUND, IDB_ESCHEMA,
  *  IDB_EARG or IDB_ENOMEM */
 int idb_schema_add_column(idb_schema *s, const char *table, const idb_col_def *col);
+
+/** Add a secondary index over the named columns of table (names unique in the store).
+ *  @return 0, IDB_ENOTFOUND (table or column), IDB_EEXIST (name), IDB_ESCHEMA or IDB_ENOMEM */
+int idb_schema_add_index(idb_schema *s, const char *table, const char *name,
+                         const char *const *cols, int ncols, int unique);
+/** The table that owns object id (a table, or one of its indexes: *ix then points at it, else
+ *  NULL). NULL when no object has that id. */
+const idb_stable *idb_schema_owner(const idb_schema *s, uint64_t id, const idb_sidx **ix);
 
 /** Count of columns that existed at table version v. */
 int idb_stable_ncols_at(const idb_stable *t, uint32_t v);
