@@ -162,13 +162,13 @@ m log_gap_accepted src/idb_refresh.c test_idb_refresh \
 m log_dropped_accepted src/idb_refresh.c test_idb_refresh \
 	's/    return rows ? IDB_ECORRUPT : 0;/    return 0 * rows;/'
 m gen_back_accepted src/idb_refresh.c test_idb_refresh \
-	's/    else if (m.gen < db->man.gen)/    else if (0)/'
+	's/    else if (m.gen < db->man.gen || /    else if ((0 \&\& m.gen < db->man.gen) || /'
 m freeze_no_old_sync src/idb_refresh.c test_idb_refresh \
 	's/        rc = sync_file(db, db->log_fd); /        rc = 0; /'
 m freeze_no_log_dir_sync src/idb_refresh.c test_idb_refresh \
 	's/        rc = io->sync_dir(io->ctx, path);/        rc = 0;/'
 m never_freeze src/idb_refresh.c test_idb_refresh \
-	's/    else if (db->log_end >= db->log_limit) {/    else if (0) {/'
+	's/    else if (freeze_due(db, idb_wall_us())) {/    else if (0 \&\& freeze_due(db, idb_wall_us())) {/'
 
 # segments, cache, read path, scans (Phase 4)
 m seg_no_block_check src/idb_seg_read.c test_idb_seg \
