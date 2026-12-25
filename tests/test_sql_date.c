@@ -100,7 +100,7 @@ static void check_properties(void)
 {
     er_rng r = {20261225};
     idb_sql_value p[2];
-    char a[40], b[40];
+    char a[128], b[128];
     int bad = 0;
 
     idb_sql_value_init(&p[0]);
@@ -125,7 +125,8 @@ static void check_properties(void)
             fprintf(stderr, "date round trip %s / %s: %s\n", a, b, out.z);
             bad++;
         }
-        int64_t v = (int64_t)er_next(&r) >> er_below(&r, 64);
+        int64_t v = (int64_t)er_next(&r);
+        v >>= er_below(&r, 64);
         idb_sql_value_set_int(&p[0], v);
         idb_sql_value_set_int(&p[1], 1 + er_below(&r, 40));
         er_run_ingot("SELECT printf('%d', ?1) = CAST(?1 AS TEXT), "

@@ -43,6 +43,7 @@ int er_localtime(void *user, const time_t *t, struct tm *out)
     if (utc.tm_year + 1900 == 2037 && utc.tm_mon == 11)
         return 1;
     lt = *t + (utc.tm_yday >= 69 && utc.tm_yday < 307 ? -16200 : -19800);
+    lt += 60 * (utc.tm_year % 4);
     return gmtime_r(&lt, out) == NULL;
 }
 
@@ -212,7 +213,11 @@ static void gen_modifier(gen *g, er_buf *b)
         }
         case 2: er_buf_printf(b, "%.17g", big[u] * (0.5 + pick(g, 100) / 99.0)); break;
         case 3: er_buf_printf(b, "%d", pick(g, 40)); break;
-        case 4: er_buf_printf(b, "%de%d", pick(g, 10), pick(g, 6)); break;
+        case 4: {
+            int mant = pick(g, 10);
+            er_buf_printf(b, "%de%d", mant, pick(g, 6));
+            break;
+        }
         default: er_buf_printf(b, "0.%d", pick(g, 100000)); break;
         }
         er_buf_add(b, "  ", pick(g, 8) ? 1 : 2);

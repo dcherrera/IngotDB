@@ -71,7 +71,8 @@ int er_table_add_row(er_table *t, const idb_sql_value *vals);
 void er_pin_time(void);
 /** 1 (the default): local time on both sides is er_localtime; 0: the C library under ER_TZ. */
 extern int er_fake_zone;
-/** The fake zone: UTC-5:30, and UTC-4:30 from day 69 to day 306 of the UTC year; it fails
+/** The fake zone: UTC-5:30, and UTC-4:30 from day 69 to day 306 of the UTC year, plus (year % 4)
+ *  minutes (so SQLite's 1970-2037 year mapping, which keeps year % 4, shows); it fails
  *  ('local time unavailable') for any time in December 2037 UTC. SQLite's xAltLocaltime shape
  *  is (t, tm); this one takes the env's user pointer first. */
 int er_localtime(void *user, const time_t *t, struct tm *out);
