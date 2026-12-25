@@ -225,6 +225,19 @@ IDB_TEST_MAIN("test_idb_recover")
     mkdir(path, 0700);
     snprintf(path, sizeof path, "%s/STORE", cut_dir);
     CHECK_EQ_INT(write_file(path, store, nstore), 0);
+    /* the workload never freezes its log, so MANIFEST-000001 still names it */
+    for (int i = 0; i < 2; i++) {
+        static const char *const names[2] = {"CURRENT", "MANIFEST-000001"};
+        uint8_t *f;
+        size_t nf = 0;
+
+        snprintf(path, sizeof path, "%s/%s", dir, names[i]);
+        f = read_file(path, &nf);
+        CHECK(f != NULL);
+        snprintf(path, sizeof path, "%s/%s", cut_dir, names[i]);
+        CHECK_EQ_INT(f ? write_file(path, f, nf) : -1, 0);
+        free(f);
+    }
     snprintf(log_path, sizeof log_path, "%s/%s", cut_dir, IDB_LOG_NAME);
     for (size_t n = 0; n <= nlog; n++) {
         int b = check_cut(cut_dir, log_path, log, n, &tmp);

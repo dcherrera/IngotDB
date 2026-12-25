@@ -11,10 +11,14 @@
  *
  * Use: IDB_TEST_MAIN(name) { ... CHECK(...); ... return 0; } — the macro defines main(), which
  * clears every IDB_* environment variable except IDB_TEST_CHILD (so a stray setting in the
- * caller's shell never changes what a test does), refuses an --idb-child argument (no test spawns
- * children yet: an unexpected child exits at once), keeps argv for idb_test_arg_u64, runs the
- * body, and prints one summary line.
- * Exit status 0 = every CHECK passed.
+ * caller's shell never changes what a test does), refuses an --idb-child argument (a test that
+ * spawns no children never runs as one), keeps argv for idb_test_arg_u64, runs the body, and
+ * prints one summary line. Exit status 0 = every CHECK passed.
+ *
+ * A test that spawns children (spec §14.1) uses IDB_TEST_MAIN_CHILD(name, child_fn) and
+ * tests/test_spawn.h instead. Its main runs child_fn only when argv[1] is "--idb-child" AND
+ * IDB_TEST_CHILD holds exactly the parent's pid (getppid()); any other --idb-child exits 2 at
+ * once, before anything else runs.
  */
 #ifndef IDB_TEST_HARNESS_H
 #define IDB_TEST_HARNESS_H
@@ -113,6 +117,44 @@ static inline unsigned long long idb_test_arg_u64(const char *name, unsigned lon
     }
     return dflt;
 }
+
+/* 1 when this process is a child its parent test spawned: argv[1] is --idb-child and
+ * IDB_TEST_CHILD is the parent's pid. */
+static inline int idb_test_is_child(int argc, char **argv)
+{
+    const char *e = getenv("IDB_TEST_CHILD");
+    char *end = NULL;
+    long ppid;
+
+    if (argc < 2 || strcmp(argv[1], "--idb-child") != 0 || !e || !*e)
+        return 0;
+    ppid = strtol(e, &end, 10);
+    return *end == '\0' && ppid > 1 && (pid_t)ppid == getppid();
+}
+
+#define IDB_TEST_MAIN_CHILD(name, child_fn)                                             \
+    static int idb_test_body(void);                                                     \
+    int main(int argc, char **argv)                                                     \
+    {                                                                                   \
+        int child = idb_test_is_child(argc, argv);                                     \
+        for (int i = 1; i < argc; i++) {                                                \
+            if (strcmp(argv[i], "--idb-child") == 0 && !(child && i == 1)) {            \
+                fprintf(stderr, "%s: unexpected child invocation\n", name);             \
+                return 2;                                                               \
+            }                                                                           \
+        }                                                                               \
+        idb_test_clean_env();                                                           \
+        if (child)                                                                      \
+            return child_fn(argc, argv);                                                \
+        unsetenv("IDB_TEST_CHILD"); /* a parent is never anyone's child */              \
+        idb_test_argc = argc;                                                           \
+        idb_test_argv = argv;                                                           \
+        int rc = idb_test_body();                                                       \
+        printf("%s: %d checks, %d failed%s\n", name, idb_test_checks, idb_test_failures, \
+               (rc || idb_test_failures) ? " FAIL" : "");                               \
+        return (rc || idb_test_failures) ? 1 : 0;                                       \
+    }                                                                                   \
+    static int idb_test_body(void)
 
 #define IDB_TEST_MAIN(name)                                                             \
     static int idb_test_body(void);                                                     \

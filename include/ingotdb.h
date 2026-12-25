@@ -6,8 +6,9 @@
  *        transactions, scan key ranges, copy and check a store.
  *
  * @status Built: open/close, idb_table_create, idb_column_add, transactions and the row calls
- *         (get, put, put_new, update, append, delete, next_id) over the log and memtable, one
- *         writer handle per store. Not built yet (IDB_ENOTIMPL): idb_index_create, scans,
+ *         (get, put, put_new, update, append, delete, next_id) over the logs and memtable; many
+ *         processes per store (LOCK per write transaction, refresh at every idb_begin,
+ *         docs/concurrency.md). Not built yet (IDB_ENOTIMPL): idb_index_create, scans,
  *         idb_count, idb_snapshot_copy, idb_check.
  * @issues None
  * @todo None

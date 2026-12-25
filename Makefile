@@ -50,7 +50,8 @@ ITS_OBJ := $(addprefix $(B)/its/,$(ITS_SRC:.c=.o))
 
 IDB_SRC := src/idb_error.c src/idb_io.c src/idb_stub.c src/idb_buf.c src/idb_hash.c \
            src/idb_arena.c src/idb_key.c src/idb_row.c src/idb_schema.c src/idb_log.c \
-           src/idb_mem.c src/idb_db.c src/idb_txn.c \
+           src/idb_mem.c src/idb_db.c src/idb_txn.c src/idb_lock.c src/idb_manifest.c \
+           src/idb_refresh.c \
            src/fts/tok_unicode61.c src/fts/tok_unicode61_tables.c
 
 # SQL front end (spec v2 §23.1): tokenizer, parser, printer, dump.
@@ -62,6 +63,7 @@ IDB_SRC += $(SQL_SRC)
 IDB_OBJ := $(addprefix $(B)/,$(IDB_SRC:.c=.o))
 
 TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_idb_row test_idb_log test_idb_mem test_idb_txn test_idb_recover test_idb_diff test_idb_threads test_fts_unicode61 \
+         test_idb_lock test_idb_manifest test_idb_refresh test_idb_multiproc \
          test_sql_tok test_sql_parse test_sql_features test_sql_golden
 TEST_BINS := $(addprefix $(B)/tests/,$(TESTS))
 # Test tools: built with the tests, not run by make test.
@@ -108,10 +110,12 @@ $(B)/tests/%: $(B)/tests/%.o $(LIB_IDB) $(LIB_ITS)
 	$(CC) $(LDFLAGS) -o $@ $< $(LIB_IDB) $(LIB_ITS) $(LDLIBS)
 
 # Each test runs from the repository root (scratch files under build/test-tmp/); a failure
-# stops make with the failing test's name.
+# stops make with the failing test's name. Tests that spawn processes run under a process
+# limit (tests/run_capped.sh, spec §14.1).
 test: all
 	@mkdir -p $(TEST_TMP)
-	@set -e; for t in $(TEST_BINS); do $(RUN) $$t; done
+	@set -e; for t in $(TEST_BINS); do case $$t in \
+	    *multiproc) tests/run_capped.sh $(RUN) $$t ;; *) $(RUN) $$t ;; esac; done
 	@echo "make test: $(words $(TESTS)) suites passed ($(CONFIG))"
 
 # Every mutant in tests/idb_redproof.sh must make its test fail (slow: one rebuild per mutant).

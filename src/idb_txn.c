@@ -26,6 +26,16 @@
 
 /* ---- transaction objects ---- */
 
+/* Release LOCK, then the writer slot. */
+static void end_write(idb *db)
+{
+    if (db->have_lock) {
+        db->have_lock = 0;
+        idb_lock_release(db->io, db->lock_fd[IDB_LOCK_WRITE]);
+    }
+    idb_writer_release(db);
+}
+
 static void txn_free(idb_txn *t)
 {
     idb_arena_free(&t->scratch);
@@ -37,6 +47,29 @@ static void txn_free(idb_txn *t)
     idb_buf_free(&t->vbuf);
     free(t->apps);
     free(t);
+}
+
+/* Writer slot, then LOCK, then catch-up (spec §8.1 steps 1-2), all within lock_timeout_ms. */
+static int begin_write(idb *db)
+{
+    int64_t deadline = idb_lock_deadline(db->lock_timeout_ms);
+    int rc = idb_writer_acquire(db);
+
+    if (rc)
+        return rc;
+    if (db->failed) /* set only by a commit, which holds the writer slot */
+        rc = IDB_EFAILED;
+    if (rc == 0)
+        rc = idb_lock_take(db->io, db->lock_fd[IDB_LOCK_WRITE], deadline);
+    if (rc == 0) {
+        db->have_lock = 1;
+        rc = idb_refresh(db, 1);
+        if (rc)
+            end_write(db);
+    } else {
+        idb_writer_release(db);
+    }
+    return rc;
 }
 
 int idb_begin(idb *db, int mode, idb_txn **out)
@@ -59,19 +92,13 @@ int idb_begin(idb *db, int mode, idb_txn **out)
     t->work.chunk_size = 16384;
     if (mode == IDB_WRITE) {
         t->overlay = idb_mem_new();
-        if (!t->overlay) {
-            txn_free(t);
-            return IDB_ENOMEM;
-        }
-        rc = idb_writer_acquire(db);
-        if (rc == 0 && db->failed) { /* set only by a commit, which holds the writer slot */
-            idb_writer_release(db);
-            rc = IDB_EFAILED;
-        }
-        if (rc) {
-            txn_free(t);
-            return rc;
-        }
+        rc = t->overlay ? begin_write(db) : IDB_ENOMEM;
+    } else {
+        rc = idb_refresh(db, 0);
+    }
+    if (rc) {
+        txn_free(t);
+        return rc;
     }
     pthread_rwlock_rdlock(&db->rw);
     t->snap = db->last_seq;
@@ -86,7 +113,7 @@ void idb_rollback(idb_txn *t)
     if (!t)
         return;
     if (t->mode == IDB_WRITE)
-        idb_writer_release(t->db);
+        end_write(t->db);
     txn_free(t);
 }
 
@@ -561,7 +588,7 @@ static int build_frames(idb_txn *t, idb_buf *b, uint64_t seq, frame_mark *marks,
     return b->failed ? IDB_ENOMEM : 0;
 }
 
-static int sync_log(idb *db)
+static int sync_log(idb *db, int log_fd)
 {
     const struct idb_io *io = db->io;
 
@@ -569,35 +596,40 @@ static int sync_log(idb *db)
     case IDB_SYNC_NONE:
         return 0;
     case IDB_SYNC_FULL:
-        return io->full_fsync(io->ctx, db->log_fd);
+        return io->full_fsync(io->ctx, log_fd);
     default:
-        return io->fdatasync(io->ctx, db->log_fd);
+        return io->fdatasync(io->ctx, log_fd);
     }
 }
 
-/* Write the transaction's frames with one write, sync, then apply them. */
+/* Write the transaction's frames with one write at the log's end, sync, then apply them. The
+ * caller holds LOCK and caught up at begin, so nothing else writes the log meanwhile. */
 static int commit_write(idb_txn *t, uint64_t *seq_out)
 {
     idb *db = t->db;
-    uint64_t seq = t->snap + 1;
-    int nmarks = (int)idb_mem_count(t->overlay) + t->counters.n + 1, n = 0, rc;
+    uint64_t seq = t->snap + 1, off;
+    int nmarks = (int)idb_mem_count(t->overlay) + t->counters.n + 1, n = 0, log_fd, rc;
     frame_mark *marks = malloc((size_t)nmarks * sizeof(*marks));
     idb_frame *frames = malloc((size_t)nmarks * sizeof(*frames));
     idb_buf b = {0};
     idb_log_txn txn = {0};
 
+    pthread_mutex_lock(&db->rmu);
+    log_fd = db->log_fd;
+    off = db->log_end;
+    pthread_mutex_unlock(&db->rmu);
     rc = marks && frames ? build_frames(t, &b, seq, marks, &n) : IDB_ENOMEM;
     if (rc == 0) {
         idb_log_commit(&b, seq, idb_wall_us(), db->store_id, (uint32_t)n);
         rc = b.failed ? IDB_ENOMEM : 0;
     }
     if (rc == 0) {
-        rc = idb_io_pwrite_all(db->io, db->log_fd, b.p, b.len, db->log_end);
+        rc = idb_io_pwrite_all(db->io, log_fd, b.p, b.len, off);
         if (rc == 0)
-            rc = sync_log(db);
+            rc = sync_log(db, log_fd);
         if (rc) {
             rc = idb_io_err(rc);
-            db->failed = rc; /* the tail is torn; the next writer's open truncates it */
+            db->failed = rc; /* the tail is torn; the next writer's catch-up cuts it */
         }
     }
     if (rc == 0) {
@@ -610,12 +642,7 @@ static int commit_write(idb_txn *t, uint64_t *seq_out)
         txn.seq = seq;
         txn.frames = frames;
         txn.nframes = n;
-        pthread_rwlock_wrlock(&db->rw);
-        rc = idb_apply_txn(db, &txn); /* installs its own decode of new_schema */
-        if (rc)
-            db->failed = rc; /* durable but not applied here: reopen to see it */
-        pthread_rwlock_unlock(&db->rw);
-        db->log_end += b.len;
+        rc = idb_refresh_committed(db, &txn, off, b.len);
     }
     if (rc == 0 && seq_out)
         *seq_out = seq;

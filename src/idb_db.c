@@ -2,16 +2,17 @@
 /* Copyright (C) 2026 David (Corey) Herrera */
 /**
  * @file idb_db.c
- * @brief Implementation of opening, creating and closing a store: the STORE file, the log,
- *        recovery (replay of every committed transaction, torn-tail truncate by the writer),
- *        and applying a transaction's frames to the in-memory state.
+ * @brief Implementation of opening, creating and closing a store: the STORE file, the first log
+ *        and manifest, the lock files, the first refresh (replay of every committed
+ *        transaction), and applying a transaction's frames to the in-memory state.
  *
- * @status Complete for a single log file and one writer handle per store.
+ * @status Complete for stores without segments.
  * @issues None
  * @todo None
  *
- * Store creation order (each step durable before the next names it):
+ * Store creation order, under LOCK (each step durable before the next names it):
  *   mkdir dir, log/ -> write log/000001.log header, fsync, fsync log/ and dir ->
+ *   install MANIFEST-000001 + CURRENT (idb_manifest_install) ->
  *   write STORE.tmp, fsync, rename to STORE, fsync dir.
  * STORE present = the store exists; a crash before that leaves a directory the next create
  * finishes.
@@ -30,6 +31,8 @@
 #endif
 
 #include "idb_key.h"
+#include "idb_lock.h"
+#include "idb_manifest.h"
 
 #define STORE_FORMAT 1
 
@@ -84,6 +87,13 @@ static void set_err(char *err, size_t cap, const char *what, int rc)
 static int path_join(char *out, size_t cap, const char *dir, const char *name)
 {
     int n = snprintf(out, cap, "%s/%s", dir, name);
+
+    return n > 0 && (size_t)n < cap ? 0 : IDB_EARG;
+}
+
+int idb_log_path(char *out, size_t cap, const char *dir, uint64_t number)
+{
+    int n = snprintf(out, cap, "%s/log/%06llu.log", dir, (unsigned long long)number);
 
     return n > 0 && (size_t)n < cap ? 0 : IDB_EARG;
 }
@@ -215,14 +225,6 @@ int idb_apply_txn(idb *db, const idb_log_txn *txn)
     return rc;
 }
 
-static int replay_cb(void *arg, const idb_log_txn *txn)
-{
-    idb *db = arg;
-    int rc = idb_apply_txn(db, txn);
-
-    return rc == IDB_ENOMEM ? rc : rc ? IDB_ECORRUPT : 0;
-}
-
 /* ---- the STORE file ---- */
 
 static void hex16(char out[33], const uint8_t id[16])
@@ -314,6 +316,33 @@ static int write_new_file(const struct idb_io *io, const char *path, const void 
     return rc;
 }
 
+/* MANIFEST-000001: the empty checkpoint (next_seq 1, empty schema) and log 1, active. */
+static int install_first_manifest(idb *db)
+{
+    idb_manifest m = {0};
+    idb_schema *empty = idb_schema_new();
+    idb_buf b = {0};
+    int rc;
+
+    if (!empty)
+        return IDB_ENOMEM;
+    idb_schema_encode(empty, &b);
+    idb_schema_free(empty);
+    if (b.failed) {
+        idb_buf_free(&b);
+        return IDB_ENOMEM;
+    }
+    m.gen = 1;
+    m.next_seq = 1;
+    m.schema = b.p;
+    m.nschema = b.len;
+    rc = idb_manifest_add_log(&m, 1, 1, IDB_LOG_ACTIVE);
+    if (rc == 0)
+        rc = idb_manifest_install(db->io, db->dir, &m, db->sync == IDB_SYNC_FULL);
+    idb_manifest_clear(&m); /* frees b.p */
+    return rc;
+}
+
 static int create_store(idb *db)
 {
     const struct idb_io *io = db->io;
@@ -340,6 +369,9 @@ static int create_store(idb *db)
         rc = io->sync_dir(io->ctx, db->dir);
     if (rc)
         return idb_io_err(rc);
+    rc = install_first_manifest(db);
+    if (rc)
+        return rc;
     hex16(hex, db->store_id);
     n = snprintf(text, sizeof text, "IngotDB store\nformat %d\nid %s\ncreated %llu\n",
                  STORE_FORMAT, hex, (unsigned long long)idb_wall_us());
@@ -350,94 +382,6 @@ static int create_store(idb *db)
         rc = io->rename(io->ctx, tmp, path);
     if (rc == 0)
         rc = io->sync_dir(io->ctx, db->dir);
-    return rc ? idb_io_err(rc) : 0;
-}
-
-/* ---- the log at open ---- */
-
-static int read_whole(const struct idb_io *io, int fd, uint8_t **out, size_t *n)
-{
-    idb_io_stat_t st;
-    uint8_t *buf;
-    int rc = io->fstat(io->ctx, fd, &st);
-
-    *out = NULL;
-    *n = 0;
-    if (rc)
-        return idb_io_err(rc);
-    if (st.size > (uint64_t)SIZE_MAX / 2)
-        return IDB_ENOMEM;
-    buf = malloc(st.size ? (size_t)st.size : 1);
-    if (!buf)
-        return IDB_ENOMEM;
-    rc = idb_io_pread_all(io, fd, buf, (size_t)st.size, 0);
-    if (rc) {
-        free(buf);
-        return idb_io_err(rc);
-    }
-    *out = buf;
-    *n = (size_t)st.size;
-    return 0;
-}
-
-/* Open the log, replay its committed transactions, and (writer only) cut a torn tail. */
-static int recover_log(idb *db, char *err, size_t errcap)
-{
-    const struct idb_io *io = db->io;
-    int ro = (db->flags & IDB_OPEN_READONLY) != 0;
-    char path[1024];
-    uint8_t *buf = NULL;
-    size_t n = 0;
-    idb_log_scan_result res;
-    int rc;
-
-    if (path_join(path, sizeof path, db->dir, IDB_LOG_NAME) != 0)
-        return IDB_EARG;
-    db->log_fd = io->open(io->ctx, path, ro ? IDB_IO_RDONLY : IDB_IO_RDWR, 0);
-    if (db->log_fd < 0) {
-        rc = db->log_fd == -ENOENT ? IDB_ECORRUPT : idb_io_err(db->log_fd);
-        set_err(err, errcap, "open log", rc);
-        return rc;
-    }
-    rc = read_whole(io, db->log_fd, &buf, &n);
-    if (rc == 0 && (idb_log_header_decode(buf, n, &db->log_hdr) != 0 ||
-                    memcmp(db->log_hdr.store_id, db->store_id, IDB_STORE_ID_LEN) != 0))
-        rc = IDB_ECORRUPT;
-    if (rc == 0)
-        rc = idb_log_scan(buf, n, db->log_hdr.first_seq, replay_cb, db, &res);
-    free(buf);
-    if (rc) {
-        set_err(err, errcap, "log recovery", rc);
-        return rc;
-    }
-    db->log_end = res.valid_end;
-    if (res.torn && !ro) {
-        rc = io->ftruncate(io->ctx, db->log_fd, res.valid_end);
-        if (rc == 0)
-            rc = io->fsync(io->ctx, db->log_fd);
-        if (rc) {
-            rc = idb_io_err(rc);
-            set_err(err, errcap, "truncate torn log tail", rc);
-        }
-    }
-    return rc;
-}
-
-/* A writable handle holds LOCK exclusively for its life: one writer handle per store. */
-static int take_writer_lock(idb *db)
-{
-    const struct idb_io *io = db->io;
-    char path[1024];
-    int rc;
-
-    if (path_join(path, sizeof path, db->dir, "LOCK") != 0)
-        return IDB_EARG;
-    db->lock_fd = io->open(io->ctx, path, IDB_IO_RDWR | IDB_IO_CREATE, 0600);
-    if (db->lock_fd < 0)
-        return idb_io_err(db->lock_fd);
-    rc = io->flock(io->ctx, db->lock_fd, IDB_IO_LOCK_EX | IDB_IO_LOCK_NB);
-    if (rc == -EWOULDBLOCK || rc == -EAGAIN)
-        return IDB_EBUSY;
     return rc ? idb_io_err(rc) : 0;
 }
 
@@ -460,9 +404,9 @@ static int prepare_dir(idb *db, int *fresh)
         return idb_io_err(rc);
     if ((st.mode & 0170000) != 0040000)
         return IDB_EARG;
-    rc = io->is_remote(io->ctx, db->dir);
+    rc = idb_lock_check_local(io, db->dir);
     if (rc)
-        return rc > 0 ? IDB_EREMOTEFS : idb_io_err(rc);
+        return rc;
     if (path_join(path, sizeof path, db->dir, "STORE") != 0)
         return IDB_EARG;
     rc = io->stat(io->ctx, path, &st);
@@ -500,7 +444,10 @@ static idb *new_handle(const char *dir, const idb_opts *o)
     db->flags = o ? o->flags : 0;
     db->sync = o && o->sync ? o->sync : IDB_SYNC_DATA;
     db->lock_timeout_ms = o ? o->lock_timeout_ms : 0;
-    db->log_fd = db->lock_fd = -1;
+    db->log_limit = IDB_LOG_FREEZE_BYTES;
+    db->log_fd = db->cur_fd = -1;
+    for (int i = 0; i < IDB_LOCK_COUNT; i++)
+        db->lock_fd[i] = -1;
     db->dir = malloc(strlen(dir) + 1);
     db->mem = idb_mem_new();
     db->schema = idb_schema_new();
@@ -515,7 +462,55 @@ static idb *new_handle(const char *dir, const idb_opts *o)
     pthread_rwlock_init(&db->rw, NULL);
     pthread_mutex_init(&db->wmu, NULL);
     pthread_cond_init(&db->wcv, NULL);
+    pthread_mutex_init(&db->rmu, NULL);
     return db;
+}
+
+/* A writable handle opens LOCK, SEAL and COMPACT (creating them), holding none of them. */
+static int open_lock_files(idb *db)
+{
+    for (int i = 0; i < IDB_LOCK_COUNT; i++) {
+        db->lock_fd[i] = idb_lock_open(db->io, db->dir, i);
+        if (db->lock_fd[i] < 0) {
+            int rc = db->lock_fd[i];
+
+            db->lock_fd[i] = -1;
+            return rc;
+        }
+    }
+    return 0;
+}
+
+/* Create the store under LOCK, unless another process created it while we waited. */
+static int create_locked(idb *db)
+{
+    char path[1024];
+    idb_io_stat_t st;
+    int rc = idb_lock_take(db->io, db->lock_fd[IDB_LOCK_WRITE],
+                           idb_lock_deadline(db->lock_timeout_ms));
+
+    if (rc)
+        return rc;
+    rc = path_join(path, sizeof path, db->dir, "STORE");
+    if (rc == 0) {
+        rc = db->io->stat(db->io->ctx, path, &st);
+        rc = rc == -ENOENT ? create_store(db) : rc ? idb_io_err(rc) : 0;
+    }
+    idb_lock_release(db->io, db->lock_fd[IDB_LOCK_WRITE]);
+    return rc;
+}
+
+/* The first refresh replays every log. A writable handle that gets LOCK at once also cuts a
+ * crashed writer's torn tail now; otherwise the next write transaction's catch-up does. */
+static int first_refresh(idb *db)
+{
+    int fd = db->lock_fd[IDB_LOCK_WRITE], rc;
+
+    if (fd < 0 || idb_lock_take(db->io, fd, -1) != 0)
+        return idb_refresh(db, 0);
+    rc = idb_refresh(db, 1);
+    idb_lock_release(db->io, fd);
+    return rc;
 }
 
 int idb_open(const char *dir, const idb_opts *o, idb **out, char *err, size_t errcap)
@@ -541,22 +536,24 @@ int idb_open(const char *dir, const idb_opts *o, idb **out, char *err, size_t er
         goto fail;
     }
     if (!(db->flags & IDB_OPEN_READONLY)) {
-        rc = take_writer_lock(db);
+        rc = open_lock_files(db);
         if (rc) {
-            set_err(err, errcap, "LOCK", rc);
+            set_err(err, errcap, "lock files", rc);
             goto fail;
         }
     }
-    rc = fresh ? create_store(db) : 0;
+    rc = fresh ? create_locked(db) : 0;
     if (rc == 0)
         rc = read_store_file(db);
     if (rc) {
         set_err(err, errcap, fresh ? "create store" : "read STORE", rc);
         goto fail;
     }
-    rc = recover_log(db, err, errcap);
-    if (rc)
+    rc = first_refresh(db);
+    if (rc) {
+        set_err(err, errcap, "recovery", rc);
         goto fail;
+    }
     *out = db;
     return 0;
 fail:
@@ -568,16 +565,18 @@ void idb_close(idb *db)
 {
     if (!db)
         return;
-    if (db->log_fd >= 0)
-        db->io->close(db->io->ctx, db->log_fd);
-    if (db->lock_fd >= 0)
-        db->io->close(db->io->ctx, db->lock_fd); /* releases the flock */
+    idb_refresh_close(db);
+    for (int i = 0; i < IDB_LOCK_COUNT; i++) {
+        if (db->lock_fd[i] >= 0)
+            db->io->close(db->io->ctx, db->lock_fd[i]); /* releases any flock */
+    }
     idb_mem_free(db->mem);
     idb_schema_free(db->schema);
     free(db->counters.v);
     pthread_rwlock_destroy(&db->rw);
     pthread_mutex_destroy(&db->wmu);
     pthread_cond_destroy(&db->wcv);
+    pthread_mutex_destroy(&db->rmu);
     free(db->dir);
     free(db);
 }

@@ -1,8 +1,9 @@
 # IngotDB
 
 An embedded database in C whose sealed segments are IngotTS shards: typed rows, indexes and transactions, crash-safe, many readers
-and one writer per store. Work in progress: tables, typed rows, transactions and the write-ahead log are built
-(`include/ingotdb.h` says which calls); sealed segments, indexes and scans come next. Formats are in `docs/format.md`.
+and one writer at a time per store, across processes. Work in progress: tables, typed rows, transactions, the write-ahead logs,
+the manifest and multi-process locking are built (`include/ingotdb.h` says which calls); sealed segments, indexes and scans come
+next. Formats are in `docs/format.md`, locking and refresh in `docs/concurrency.md`.
 
 ## Build
 
@@ -26,12 +27,13 @@ On macOS with Homebrew gcc, pass the SDK: `SDKROOT=$(xcrun --show-sdk-path) make
 | Path | What |
 |---|---|
 | `include/ingotdb.h` | public C API and error codes |
-| `src/` | the library: keys, rows, schema, log, memtable, transactions; `idb_io.*` is the vtable every file call goes through |
+| `src/` | the library: keys, rows, schema, log, memtable, transactions, locks, manifest, refresh; `idb_io.*` is the vtable every file call goes through |
 | `src/fts/` | text index: tokenizers (`unicode61`, generated tables) |
 | `src/sql/` | SQL front end: tokenizer, parser, printer (`docs/sql.md`) |
 | `tools/` | table generators (`gen_unicode61.c`) and data fetch scripts |
 | `tests/` | test suites (`make test`) |
 | `docs/format.md` | on-disk format |
+| `docs/concurrency.md` | locks, refresh, logs and manifests across processes |
 | `docs/fts.md` | full-text index and tokenizers |
 | `docs/sql.md` | SQL: parser, errors, limits, tests |
 | `third_party/ingotts` | IngotTS (submodule) |
