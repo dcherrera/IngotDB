@@ -47,17 +47,18 @@ ITS_SRC := its_zstd_frame.c its_zstd_entropy.c its_zstd_literals.c its_zstd_seq.
            its_enc_fast.c its_enc_dict.c its_enc_sais.c its_enc_price.c its_enc_high.c
 ITS_OBJ := $(addprefix $(B)/its/,$(ITS_SRC:.c=.o))
 
-IDB_SRC := src/idb_error.c src/idb_io.c src/idb_stub.c
+IDB_SRC := src/idb_error.c src/idb_io.c src/idb_stub.c \
+           src/fts/tok_unicode61.c src/fts/tok_unicode61_tables.c
 IDB_OBJ := $(addprefix $(B)/,$(IDB_SRC:.c=.o))
 
-TESTS := test_idb_error test_idb_api test_idb_io
+TESTS := test_idb_error test_idb_api test_idb_io test_fts_unicode61
 TEST_BINS := $(addprefix $(B)/tests/,$(TESTS))
 TEST_TMP := build/test-tmp
 
 LIB_IDB := $(B)/libingotdb.a
 LIB_ITS := $(B)/libingotts.a
 
-.PHONY: all lib test clean submodule-check
+.PHONY: all lib test clean submodule-check fts-tables fts-tables-check fts-oracle
 .SECONDARY: $(TEST_BINS:=.o)
 .DEFAULT_GOAL := all
 
@@ -100,5 +101,50 @@ test: all
 
 clean:
 	rm -rf build
+
+# unicode61 tables (src/fts/tok_unicode61_tables.c) from Unicode 6.1.0, the data SQLite 3.54.0's
+# tables were made from (fetched into build/unicode/, sha256-pinned, never committed).
+#   make fts-tables         regenerate the committed file
+#   make fts-tables-check   regenerate into build/ and fail if it differs from the committed file
+UNICODE_DIR := build/unicode/6.1.0
+GEN_U61 := $(B)/tools/gen_unicode61
+
+$(GEN_U61): tools/gen_unicode61.c
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) $(IDB_WARN) -o $@ $<
+
+$(UNICODE_DIR)/UnicodeData.txt $(UNICODE_DIR)/CaseFolding.txt:
+	sh tools/fetch_unicode.sh build
+
+fts-tables: $(GEN_U61) $(UNICODE_DIR)/UnicodeData.txt $(UNICODE_DIR)/CaseFolding.txt
+	$(GEN_U61) $(UNICODE_DIR)/CaseFolding.txt $(UNICODE_DIR)/UnicodeData.txt > $(B)/tok_unicode61_tables.c
+	mv $(B)/tok_unicode61_tables.c src/fts/tok_unicode61_tables.c
+
+fts-tables-check: $(GEN_U61) $(UNICODE_DIR)/UnicodeData.txt $(UNICODE_DIR)/CaseFolding.txt
+	$(GEN_U61) $(UNICODE_DIR)/CaseFolding.txt $(UNICODE_DIR)/UnicodeData.txt > $(B)/tok_unicode61_tables.c
+	cmp $(B)/tok_unicode61_tables.c src/fts/tok_unicode61_tables.c
+	@echo "fts-tables-check: src/fts/tok_unicode61_tables.c matches its generator"
+
+# unicode61 vs the SQLite 3.54.0 oracle (FTS5), every codepoint and random text. The oracle
+# amalgamation is fetched into ORACLE_DIR by the oracle fetch rule; the shim compiles it with
+# warnings off (upstream code) and exports its static unicode61 table functions.
+ORACLE_DIR ?= build/oracle/sqlite-amalgamation-3540000
+FTS_ORACLE_DEFS := -DSQLITE_ENABLE_FTS5 -DSQLITE_OMIT_LOAD_EXTENSION
+FTS_ORACLE := $(B)/oracle/test_fts_unicode61_oracle
+
+$(B)/oracle/fts_oracle_shim.o: tests/oracle/fts_oracle_shim.c $(ORACLE_DIR)/sqlite3.c
+	@mkdir -p $(dir $@)
+	$(CC) -std=c11 -O2 -g $(ARCH) $(filter -fsanitize=%,$(OPT)) -D_DARWIN_C_SOURCE -D_DEFAULT_SOURCE -w \
+	    $(FTS_ORACLE_DEFS) -I$(ORACLE_DIR) -c -o $@ $<
+
+$(B)/oracle/test_fts_unicode61_oracle.o: tests/oracle/test_fts_unicode61_oracle.c | submodule-check
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) $(IDB_WARN) $(CPPFLAGS_ALL) -Itests -I$(ORACLE_DIR) -c -o $@ $<
+
+$(FTS_ORACLE): $(B)/oracle/test_fts_unicode61_oracle.o $(B)/oracle/fts_oracle_shim.o $(LIB_IDB) $(LIB_ITS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+fts-oracle: $(FTS_ORACLE)
+	$(RUN) $(FTS_ORACLE)
 
 -include $(IDB_OBJ:.o=.d) $(ITS_OBJ:.o=.d) $(TEST_BINS:=.d)
