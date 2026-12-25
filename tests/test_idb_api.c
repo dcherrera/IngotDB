@@ -52,13 +52,14 @@ IDB_TEST_MAIN("test_idb_api")
     CHECK_EQ_INT(idb_next_id(NULL, "t", &id), IDB_EARG);
     CHECK_EQ_INT(id, 0);
 
-    /* not built yet */
-    CHECK_EQ_INT(idb_index_create(NULL, "t", "i", cols, 1, 0), IDB_ENOTIMPL);
-    CHECK_EQ_INT(idb_scan(NULL, &r, &it), IDB_ENOTIMPL);
+    CHECK_EQ_INT(idb_index_create(NULL, "t", "i", cols, 1, 0), IDB_EARG);
+    CHECK_EQ_INT(idb_scan(NULL, &r, &it), IDB_EARG);
     CHECK(it == NULL);
-    CHECK_EQ_INT(idb_iter_next(NULL, row, 2), IDB_ENOTIMPL);
-    CHECK_EQ_INT(idb_count(NULL, &r, &n), IDB_ENOTIMPL);
+    CHECK_EQ_INT(idb_iter_next(NULL, row, 2), IDB_EARG);
+    CHECK_EQ_INT(idb_count(NULL, &r, &n), IDB_EARG);
     CHECK_EQ_INT(n, 0);
+
+    /* not built yet */
     CHECK_EQ_INT(idb_snapshot_copy(NULL, "unused-copy.idb"), IDB_ENOTIMPL);
     CHECK_EQ_INT(idb_check("unused.idb", 0, report, sizeof report), IDB_ENOTIMPL);
     CHECK(report[0] == '\0');

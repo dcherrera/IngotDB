@@ -51,6 +51,9 @@ int idb_mem_add(idb_mem *m, const void *key, size_t klen, uint64_t seq, int kind
 /** Position at the first record >= (key, seq) in (key asc, seq desc) order: for a key, the
  *  newest version with seq <= the given seq. key NULL = the very first record. */
 void idb_mem_seek(const idb_mem *m, idb_mem_it *it, const void *key, size_t klen, uint64_t seq);
+/** Position at the newest record of the greatest key below key (key NULL = the greatest key
+ *  of all); the end when there is none. Records of that key follow with idb_mem_next. */
+void idb_mem_seek_before(const idb_mem *m, idb_mem_it *it, const void *key, size_t klen);
 /** The record under the cursor, or NULL at the end. */
 const idb_mem_rec *idb_mem_rec_at(const idb_mem_it *it);
 void idb_mem_next(idb_mem_it *it);

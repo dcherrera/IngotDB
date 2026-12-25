@@ -166,3 +166,16 @@ size_t idb_mem_bytes(const idb_mem *m)
 {
     return m->arena.bytes;
 }
+
+void idb_mem_seek_before(const idb_mem *m, idb_mem_it *it, const void *key, size_t klen)
+{
+    mem_node *x = m->head;
+
+    for (int lvl = m->height - 1; lvl >= 0; lvl--) {
+        while (x->next[lvl] && (!key || idb_key_cmp(x->next[lvl]->rec.key,
+                                                    x->next[lvl]->rec.klen, key, klen) < 0))
+            x = x->next[lvl];
+    }
+    /* x = the oldest record of that key: its newest comes first in record order */
+    it->node = x == m->head ? NULL : find_ge(m, x->rec.key, x->rec.klen, UINT64_MAX, NULL);
+}

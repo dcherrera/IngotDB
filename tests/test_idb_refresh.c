@@ -482,6 +482,7 @@ static void bad_manifests(void)
 
 IDB_TEST_MAIN("test_idb_refresh")
 {
+    idb_seal_default = 0; /* this suite checks freezes and log slots: no seal drops a log */
     snprintf(DIR, sizeof DIR, "%s/store.idb", idb_test_dir("test_idb_refresh"));
     readers_follow();
     freezes();

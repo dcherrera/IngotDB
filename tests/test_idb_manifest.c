@@ -386,29 +386,38 @@ static void current_and_open(void)
     CHECK_EQ_INT(open_rc(dir), 0);
 }
 
-static void segments_not_yet(void)
+/* A manifest naming a segment file that is not there: ECORRUPT (spec §11, never a skip). A
+ * blob shard: not read until Phase 5. */
+static void named_files(int blob)
 {
     char dir[700];
     idb_opts o = {.flags = IDB_OPEN_CREATE};
     idb *db = NULL;
     idb_manifest m;
     idb_man_seg seg = {.number = 1, .key_lo = KEY_A, .nkey_lo = 3, .key_hi = KEY_B, .nkey_hi = 2};
+    idb_man_blob b = {.number = 2, .bytes = 10, .live = 10};
 
-    snprintf(dir, sizeof dir, "%s/seg.idb", BASE);
+    snprintf(dir, sizeof dir, "%s/%s.idb", BASE, blob ? "blob" : "seg");
     CHECK_EQ_INT(idb_open(dir, &o, &db, NULL, 0), 0);
     if (!db)
         return;
     CHECK_EQ_INT(idb_manifest_copy(&m, &db->man), 0);
     idb_close(db);
     m.gen = 2;
-    free(m.segs);
-    m.segs = &seg;
-    m.nsegs = 1;
+    if (blob) {
+        m.blobs = &b;
+        m.nblobs = 1;
+    } else {
+        m.segs = &seg;
+        m.nsegs = 1;
+    }
     CHECK_EQ_INT(idb_manifest_install(idb_io_posix(), dir, &m, 0), 0);
     m.segs = NULL;
     m.nsegs = 0;
+    m.blobs = NULL;
+    m.nblobs = 0;
     idb_manifest_clear(&m);
-    CHECK_EQ_INT(open_rc(dir), IDB_ENOTIMPL);
+    CHECK_EQ_INT(open_rc(dir), blob ? IDB_ENOTIMPL : IDB_ECORRUPT);
 }
 
 IDB_TEST_MAIN("test_idb_manifest")
@@ -419,6 +428,7 @@ IDB_TEST_MAIN("test_idb_manifest")
     structure_rules();
     install_order();
     current_and_open();
-    segments_not_yet();
+    named_files(0);
+    named_files(1);
     return 0;
 }
