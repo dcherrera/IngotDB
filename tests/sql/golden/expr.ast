@@ -1,0 +1,858 @@
+== SELECT 1 + 2 * 3 - 4 / 5 % 6
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="1 + 2 * 3 - 4 / 5 % 6"
+          binary op=SUB
+            left:binary op=ADD
+              left:integer text="1"
+              right:binary op=MUL
+                left:integer text="2"
+                right:integer text="3"
+            right:binary op=REM
+              left:binary op=DIV
+                left:integer text="4"
+                right:integer text="5"
+              right:integer text="6"
+== SELECT a || b || c, a -> '$.x', a ->> '$.y' FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=3
+        item span="a || b || c"
+          binary op=CONCAT
+            left:binary op=CONCAT
+              left:id name="a"
+              right:id name="b"
+            right:id name="c"
+        item span="a -> '$.x'"
+          binary op=PTR
+            left:id name="a"
+            right:string text="$.x"
+        item span="a ->> '$.y' "
+          binary op=PTR2
+            left:id name="a"
+            right:string text="$.y"
+      from n=1
+        table name="t"
+== SELECT a & b | c << 2 >> 1, ~a FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=2
+        item span="a & b | c << 2 >> 1"
+          binary op=RSHIFT
+            left:binary op=LSHIFT
+              left:binary op=BITOR
+                left:binary op=BITAND
+                  left:id name="a"
+                  right:id name="b"
+                right:id name="c"
+              right:integer text="2"
+            right:integer text="1"
+        item span="~a "
+          unary op=BITNOT
+            left:id name="a"
+      from n=1
+        table name="t"
+== SELECT -a, +a, - -a, NOT a, NOT NOT a FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=5
+        item span="-a"
+          unary op=NEG
+            left:id name="a"
+        item span="+a"
+          unary op=POS
+            left:id name="a"
+        item span="- -a"
+          unary op=NEG
+            left:unary op=NEG
+              left:id name="a"
+        item span="NOT a"
+          unary op=NOT
+            left:id name="a"
+        item span="NOT NOT a "
+          unary op=NOT
+            left:unary op=NOT
+              left:id name="a"
+      from n=1
+        table name="t"
+== SELECT a = 1, a == 1, a != 1, a <> 1, a < 1, a <= 1, a > 1, a >= 1 FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=8
+        item span="a = 1"
+          binary op=EQ
+            left:id name="a"
+            right:integer text="1"
+        item span="a == 1"
+          binary op=EQ
+            left:id name="a"
+            right:integer text="1"
+        item span="a != 1"
+          binary op=NE
+            left:id name="a"
+            right:integer text="1"
+        item span="a <> 1"
+          binary op=NE
+            left:id name="a"
+            right:integer text="1"
+        item span="a < 1"
+          binary op=LT
+            left:id name="a"
+            right:integer text="1"
+        item span="a <= 1"
+          binary op=LE
+            left:id name="a"
+            right:integer text="1"
+        item span="a > 1"
+          binary op=GT
+            left:id name="a"
+            right:integer text="1"
+        item span="a >= 1 "
+          binary op=GE
+            left:id name="a"
+            right:integer text="1"
+      from n=1
+        table name="t"
+== SELECT a IS NULL, a IS NOT NULL, a ISNULL, a NOTNULL, a NOT NULL FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=5
+        item span="a IS NULL"
+          binary op=IS
+            left:id name="a"
+            right:null
+        item span="a IS NOT NULL"
+          binary op=ISNOT
+            left:id name="a"
+            right:null
+        item span="a ISNULL"
+          isnull
+            left:id name="a"
+        item span="a NOTNULL"
+          notnull
+            left:id name="a"
+        item span="a NOT NULL "
+          notnull op=1
+            left:id name="a"
+      from n=1
+        table name="t"
+== SELECT a IS b, a IS NOT b, a IS DISTINCT FROM b, a IS NOT DISTINCT FROM b FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=4
+        item span="a IS b"
+          binary op=IS
+            left:id name="a"
+            right:id name="b"
+        item span="a IS NOT b"
+          binary op=ISNOT
+            left:id name="a"
+            right:id name="b"
+        item span="a IS DISTINCT FROM b"
+          binary op=ISNOT
+            left:id name="a"
+            right:id name="b"
+        item span="a IS NOT DISTINCT FROM b "
+          binary op=IS
+            left:id name="a"
+            right:id name="b"
+      from n=1
+        table name="t"
+== SELECT a LIKE 'x%', a NOT LIKE 'x%', a LIKE 'x!%' ESCAPE '!', a GLOB '*x', a NOT GLOB 'y', a REGEXP 'z' FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=6
+        item span="a LIKE 'x%'"
+          like name="LIKE"
+            left:id name="a"
+            right:string text="x%"
+        item span="a NOT LIKE 'x%'"
+          like name="LIKE" flags=16
+            left:id name="a"
+            right:string text="x%"
+        item span="a LIKE 'x!%' ESCAPE '!'"
+          like name="LIKE"
+            left:id name="a"
+            right:string text="x!%"
+            third:string text="!"
+        item span="a GLOB '*x'"
+          like name="GLOB"
+            left:id name="a"
+            right:string text="*x"
+        item span="a NOT GLOB 'y'"
+          like name="GLOB" flags=16
+            left:id name="a"
+            right:string text="y"
+        item span="a REGEXP 'z' "
+          like name="REGEXP"
+            left:id name="a"
+            right:string text="z"
+      from n=1
+        table name="t"
+== SELECT a BETWEEN 1 AND 10, a NOT BETWEEN b AND c FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=2
+        item span="a BETWEEN 1 AND 10"
+          between
+            left:id name="a"
+            right:integer text="1"
+            third:integer text="10"
+        item span="a NOT BETWEEN b AND c "
+          between flags=16
+            left:id name="a"
+            right:id name="b"
+            third:id name="c"
+      from n=1
+        table name="t"
+== SELECT 5 BETWEEN 1 = 1 AND 9
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="5 BETWEEN 1 = 1 AND 9"
+          between
+            left:integer text="5"
+            right:binary op=EQ
+              left:integer text="1"
+              right:integer text="1"
+            third:integer text="9"
+== SELECT a BETWEEN 1 AND 2 AND b FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a BETWEEN 1 AND 2 AND b "
+          binary op=AND
+            left:between
+              left:id name="a"
+              right:integer text="1"
+              third:integer text="2"
+            right:id name="b"
+      from n=1
+        table name="t"
+== SELECT a IN (1), a IN (b, c), a NOT IN ((SELECT 1)), a IN main.t1 FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=4
+        item span="a IN (1)"
+          in
+            left:id name="a"
+            list n=1
+              item
+                integer text="1"
+        item span="a IN (b, c)"
+          in
+            left:id name="a"
+            list n=2
+              item
+                id name="b"
+              item
+                id name="c"
+        item span="a NOT IN ((SELECT 1))"
+          in flags=16
+            left:id name="a"
+            list n=1
+              item
+                subquery
+                  select:select terms=1
+                    core
+                      result n=1
+                        item span="1"
+                          integer text="1"
+        item span="a IN main.t1 "
+          in name="main" name="t1" flags=64
+            left:id name="a"
+      from n=1
+        table name="t"
+== SELECT CASE WHEN a > 0 THEN 'pos' WHEN a < 0 THEN 'neg' ELSE 'zero' END FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="CASE WHEN a > 0 THEN 'pos' WHEN a < 0 THEN 'neg' ELSE 'zero' END "
+          case
+            right:string text="zero"
+            list n=4
+              item
+                binary op=GT
+                  left:id name="a"
+                  right:integer text="0"
+              item
+                string text="pos"
+              item
+                binary op=LT
+                  left:id name="a"
+                  right:integer text="0"
+              item
+                string text="neg"
+      from n=1
+        table name="t"
+== SELECT CASE a WHEN 1 THEN 'one' END FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="CASE a WHEN 1 THEN 'one' END "
+          case
+            left:id name="a"
+            list n=2
+              item
+                integer text="1"
+              item
+                string text="one"
+      from n=1
+        table name="t"
+== SELECT CAST(a AS INTEGER), CAST(b AS TEXT), CAST(c AS REAL), CAST(d AS NUMERIC), CAST(x AS BLOB), CAST(y AS VARCHAR(10)), CAST(z AS) FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=7
+        item span="CAST(a AS INTEGER)"
+          cast text="INTEGER"
+            left:id name="a"
+        item span="CAST(b AS TEXT)"
+          cast text="TEXT"
+            left:id name="b"
+        item span="CAST(c AS REAL)"
+          cast text="REAL"
+            left:id name="c"
+        item span="CAST(d AS NUMERIC)"
+          cast text="NUMERIC"
+            left:id name="d"
+        item span="CAST(x AS BLOB)"
+          cast text="BLOB"
+            left:id name="x"
+        item span="CAST(y AS VARCHAR(10))"
+          cast text="VARCHAR(10)"
+            left:id name="y"
+        item span="CAST(z AS) "
+          cast text=""
+            left:id name="z"
+      from n=1
+        table name="t"
+== SELECT a COLLATE NOCASE, b COLLATE "binary", c COLLATE rtrim FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=3
+        item span="a COLLATE NOCASE"
+          collate name="NOCASE"
+            left:id name="a"
+        item span="b COLLATE \"binary\""
+          collate name="binary"/dq
+            left:id name="b"
+        item span="c COLLATE rtrim "
+          collate name="rtrim"
+            left:id name="c"
+      from n=1
+        table name="t"
+== SELECT a COLLATE nocase = b, a = b COLLATE nocase FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=2
+        item span="a COLLATE nocase = b"
+          binary op=EQ
+            left:collate name="nocase"
+              left:id name="a"
+            right:id name="b"
+        item span="a = b COLLATE nocase "
+          binary op=EQ
+            left:id name="a"
+            right:collate name="nocase"
+              left:id name="b"
+      from n=1
+        table name="t"
+== SELECT ?, ?1, ?2, ?, :a, @b, $c, :a FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=8
+        item span="?"
+          variable text="?" var=1
+        item span="?1"
+          variable text="?1" var=1
+        item span="?2"
+          variable text="?2" var=2
+        item span="?"
+          variable text="?" var=3
+        item span=":a"
+          variable text=":a" var=4
+        item span="@b"
+          variable text="@b" var=5
+        item span="$c"
+          variable text="$c" var=6
+        item span=":a "
+          variable text=":a" var=4
+      from n=1
+        table name="t"
+== SELECT ?32766
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="?32766"
+          variable text="?32766" var=32766
+== SELECT CURRENT_DATE, CURRENT_TIME, CURRENT_TIMESTAMP
+stmt kind=1
+  select terms=1
+    core
+      result n=3
+        item span="CURRENT_DATE"
+          function name="CURRENT_DATE" flags=8
+        item span="CURRENT_TIME"
+          function name="CURRENT_TIME" flags=8
+        item span="CURRENT_TIMESTAMP"
+          function name="CURRENT_TIMESTAMP" flags=8
+== SELECT TRUE, FALSE, true AND false
+stmt kind=1
+  select terms=1
+    core
+      result n=3
+        item span="TRUE"
+          id name="TRUE"
+        item span="FALSE"
+          id name="FALSE"
+        item span="true AND false"
+          binary op=AND
+            left:id name="true"
+            right:id name="false"
+== SELECT 'it''s', "a", [b], `c` FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=4
+        item span="'it''s'"
+          string text="it's"
+        item span="\"a\""
+          id name="a"/dq
+        item span="[b]"
+          id name="b"
+        item span="`c` "
+          id name="c"
+      from n=1
+        table name="t"
+== SELECT X'', x'AbCd'
+stmt kind=1
+  select terms=1
+    core
+      result n=2
+        item span="X''"
+          blob text=""
+        item span="x'AbCd'"
+          blob text="AbCd"
+== SELECT 9223372036854775807, -9223372036854775808, 1e308, 0x7FFFFFFFFFFFFFFF
+stmt kind=1
+  select terms=1
+    core
+      result n=4
+        item span="9223372036854775807"
+          integer text="9223372036854775807"
+        item span="-9223372036854775808"
+          unary op=NEG
+            left:integer text="9223372036854775808"
+        item span="1e308"
+          float text="1e308"
+        item span="0x7FFFFFFFFFFFFFFF"
+          integer text="0x7FFFFFFFFFFFFFFF"
+== SELECT (1, 2) = (1, 2), (a, b) < (1, 2) FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=2
+        item span="(1, 2) = (1, 2)"
+          binary op=EQ
+            left:vector
+              list n=2
+                item
+                  integer text="1"
+                item
+                  integer text="2"
+            right:vector
+              list n=2
+                item
+                  integer text="1"
+                item
+                  integer text="2"
+        item span="(a, b) < (1, 2) "
+          binary op=LT
+            left:vector
+              list n=2
+                item
+                  id name="a"
+                item
+                  id name="b"
+            right:vector
+              list n=2
+                item
+                  integer text="1"
+                item
+                  integer text="2"
+      from n=1
+        table name="t"
+== SELECT abs(-1), coalesce(a, b, 0), ifnull(a, 0), nullif(a, b), iif(a, 1, 2), if(a, 1) FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=6
+        item span="abs(-1)"
+          function name="abs"
+            list n=1
+              item
+                unary op=NEG
+                  left:integer text="1"
+        item span="coalesce(a, b, 0)"
+          function name="coalesce"
+            list n=3
+              item
+                id name="a"
+              item
+                id name="b"
+              item
+                integer text="0"
+        item span="ifnull(a, 0)"
+          function name="ifnull"
+            list n=2
+              item
+                id name="a"
+              item
+                integer text="0"
+        item span="nullif(a, b)"
+          function name="nullif"
+            list n=2
+              item
+                id name="a"
+              item
+                id name="b"
+        item span="iif(a, 1, 2)"
+          function name="iif"
+            list n=3
+              item
+                id name="a"
+              item
+                integer text="1"
+              item
+                integer text="2"
+        item span="if(a, 1) "
+          function name="if"
+            list n=2
+              item
+                id name="a"
+              item
+                integer text="1"
+      from n=1
+        table name="t"
+== SELECT printf('%d', a), format('%s', b), substr(a, 1, 2), replace(a, 'x', 'y'), like('a%', a), glob('*', a) FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=6
+        item span="printf('%d', a)"
+          function name="printf"
+            list n=2
+              item
+                string text="%d"
+              item
+                id name="a"
+        item span="format('%s', b)"
+          function name="format"
+            list n=2
+              item
+                string text="%s"
+              item
+                id name="b"
+        item span="substr(a, 1, 2)"
+          function name="substr"
+            list n=3
+              item
+                id name="a"
+              item
+                integer text="1"
+              item
+                integer text="2"
+        item span="replace(a, 'x', 'y')"
+          function name="replace"
+            list n=3
+              item
+                id name="a"
+              item
+                string text="x"
+              item
+                string text="y"
+        item span="like('a%', a)"
+          function name="like"
+            list n=2
+              item
+                string text="a%"
+              item
+                id name="a"
+        item span="glob('*', a) "
+          function name="glob"
+            list n=2
+              item
+                string text="*"
+              item
+                id name="a"
+      from n=1
+        table name="t"
+== SELECT json_extract(a, '$.x'), json_object('k', a), json_array(1, 2), json_group_array(a) FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=4
+        item span="json_extract(a, '$.x')"
+          function name="json_extract"
+            list n=2
+              item
+                id name="a"
+              item
+                string text="$.x"
+        item span="json_object('k', a)"
+          function name="json_object"
+            list n=2
+              item
+                string text="k"
+              item
+                id name="a"
+        item span="json_array(1, 2)"
+          function name="json_array"
+            list n=2
+              item
+                integer text="1"
+              item
+                integer text="2"
+        item span="json_group_array(a) "
+          function name="json_group_array"
+            list n=1
+              item
+                id name="a"
+      from n=1
+        table name="t"
+== SELECT a FROM t WHERE a = 1 OR b = 2 AND c = 3
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      where:binary op=OR
+        left:binary op=EQ
+          left:id name="a"
+          right:integer text="1"
+        right:binary op=AND
+          left:binary op=EQ
+            left:id name="b"
+            right:integer text="2"
+          right:binary op=EQ
+            left:id name="c"
+            right:integer text="3"
+== SELECT a FROM t WHERE NOT a = 1 AND b
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      where:binary op=AND
+        left:unary op=NOT
+          left:binary op=EQ
+            left:id name="a"
+            right:integer text="1"
+        right:id name="b"
+== SELECT a FROM t WHERE a + 1 * 2 < b - 3 || 'x'
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      where:binary op=LT
+        left:binary op=ADD
+          left:id name="a"
+          right:binary op=MUL
+            left:integer text="1"
+            right:integer text="2"
+        right:binary op=SUB
+          left:id name="b"
+          right:binary op=CONCAT
+            left:integer text="3"
+            right:string text="x"
+== SELECT 1 NOT NULL + 1
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="1 NOT NULL + 1"
+          binary op=ADD
+            left:notnull op=1
+              left:integer text="1"
+            right:integer text="1"
+== SELECT a FROM t WHERE a LIKE b LIKE c ESCAPE d
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      where:like name="LIKE"
+        left:like name="LIKE"
+          left:id name="a"
+          right:id name="b"
+        right:id name="c"
+        third:id name="d"
+== SELECT a FROM t WHERE ~a COLLATE nocase IS NOT NULL
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      where:binary op=ISNOT
+        left:collate name="nocase"
+          left:unary op=BITNOT
+            left:id name="a"
+        right:null
+== SELECT a FROM t WHERE a IS NULL = b ISNULL
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      where:isnull
+        left:binary op=EQ
+          left:binary op=IS
+            left:id name="a"
+            right:null
+          right:id name="b"
+== SELECT EXISTS (SELECT 1), NOT EXISTS (SELECT 1 WHERE 0)
+stmt kind=1
+  select terms=1
+    core
+      result n=2
+        item span="EXISTS (SELECT 1)"
+          exists
+            select:select terms=1
+              core
+                result n=1
+                  item span="1"
+                    integer text="1"
+        item span="NOT EXISTS (SELECT 1 WHERE 0)"
+          unary op=NOT
+            left:exists
+              select:select terms=1
+                core
+                  result n=1
+                    item span="1 "
+                      integer text="1"
+                  where:integer text="0"
+== SELECT (SELECT 1) + (SELECT 2)
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="(SELECT 1) + (SELECT 2)"
+          binary op=ADD
+            left:subquery
+              select:select terms=1
+                core
+                  result n=1
+                    item span="1"
+                      integer text="1"
+            right:subquery
+              select:select terms=1
+                core
+                  result n=1
+                    item span="2"
+                      integer text="2"
+== SELECT ((((((1))))))
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="((((((1))))))"
+          integer text="1"
+== SELECT a FROM t WHERE a MATCH 'x'
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      where:like name="MATCH"
+        left:id name="a"
+        right:string text="x"
+== SELECT random(), changes(), last_insert_rowid(), total_changes()
+stmt kind=1
+  select terms=1
+    core
+      result n=4
+        item span="random()"
+          function name="random"
+        item span="changes()"
+          function name="changes"
+        item span="last_insert_rowid()"
+          function name="last_insert_rowid"
+        item span="total_changes()"
+          function name="total_changes"
+== SELECT count(*), count(), count(ALL a), sum(DISTINCT a) FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=4
+        item span="count(*)"
+          function name="count" flags=4
+        item span="count()"
+          function name="count"
+        item span="count(ALL a)"
+          function name="count" flags=2
+            list n=1
+              item
+                id name="a"
+        item span="sum(DISTINCT a) "
+          function name="sum" flags=1
+            list n=1
+              item
+                id name="a"
+      from n=1
+        table name="t"
+== SELECT 1 -- trailing comment
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="1 -- trailing comment"
+          integer text="1"
+== SELECT /* inline */ 1
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="1"
+          integer text="1"

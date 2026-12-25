@@ -1,0 +1,2 @@
+# libFuzzer's RSS monitor thread is never joined at exit (not IngotDB code).
+leak:fuzzer::StartRssThread

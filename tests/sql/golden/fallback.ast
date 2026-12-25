@@ -1,0 +1,331 @@
+== SELECT kw.key, kw.end FROM kw WHERE key = 1 AND end = 2
+stmt kind=1
+  select terms=1
+    core
+      result n=2
+        item span="kw.key"
+          id name="kw" name="key"
+        item span="kw.end "
+          id name="kw" name="end"
+      from n=1
+        table name="kw"
+      where:binary op=AND
+        left:binary op=EQ
+          left:id name="key"
+          right:integer text="1"
+        right:binary op=EQ
+          left:id name="end"
+          right:integer text="2"
+== SELECT a key FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item name="key" span="a "
+          id name="a"
+      from n=1
+        table name="t"
+== SELECT a end FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item name="end" span="a "
+          id name="a"
+      from n=1
+        table name="t"
+== SELECT a offset FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item name="offset" span="a "
+          id name="a"
+      from n=1
+        table name="t"
+== SELECT a asc, b desc FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=2
+        item name="asc" span="a "
+          id name="a"
+        item name="desc" span="b "
+          id name="b"
+      from n=1
+        table name="t"
+== SELECT a window FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item name="window" span="a "
+          id name="a"
+      from n=1
+        table name="t"
+== SELECT a over FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item name="over" span="a "
+          id name="a"
+      from n=1
+        table name="t"
+== SELECT a filter FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item name="filter" span="a "
+          id name="a"
+      from n=1
+        table name="t"
+== SELECT a nulls FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item name="nulls" span="a "
+          id name="a"
+      from n=1
+        table name="t"
+== SELECT * FROM t key
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=1
+        table name="t" alias="key"
+== SELECT * FROM t AS end
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=1
+        table name="t" alias="end"
+== SELECT replace('a', 'b', 'c'), like('a', 'b'), match('a', 'b'), key(1)
+stmt kind=1
+  select terms=1
+    core
+      result n=4
+        item span="replace('a', 'b', 'c')"
+          function name="replace"
+            list n=3
+              item
+                string text="a"
+              item
+                string text="b"
+              item
+                string text="c"
+        item span="like('a', 'b')"
+          function name="like"
+            list n=2
+              item
+                string text="a"
+              item
+                string text="b"
+        item span="match('a', 'b')"
+          function name="match"
+            list n=2
+              item
+                string text="a"
+              item
+                string text="b"
+        item span="key(1)"
+          function name="key"
+            list n=1
+              item
+                integer text="1"
+== SELECT if(1, 2, 3)
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="if(1, 2, 3)"
+          function name="if"
+            list n=3
+              item
+                integer text="1"
+              item
+                integer text="2"
+              item
+                integer text="3"
+== SELECT current_date
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="current_date"
+          function name="current_date" flags=8
+== SELECT raise(ignore)
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="raise(ignore)"
+          raise op=1
+== CREATE TABLE n6(key TEXT PRIMARY KEY, replace INT, abort, action, after, analyze, asc, attach, before, by, cascade, cast, conflict, database, desc, detach, each, fail, for, ignore, immediate, initially, instead, no, of, pragma, raise, recursive, restrict, row, rows, trigger, vacuum, view, virtual, with, without, nulls, first, last, current, following, partition, preceding, range, unbounded, exclude, groups, others, ties, generated, always, materialized, reindex, rename, if, temp, begin, deferred, exclusive, rollback, savepoint, release, explain, query, plan, column)
+stmt kind=5
+  create_table name="n6"
+    column name="key" type="TEXT"
+      cons kind=4
+    column name="replace" type="INT"
+    column name="abort" type=""
+    column name="action" type=""
+    column name="after" type=""
+    column name="analyze" type=""
+    column name="asc" type=""
+    column name="attach" type=""
+    column name="before" type=""
+    column name="by" type=""
+    column name="cascade" type=""
+    column name="cast" type=""
+    column name="conflict" type=""
+    column name="database" type=""
+    column name="desc" type=""
+    column name="detach" type=""
+    column name="each" type=""
+    column name="fail" type=""
+    column name="for" type=""
+    column name="ignore" type=""
+    column name="immediate" type=""
+    column name="initially" type=""
+    column name="instead" type=""
+    column name="no" type=""
+    column name="of" type=""
+    column name="pragma" type=""
+    column name="raise" type=""
+    column name="recursive" type=""
+    column name="restrict" type=""
+    column name="row" type=""
+    column name="rows" type=""
+    column name="trigger" type=""
+    column name="vacuum" type=""
+    column name="view" type=""
+    column name="virtual" type=""
+    column name="with" type=""
+    column name="without" type=""
+    column name="nulls" type=""
+    column name="first" type=""
+    column name="last" type=""
+    column name="current" type=""
+    column name="following" type=""
+    column name="partition" type=""
+    column name="preceding" type=""
+    column name="range" type=""
+    column name="unbounded" type=""
+    column name="exclude" type=""
+    column name="groups" type=""
+    column name="others" type=""
+    column name="ties" type=""
+    column name="generated" type=""
+    column name="always" type=""
+    column name="materialized" type=""
+    column name="reindex" type=""
+    column name="rename" type=""
+    column name="if" type=""
+    column name="temp" type=""
+    column name="begin" type=""
+    column name="deferred" type=""
+    column name="exclusive" type=""
+    column name="rollback" type=""
+    column name="savepoint" type=""
+    column name="release" type=""
+    column name="explain" type=""
+    column name="query" type=""
+    column name="plan" type=""
+    column name="column" type=""
+== CREATE TABLE n6(a INT KEY, b INT GENERATED ALWAYS AS (1), c GENERATED ALWAYS AS (2), d TEXT ASC)
+stmt kind=5
+  create_table name="n6"
+    column name="a" type="INT KEY"
+    column name="b" type="INT"
+      cons kind=11 text="1"
+        integer text="1"
+    column name="c" type=""
+      cons kind=11 text="2"
+        integer text="2"
+    column name="d" type="TEXT ASC"
+== CREATE TABLE n6(a INT AS (1) VIRTUAL, b INT AS (1) STORED)
+stmt kind=5
+  create_table name="n6"
+    column name="a" type="INT"
+      cons kind=11 gen_type="VIRTUAL" text="1"
+        integer text="1"
+    column name="b" type="INT"
+      cons kind=11 gen_type="STORED" text="1"
+        integer text="1"
+== CREATE TABLE IF NOT EXISTS if(a)
+stmt kind=5
+  create_table if_not_exists=1 name="if"
+    column name="a" type=""
+== CREATE TABLE n6(a) strict
+stmt kind=5
+  create_table name="n6" options=2
+    option without=0 name="strict"
+    column name="a" type=""
+== CREATE TRIGGER before AFTER INSERT ON t BEGIN SELECT 1; END
+stmt kind=8
+  create_trigger name="before" time=2 event=2 table="t"
+    stmt kind=1
+      select terms=1
+        core
+          result n=1
+            item span="1"
+              integer text="1"
+== SELECT * FROM t WINDOW window AS (ORDER BY a)
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=1
+        table name="t"
+      def:window name="window"
+        order n=1
+          item
+            id name="a"
+== SELECT count(*) over FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item name="over" span="count(*) "
+          function name="count" flags=4
+      from n=1
+        table name="t"
+== SELECT 1 FROM t WHERE a IN key
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="1 "
+          integer text="1"
+      from n=1
+        table name="t"
+      where:in name="key" flags=64
+        left:id name="a"
+== PRAGMA key = value
+stmt kind=17
+  pragma name="key" value="value"
+== PRAGMA end
+stmt kind=17
+  pragma name="end"
+== SAVEPOINT savepoint
+stmt kind=15
+  savepoint savepoint="savepoint"
+== RELEASE release
+stmt kind=16
+  release savepoint="release"
+== BEGIN TRANSACTION deferred
+stmt kind=12
+  begin
+== VACUUM key
+stmt kind=18
+  vacuum name="key"

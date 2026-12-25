@@ -1,0 +1,161 @@
+== BEGIN DEFERRED TRANSACTION
+stmt kind=12
+  begin mode=1
+== BEGIN EXCLUSIVE
+stmt kind=12
+  begin mode=3
+== BEGIN TRANSACTION tx1
+stmt kind=12
+  begin
+== COMMIT TRANSACTION
+stmt kind=13
+  commit
+== END TRANSACTION
+stmt kind=13
+  commit
+== ROLLBACK TRANSACTION
+stmt kind=14
+  rollback
+== SAVEPOINT sp1
+stmt kind=15
+  savepoint savepoint="sp1"
+== RELEASE sp1
+stmt kind=16
+  release savepoint="sp1"
+== RELEASE SAVEPOINT sp1
+stmt kind=16
+  release savepoint="sp1"
+== ROLLBACK TO sp1
+stmt kind=14
+  rollback savepoint="sp1"
+== ROLLBACK TO SAVEPOINT sp1
+stmt kind=14
+  rollback savepoint="sp1"
+== ROLLBACK TRANSACTION TO SAVEPOINT sp1
+stmt kind=14
+  rollback savepoint="sp1"
+== PRAGMA main.journal_mode
+stmt kind=17
+  pragma schema="main" name="journal_mode"
+== PRAGMA cache_size = -2000
+stmt kind=17
+  pragma name="cache_size" negative=1 value="2000"
+== PRAGMA cache_size = +2000
+stmt kind=17
+  pragma name="cache_size" value="2000"
+== PRAGMA journal_mode = delete
+stmt kind=17
+  pragma name="journal_mode" value="delete"
+== PRAGMA foreign_keys = off
+stmt kind=17
+  pragma name="foreign_keys" value="off"
+== PRAGMA encoding = 'UTF-8'
+stmt kind=17
+  pragma name="encoding" value="UTF-8"
+== PRAGMA table_info('t')
+stmt kind=17
+  pragma name="table_info" value="t"
+== PRAGMA index_list(t)
+stmt kind=17
+  pragma name="index_list" value="t"
+== PRAGMA optimize
+stmt kind=17
+  pragma name="optimize"
+== PRAGMA mmap_size(268435456)
+stmt kind=17
+  pragma name="mmap_size" value="268435456"
+== PRAGMA temp_store = DEFAULT
+stmt kind=17
+  pragma name="temp_store" value="DEFAULT"
+== PRAGMA x = 1.5
+stmt kind=17
+  pragma name="x" value="1.5"
+== EXPLAIN SELECT 1
+stmt kind=1 explain=1
+  select terms=1
+    core
+      result n=1
+        item span="1"
+          integer text="1"
+== EXPLAIN QUERY PLAN SELECT * FROM t WHERE a = 1
+stmt kind=1 explain=2
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=1
+        table name="t"
+      where:binary op=EQ
+        left:id name="a"
+        right:integer text="1"
+== EXPLAIN INSERT INTO t (a) VALUES (1)
+stmt kind=2 explain=1
+  insert
+    target name="t"
+    columns ="a"
+    select terms=1
+      values
+        row n=1
+          item
+            integer text="1"
+== ATTACH 'other.db' AS other
+stmt kind=21
+  attach
+    expr:string text="other.db"
+    as:id name="other"
+== ATTACH DATABASE ':memory:' AS aux KEY 'k'
+stmt kind=21
+  attach
+    expr:string text=":memory:"
+    as:id name="aux"
+    key:string text="k"
+== DETACH aux
+stmt kind=22
+  detach
+    expr:id name="aux"
+== DETACH DATABASE aux
+stmt kind=22
+  detach
+    expr:id name="aux"
+== VACUUM main
+stmt kind=18
+  vacuum name="main"
+== VACUUM INTO 'backup.db'
+stmt kind=18
+  vacuum
+    expr:string text="backup.db"
+== VACUUM main INTO 'backup.db'
+stmt kind=18
+  vacuum name="main"
+    expr:string text="backup.db"
+== ;
+empty
+== ;;SELECT 1
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="1"
+          integer text="1"
+== SELECT 1;
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="1"
+          integer text="1"
+== SELECT 1; SELECT 2
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="1"
+          integer text="1"
+== SELECT 1 ; garbage
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="1 "
+          integer text="1"
