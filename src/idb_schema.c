@@ -1,0 +1,495 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (C) 2026 David (Corey) Herrera */
+/**
+ * @file idb_schema.c
+ * @brief Implementation of the schema: table and column validation, clone/free, and the schema
+ *        record encode/decode.
+ *
+ * @status Complete for tables and columns; index definitions are carried, not created.
+ * @issues None
+ * @todo None
+ */
+#include "idb_schema.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "idb_key.h"
+#include "idb_row.h"
+
+#define SCHEMA_FORMAT 1u
+
+idb_schema *idb_schema_new(void)
+{
+    idb_schema *s = calloc(1, sizeof(*s));
+
+    if (s)
+        s->next_obj_id = 1;
+    return s;
+}
+
+static void free_table(idb_stable *t)
+{
+    for (int c = 0; c < t->ncols; c++) {
+        free(t->cols[c].name);
+        if (t->cols[c].dflt.type == IDB_TEXT || t->cols[c].dflt.type == IDB_BLOB)
+            free((void *)t->cols[c].dflt.p);
+    }
+    for (int i = 0; i < t->nidx; i++) {
+        free(t->idx[i].name);
+        free(t->idx[i].cols);
+    }
+    free(t->cols);
+    free(t->idx);
+    free(t->name);
+    memset(t, 0, sizeof(*t));
+}
+
+void idb_schema_free(idb_schema *s)
+{
+    while (s) {
+        idb_schema *older = s->older;
+
+        for (int i = 0; i < s->ntables; i++)
+            free_table(&s->tables[i]);
+        free(s->tables);
+        free(s);
+        s = older;
+    }
+}
+
+static char *dup_name(const char *p, size_t n)
+{
+    char *d = malloc(n + 1);
+
+    if (d) {
+        memcpy(d, p, n);
+        d[n] = '\0';
+    }
+    return d;
+}
+
+/* Copy a default value, owning text/blob bytes. */
+static int dup_val(idb_val *dst, const idb_val *src)
+{
+    *dst = *src;
+    if (src->type != IDB_TEXT && src->type != IDB_BLOB)
+        return 0;
+    dst->p = dup_name(src->len ? src->p : "", src->len);
+    return dst->p ? 0 : IDB_ENOMEM;
+}
+
+static int copy_table(idb_stable *d, const idb_stable *t)
+{
+    memset(d, 0, sizeof(*d));
+    *d = *t;
+    d->name = NULL;
+    d->cols = calloc((size_t)t->ncols, sizeof(*d->cols));
+    d->idx = t->nidx ? calloc((size_t)t->nidx, sizeof(*d->idx)) : NULL;
+    d->ncols = 0;
+    d->nidx = 0;
+    if (!d->cols || (t->nidx && !d->idx))
+        return IDB_ENOMEM;
+    d->name = dup_name(t->name, strlen(t->name));
+    for (int c = 0; c < t->ncols; c++, d->ncols++) {
+        d->cols[c] = t->cols[c];
+        d->cols[c].name = dup_name(t->cols[c].name, strlen(t->cols[c].name));
+        if (!d->cols[c].name || dup_val(&d->cols[c].dflt, &t->cols[c].dflt) != 0) {
+            d->cols[c].dflt.type = IDB_NULL;
+            d->ncols++;
+            return IDB_ENOMEM;
+        }
+    }
+    for (int i = 0; i < t->nidx; i++, d->nidx++) {
+        d->idx[i] = t->idx[i];
+        d->idx[i].name = dup_name(t->idx[i].name, strlen(t->idx[i].name));
+        d->idx[i].cols = malloc((size_t)t->idx[i].ncols * sizeof(int));
+        if (!d->idx[i].name || !d->idx[i].cols) {
+            d->nidx++;
+            return IDB_ENOMEM;
+        }
+        memcpy(d->idx[i].cols, t->idx[i].cols, (size_t)t->idx[i].ncols * sizeof(int));
+    }
+    return d->name ? 0 : IDB_ENOMEM;
+}
+
+idb_schema *idb_schema_clone(const idb_schema *s)
+{
+    idb_schema *d = calloc(1, sizeof(*d));
+
+    if (!d)
+        return NULL;
+    d->gen = s->gen;
+    d->next_obj_id = s->next_obj_id;
+    if (s->ntables) {
+        d->tables = calloc((size_t)s->ntables, sizeof(*d->tables));
+        if (!d->tables)
+            goto fail;
+    }
+    for (int i = 0; i < s->ntables; i++) {
+        d->ntables++;
+        if (copy_table(&d->tables[i], &s->tables[i]) != 0)
+            goto fail;
+    }
+    return d;
+fail:
+    idb_schema_free(d);
+    return NULL;
+}
+
+const idb_stable *idb_schema_table(const idb_schema *s, const char *name)
+{
+    for (int i = 0; name && i < s->ntables; i++) {
+        if (strcmp(s->tables[i].name, name) == 0)
+            return &s->tables[i];
+    }
+    return NULL;
+}
+
+const idb_stable *idb_schema_table_by_id(const idb_schema *s, uint64_t id)
+{
+    for (int i = 0; i < s->ntables; i++) {
+        if (s->tables[i].id == id)
+            return &s->tables[i];
+    }
+    return NULL;
+}
+
+int idb_stable_ncols_at(const idb_stable *t, uint32_t v)
+{
+    int n = 0;
+
+    while (n < t->ncols && t->cols[n].added <= v)
+        n++;
+    return n;
+}
+
+static int valid_name(const char *name)
+{
+    size_t n = name ? strlen(name) : 0;
+
+    return n > 0 && n <= IDB_MAX_NAME;
+}
+
+/* A column definition on its own: name, type, flags, default. */
+static int check_col(const idb_col_def *c)
+{
+    if (!valid_name(c->name))
+        return IDB_ESCHEMA;
+    if (c->type < IDB_INT || c->type > IDB_BLOB)
+        return IDB_ESCHEMA;
+    if (c->flags & ~(uint32_t)IDB_COL_NOT_NULL)
+        return IDB_ESCHEMA;
+    if (c->dflt.type != IDB_NULL && c->dflt.type != c->type)
+        return IDB_ETYPE;
+    if ((c->dflt.type == IDB_TEXT || c->dflt.type == IDB_BLOB) && c->dflt.len && !c->dflt.p)
+        return IDB_EARG;
+    return 0;
+}
+
+static int check_table_def(const idb_table_def *def)
+{
+    int rc;
+
+    if (!def->cols || def->reserved[0] || def->reserved[1] || def->reserved[2] ||
+        def->reserved[3])
+        return IDB_EARG;
+    if (def->flags & IDB_TABLE_SQL)
+        return IDB_ENOTIMPL;
+    if (!valid_name(def->name) || def->flags & ~(uint32_t)IDB_KEY_AUTO)
+        return IDB_ESCHEMA;
+    if (def->ncols < 1 || def->ncols > IDB_MAX_COLS || def->nkey < 1 ||
+        def->nkey > def->ncols || def->nkey > IDB_KEY_MAXCOLS)
+        return IDB_ESCHEMA;
+    if ((def->flags & IDB_KEY_AUTO) && (def->nkey != 1 || def->cols[0].type != IDB_INT))
+        return IDB_ESCHEMA;
+    for (int c = 0; c < def->ncols; c++) {
+        rc = check_col(&def->cols[c]);
+        if (rc)
+            return rc;
+        for (int o = 0; o < c; o++) {
+            if (strcmp(def->cols[o].name, def->cols[c].name) == 0)
+                return IDB_ESCHEMA;
+        }
+    }
+    return 0;
+}
+
+int idb_schema_add_table(idb_schema *s, const idb_table_def *def)
+{
+    idb_stable *tables, *t;
+    int rc = check_table_def(def);
+
+    if (rc)
+        return rc;
+    if (idb_schema_table(s, def->name))
+        return IDB_EEXIST;
+    tables = realloc(s->tables, (size_t)(s->ntables + 1) * sizeof(*tables));
+    if (!tables)
+        return IDB_ENOMEM;
+    s->tables = tables;
+    t = &tables[s->ntables];
+    memset(t, 0, sizeof(*t));
+    t->cols = calloc((size_t)def->ncols, sizeof(*t->cols));
+    t->name = dup_name(def->name, strlen(def->name));
+    s->ntables++; /* counted now so a failure below is freed with the schema */
+    if (!t->cols || !t->name)
+        return IDB_ENOMEM;
+    for (int c = 0; c < def->ncols; c++, t->ncols++) {
+        t->cols[c].name = dup_name(def->cols[c].name, strlen(def->cols[c].name));
+        t->cols[c].type = def->cols[c].type;
+        t->cols[c].flags = def->cols[c].flags;
+        t->cols[c].added = 1;
+        if (!t->cols[c].name || dup_val(&t->cols[c].dflt, &def->cols[c].dflt) != 0) {
+            t->cols[c].dflt.type = IDB_NULL;
+            t->ncols++;
+            return IDB_ENOMEM;
+        }
+    }
+    t->id = s->next_obj_id++;
+    t->flags = def->flags;
+    t->nkey = def->nkey;
+    t->version = 1;
+    t->blob_inline_max = def->blob_inline_max;
+    s->gen++;
+    return 0;
+}
+
+int idb_schema_add_column(idb_schema *s, const char *table, const idb_col_def *col)
+{
+    idb_stable *t = (idb_stable *)idb_schema_table(s, table);
+    idb_scol *cols;
+    int rc;
+
+    if (!t)
+        return IDB_ENOTFOUND;
+    rc = check_col(col);
+    if (rc)
+        return rc;
+    if ((col->flags & IDB_COL_NOT_NULL) && col->dflt.type == IDB_NULL)
+        return IDB_ESCHEMA; /* old rows would read NULL */
+    if (t->ncols >= IDB_MAX_COLS)
+        return IDB_ESCHEMA;
+    for (int c = 0; c < t->ncols; c++) {
+        if (strcmp(t->cols[c].name, col->name) == 0)
+            return IDB_ESCHEMA;
+    }
+    cols = realloc(t->cols, (size_t)(t->ncols + 1) * sizeof(*cols));
+    if (!cols)
+        return IDB_ENOMEM;
+    t->cols = cols;
+    memset(&cols[t->ncols], 0, sizeof(cols[0]));
+    cols[t->ncols].name = dup_name(col->name, strlen(col->name));
+    if (!cols[t->ncols].name || dup_val(&cols[t->ncols].dflt, &col->dflt) != 0) {
+        free(cols[t->ncols].name);
+        return IDB_ENOMEM;
+    }
+    cols[t->ncols].type = col->type;
+    cols[t->ncols].flags = col->flags;
+    cols[t->ncols].added = t->version + 1;
+    t->ncols++;
+    t->version++;
+    s->gen++;
+    return 0;
+}
+
+/* ---- the schema record (docs/format.md, "Schema record") ---- */
+
+void idb_schema_encode(const idb_schema *s, idb_buf *b)
+{
+    idb_buf_put_u32le(b, SCHEMA_FORMAT);
+    idb_buf_put_uvarint(b, s->gen);
+    idb_buf_put_uvarint(b, s->next_obj_id);
+    idb_buf_put_uvarint(b, (uint64_t)s->ntables);
+    for (int i = 0; i < s->ntables; i++) {
+        const idb_stable *t = &s->tables[i];
+
+        idb_buf_put_uvarint(b, t->id);
+        idb_buf_put_str(b, t->name, strlen(t->name));
+        idb_buf_put_u32le(b, t->flags);
+        idb_buf_put_uvarint(b, (uint64_t)t->nkey);
+        idb_buf_put_uvarint(b, t->version);
+        idb_buf_put_uvarint(b, t->blob_inline_max);
+        idb_buf_put_uvarint(b, (uint64_t)t->ncols);
+        for (int c = 0; c < t->ncols; c++) {
+            idb_buf_put_str(b, t->cols[c].name, strlen(t->cols[c].name));
+            idb_buf_put_u8(b, (uint8_t)t->cols[c].type);
+            idb_buf_put_u32le(b, t->cols[c].flags);
+            idb_buf_put_uvarint(b, t->cols[c].added);
+            idb_row_put_val(b, &t->cols[c].dflt);
+        }
+        idb_buf_put_uvarint(b, (uint64_t)t->nidx);
+        for (int x = 0; x < t->nidx; x++) {
+            const idb_sidx *ix = &t->idx[x];
+
+            idb_buf_put_uvarint(b, ix->id);
+            idb_buf_put_str(b, ix->name, strlen(ix->name));
+            idb_buf_put_u8(b, (uint8_t)(ix->unique != 0));
+            idb_buf_put_uvarint(b, (uint64_t)ix->ncols);
+            for (int c = 0; c < ix->ncols; c++)
+                idb_buf_put_uvarint(b, (uint64_t)ix->cols[c]);
+        }
+    }
+}
+
+/* A name from the record: valid length, no NUL inside. NULL on error. */
+static char *rd_name(idb_rd *r)
+{
+    size_t n;
+    const uint8_t *p = idb_rd_str(r, &n);
+
+    if (!p || n == 0 || n > IDB_MAX_NAME || memchr(p, 0, n))
+        return NULL;
+    return dup_name((const char *)p, n);
+}
+
+static int decode_col(idb_rd *r, const idb_stable *t, idb_scol *c, int pos)
+{
+    idb_val v;
+
+    c->name = rd_name(r);
+    c->type = idb_rd_u8(r);
+    c->flags = idb_rd_u32le(r);
+    c->added = (uint32_t)idb_rd_uvarint(r);
+    if (!c->name || r->bad || idb_row_get_val(r, &v) != 0)
+        return IDB_ECORRUPT;
+    if (c->type < IDB_INT || c->type > IDB_BLOB || c->flags & ~(uint32_t)IDB_COL_NOT_NULL)
+        return IDB_ECORRUPT;
+    if (c->added < 1 || c->added > t->version || (pos < t->nkey && c->added != 1))
+        return IDB_ECORRUPT;
+    if (pos > 0 && c->added < t->cols[pos - 1].added)
+        return IDB_ECORRUPT;
+    if (v.type != IDB_NULL && v.type != c->type)
+        return IDB_ECORRUPT;
+    for (int o = 0; o < pos; o++) {
+        if (strcmp(t->cols[o].name, c->name) == 0)
+            return IDB_ECORRUPT;
+    }
+    return dup_val(&c->dflt, &v);
+}
+
+static int decode_index(idb_rd *r, const idb_stable *t, idb_sidx *ix)
+{
+    uint64_t n;
+
+    ix->id = idb_rd_uvarint(r);
+    ix->name = rd_name(r);
+    ix->unique = idb_rd_u8(r);
+    n = idb_rd_uvarint(r);
+    if (!ix->name || r->bad || ix->unique > 1 || n < 1 || n > IDB_KEY_MAXCOLS)
+        return IDB_ECORRUPT;
+    ix->cols = malloc((size_t)n * sizeof(int));
+    if (!ix->cols)
+        return IDB_ENOMEM;
+    for (uint64_t c = 0; c < n; c++, ix->ncols++) {
+        uint64_t col = idb_rd_uvarint(r);
+
+        if (r->bad || col >= (uint64_t)t->ncols)
+            return IDB_ECORRUPT;
+        ix->cols[c] = (int)col;
+    }
+    return 0;
+}
+
+static int decode_table(idb_rd *r, idb_stable *t)
+{
+    uint64_t nkey, version, ncols, nidx;
+    int rc;
+
+    t->id = idb_rd_uvarint(r);
+    t->name = rd_name(r);
+    t->flags = idb_rd_u32le(r);
+    nkey = idb_rd_uvarint(r);
+    version = idb_rd_uvarint(r);
+    t->blob_inline_max = idb_rd_uvarint(r);
+    ncols = idb_rd_uvarint(r);
+    if (!t->name || r->bad || t->id == 0 || t->flags & ~(uint32_t)IDB_KEY_AUTO)
+        return IDB_ECORRUPT;
+    if (ncols < 1 || ncols > IDB_MAX_COLS || nkey < 1 || nkey > ncols ||
+        nkey > IDB_KEY_MAXCOLS || version < 1 || version > UINT32_MAX)
+        return IDB_ECORRUPT;
+    t->nkey = (int)nkey;
+    t->version = (uint32_t)version;
+    t->cols = calloc((size_t)ncols, sizeof(*t->cols));
+    if (!t->cols)
+        return IDB_ENOMEM;
+    for (int c = 0; c < (int)ncols; c++) {
+        t->ncols++;
+        rc = decode_col(r, t, &t->cols[c], c);
+        if (rc)
+            return rc;
+    }
+    if ((t->flags & IDB_KEY_AUTO) && (t->nkey != 1 || t->cols[0].type != IDB_INT))
+        return IDB_ECORRUPT;
+    nidx = idb_rd_uvarint(r);
+    if (r->bad || nidx > 4096)
+        return IDB_ECORRUPT;
+    t->idx = nidx ? calloc((size_t)nidx, sizeof(*t->idx)) : NULL;
+    if (nidx && !t->idx)
+        return IDB_ENOMEM;
+    for (int x = 0; x < (int)nidx; x++) {
+        t->nidx++;
+        rc = decode_index(r, t, &t->idx[x]);
+        if (rc)
+            return rc;
+    }
+    return 0;
+}
+
+/* Ids unique and below next_obj_id; table names unique. */
+static int check_ids(const idb_schema *s)
+{
+    for (int i = 0; i < s->ntables; i++) {
+        const idb_stable *t = &s->tables[i];
+
+        if (t->id >= s->next_obj_id)
+            return IDB_ECORRUPT;
+        for (int x = 0; x < t->nidx; x++) {
+            if (t->idx[x].id == 0 || t->idx[x].id >= s->next_obj_id)
+                return IDB_ECORRUPT;
+        }
+        for (int o = 0; o < i; o++) {
+            if (s->tables[o].id == t->id || strcmp(s->tables[o].name, t->name) == 0)
+                return IDB_ECORRUPT;
+        }
+    }
+    return 0;
+}
+
+int idb_schema_decode(const uint8_t *p, size_t n, idb_schema **out)
+{
+    idb_rd r = idb_rd_init(p, n);
+    idb_schema *s = calloc(1, sizeof(*s));
+    uint64_t ntables;
+    int rc = IDB_ECORRUPT;
+
+    *out = NULL;
+    if (!s)
+        return IDB_ENOMEM;
+    if (idb_rd_u32le(&r) != SCHEMA_FORMAT)
+        goto fail;
+    s->gen = idb_rd_uvarint(&r);
+    s->next_obj_id = idb_rd_uvarint(&r);
+    ntables = idb_rd_uvarint(&r);
+    if (r.bad || s->next_obj_id < 1 || ntables > 1000000 || ntables > idb_rd_left(&r))
+        goto fail;
+    s->tables = ntables ? calloc((size_t)ntables, sizeof(*s->tables)) : NULL;
+    if (ntables && !s->tables) {
+        rc = IDB_ENOMEM;
+        goto fail;
+    }
+    for (int i = 0; i < (int)ntables; i++) {
+        s->ntables++;
+        rc = decode_table(&r, &s->tables[i]);
+        if (rc)
+            goto fail;
+    }
+    rc = IDB_ECORRUPT;
+    if (r.bad || idb_rd_left(&r) != 0 || check_ids(s) != 0)
+        goto fail;
+    *out = s;
+    return 0;
+fail:
+    idb_schema_free(s);
+    return rc;
+}

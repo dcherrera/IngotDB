@@ -9,6 +9,7 @@
 #   make CC=gcc-15 test        any C11 compiler (clang and gcc 15 are both checked in CI)
 #   make MARCH=x86-64-v2 test  the target-board baseline: SSE4.2/POPCNT, no AVX
 #   make SAN=1 test            AddressSanitizer + UndefinedBehaviorSanitizer
+#   make redproof              break the library one line at a time; each break must fail a test
 #   make RUN="qemu-x86_64 -cpu Nehalem" test   run each test under a launcher (CI: no-AVX CPU)
 #   make clean                 remove build/
 #
@@ -47,17 +48,19 @@ ITS_SRC := its_zstd_frame.c its_zstd_entropy.c its_zstd_literals.c its_zstd_seq.
            its_enc_fast.c its_enc_dict.c its_enc_sais.c its_enc_price.c its_enc_high.c
 ITS_OBJ := $(addprefix $(B)/its/,$(ITS_SRC:.c=.o))
 
-IDB_SRC := src/idb_error.c src/idb_io.c src/idb_stub.c
+IDB_SRC := src/idb_error.c src/idb_io.c src/idb_stub.c src/idb_buf.c src/idb_hash.c \
+           src/idb_arena.c src/idb_key.c src/idb_row.c src/idb_schema.c src/idb_log.c \
+           src/idb_mem.c src/idb_db.c src/idb_txn.c
 IDB_OBJ := $(addprefix $(B)/,$(IDB_SRC:.c=.o))
 
-TESTS := test_idb_error test_idb_api test_idb_io
+TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_idb_row test_idb_log test_idb_mem test_idb_txn test_idb_recover test_idb_diff test_idb_threads
 TEST_BINS := $(addprefix $(B)/tests/,$(TESTS))
 TEST_TMP := build/test-tmp
 
 LIB_IDB := $(B)/libingotdb.a
 LIB_ITS := $(B)/libingotts.a
 
-.PHONY: all lib test clean submodule-check
+.PHONY: all lib test redproof clean submodule-check
 .SECONDARY: $(TEST_BINS:=.o)
 .DEFAULT_GOAL := all
 
@@ -97,6 +100,10 @@ test: all
 	@mkdir -p $(TEST_TMP)
 	@set -e; for t in $(TEST_BINS); do $(RUN) $$t; done
 	@echo "make test: $(words $(TESTS)) suites passed ($(CONFIG))"
+
+# Every mutant in tests/idb_redproof.sh must make its test fail (slow: one rebuild per mutant).
+redproof:
+	CC="$(CC)" tests/idb_redproof.sh
 
 clean:
 	rm -rf build

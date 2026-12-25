@@ -5,8 +5,10 @@
  * @brief IngotDB public C API (v1): open a store, define tables and indexes, run read and write
  *        transactions, scan key ranges, copy and check a store.
  *
- * @status Declarations only: every call except idb_error_name returns IDB_ENOTIMPL (or does
- *         nothing, for the void calls) until its phase lands.
+ * @status Built: open/close, idb_table_create, idb_column_add, transactions and the row calls
+ *         (get, put, put_new, update, append, delete, next_id) over the log and memtable, one
+ *         writer handle per store. Not built yet (IDB_ENOTIMPL): idb_index_create, scans,
+ *         idb_count, idb_snapshot_copy, idb_check.
  * @issues None
  * @todo None
  *
@@ -49,7 +51,7 @@ enum {
     IDB_EREADONLY = -210, /* a write on a read-only handle or a read transaction */
     IDB_EREMOTEFS = -211, /* the directory is on a network file system (flock/mmap unsafe) */
     IDB_EFAILED = -212,   /* the handle failed an earlier write (EIO/ENOSPC) and accepts no more */
-    IDB_ENOTIMPL = -213,  /* the call exists but its phase has not landed */
+    IDB_ENOTIMPL = -213,  /* the call exists but is not built yet */
     IDB_ERROR_MIN = -213  /* lowest IDB_E* code (for tables and tests) */
 };
 
@@ -154,21 +156,26 @@ int idb_commit(idb_txn *t, uint64_t *seq);
 void idb_rollback(idb_txn *t);
 
 /* ---- rows ---- */
-/** Read the row with primary key key (nkey values) into row[0..ncols). @return 0 or IDB_ENOTFOUND */
+/** Read the row with primary key key (nkey values) into row[0..ncols) (ncols <= the table's
+ *  columns; key columns first). A write transaction sees its own writes. @return 0 or
+ *  IDB_ENOTFOUND */
 int idb_get(idb_txn *t, const char *table, const idb_val *key, idb_val *row, int ncols);
-/** Insert or replace the full row (all columns, key first). */
+/** Insert or replace the row: row[0..ncols), key columns first, ncols >= nkey; columns past
+ *  ncols take their defaults. On an IDB_KEY_AUTO table a key above the id counter moves it. */
 int idb_put(idb_txn *t, const char *table, const idb_val *row, int ncols);
 /** Insert the row; IDB_EEXIST if the key is present. */
 int idb_put_new(idb_txn *t, const char *table, const idb_val *row, int ncols);
-/** Set n columns (indexes cols[]) of the row with key key. @return 0 or IDB_ENOTFOUND */
+/** Set n non-key columns (indexes cols[]) of the row with key key. @return 0 or IDB_ENOTFOUND */
 int idb_update(idb_txn *t, const char *table, const idb_val *key, const int *cols,
                const idb_val *vals, int n);
-/** Append bytes to a text/blob column (streaming text, spec §8.3). */
+/** Append bytes to a non-key text/blob column (streaming text, spec §8.3); a NULL value becomes
+ *  the bytes. @return 0, IDB_ENOTFOUND or IDB_ETYPE */
 int idb_append(idb_txn *t, const char *table, const idb_val *key, int col, const void *p,
                size_t len);
 /** Delete the row. @return 1 deleted, 0 none, or < 0 */
 int idb_delete(idb_txn *t, const char *table, const idb_val *key);
-/** Next id of an IDB_KEY_AUTO table: strictly increasing, never reused. */
+/** Next id of an IDB_KEY_AUTO table: strictly increasing, never reused once committed (a rolled
+ *  back id may come again, as with SQLite's AUTOINCREMENT). */
 int idb_next_id(idb_txn *t, const char *table, int64_t *id);
 
 /* ---- scans ---- */
