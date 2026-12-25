@@ -36,6 +36,7 @@ typedef struct {
 } ref_txn;
 
 static ref_txn REF[NTXN];
+static const uint64_t WALL0 = 1700000000000000;
 
 /* A log of NTXN random transactions (seq 1..NTXN). */
 static void build_log(idb_buf *b)
@@ -62,7 +63,7 @@ static void build_log(idb_buf *b)
             idb_buf_put(b, x->payload[f], x->len[f]);
             idb_log_frame_end(b, off);
         }
-        x->wall = 1700000000000000ULL + (uint64_t)t;
+        x->wall = WALL0 + (uint64_t)t;
         idb_log_commit(b, (uint64_t)t + 1, x->wall, STORE_ID, (uint32_t)x->nframes);
         x->end = b->len;
     }

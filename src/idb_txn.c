@@ -611,10 +611,8 @@ static int commit_write(idb_txn *t, uint64_t *seq_out)
         txn.frames = frames;
         txn.nframes = n;
         pthread_rwlock_wrlock(&db->rw);
-        rc = idb_apply_txn(db, &txn);
-        if (rc == 0)
-            t->new_schema = NULL; /* now owned by the store */
-        else
+        rc = idb_apply_txn(db, &txn); /* installs its own decode of new_schema */
+        if (rc)
             db->failed = rc; /* durable but not applied here: reopen to see it */
         pthread_rwlock_unlock(&db->rw);
         db->log_end += b.len;
