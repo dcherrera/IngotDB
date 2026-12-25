@@ -1,0 +1,36 @@
+error@7: no such function: nosuch	SELECT nosuch(1), abs()
+error@7: wrong number of arguments to function abs()	SELECT abs(), nosuch(1)
+error@14: wrong number of arguments to function abs()	SELECT nosuch(abs())
+error@11: no such function: nosuch	SELECT abs(nosuch())
+error@14: no such function: nosuch2	SELECT nosuch(nosuch2())
+error@7: no such function: nosuch	SELECT nosuch(1 IN (2, nosuch2()))
+error@21: no such function: nosuch2	SELECT nosuch(1 LIKE nosuch2())
+error@28: wrong number of arguments to function round()	SELECT upper(1, nosuch()) + round(1, 2, 3)
+error@24: wrong number of arguments to function upper()	SELECT round(1, 2, 3) + upper(1, nosuch())
+error@7: no such column: x	SELECT x + nosuch(), nosuch() + x, abs() + x, abs(x) + nosuch()
+error@28: no such function: nosuch	SELECT CASE abs(1, 2) WHEN (nosuch(1) ISNULL) THEN 1 END
+error@14: wrong number of arguments to function abs()	SELECT (1 IN (abs(1, 2), 3)) + (nosuch(1) ISNULL)
+error@29: no such function: nosuch	SELECT (1 IN (abs(1, 2))) + (nosuch(1) ISNULL)
+error@8: no such function: nosuch	SELECT (nosuch() NOT LIKE 1) + 1, abs(1, 2) + (1 NOT LIKE nosuch())
+error@21: no such function: nosuch	SELECT avg(CASE WHEN nosuch(1) THEN 1 WHEN (1 IS FALSE) THEN nosuch2(1) END)
+error@23: wrong number of arguments to function abs()	SELECT max(count(*)) + abs()
+error@18: no such function: nosuch	SELECT count(*) + nosuch()
+error@26: wrong number of arguments to function abs()	SELECT likelihood(1, 2) + abs()
+error@28: no such function: nosuch	SELECT 0xFFFFFFFFFFFFFFFFF, nosuch()
+error@29: hex literal too big: 0x10000000000000000	SELECT 0xFFFFFFFFFFFFFFFFF + 0x10000000000000000
+error@16: no such function: nosuch	SELECT x IN (), nosuch() IN (), (nosuch() IN ()) IS NOT 1
+ok[i:1,i:1,i:1]	SELECT 1 IS likely(TRUE), 1 IS NOT unlikely(FALSE), 2 IS TRUE
+ok error: string or blob too big	SELECT 'a' || zeroblob(1000000000) || 'b'
+ok error: string or blob too big	SELECT hex(zeroblob(600000000))
+ok error: string or blob too big	SELECT zeroblob(1000000001)
+ok error: string or blob too big	SELECT randomblob(2000000000)
+ok error: ESCAPE expression must be a single character	SELECT 'a' LIKE 'b' ESCAPE 'xy', 'a' LIKE 'b' ESCAPE ''
+error@13: wrong number of arguments to function GLOB()	SELECT 'abc' GLOB 'a*' ESCAPE 'x'
+ok error: integer overflow	SELECT 1 + abs(-9223372036854775808), 2
+ok error: integer overflow	SELECT 1, abs(-9223372036854775808)
+ok error: integer overflow	SELECT 1 IN (1, 2, abs(-9223372036854775808)), 1 IN (1, abs(-9223372036854775808))
+ok[n,n,n,n,n]	SELECT :named, @at, $dollar, ?, ?2
+error@17: no such function: nosuch	SELECT (coalesce(nosuch(1)) IN (iif(-0.0, lower('a')))) - nosuch2()
+error@7: no such function: nosuch	SELECT nosuch(1) + (1 IS NOT NULL) + nosuch2()
+error@7: no such function: nosuch	SELECT nosuch(1) + (1 IS TRUE) + nosuch2()
+error@20: no such column: x	SELECT nosuch(1) + (x IS TRUE)

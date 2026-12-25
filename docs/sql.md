@@ -1,7 +1,8 @@
 # IngotDB SQL
 
-Status: the front end (tokenizer, parser, printer) is built. Nothing executes yet: every statement is refused at prepare
-with `unsupported: <what>` until the phase that builds it lands (see "Features" below).
+Status: the front end (tokenizer, parser, printer) and expressions (values, affinity, comparison, the binder and
+evaluator, the core functions and aggregates) are built. No statement executes yet: statements need the VM (Phase
+14b), and every feature of a later phase is refused at prepare with `unsupported: <what>` (see "Features" below).
 
 ## Parser
 
@@ -84,3 +85,86 @@ prepare fails with `unsupported: <what>`. Function names are checked by the bind
 - `make fuzz-sql` (libFuzzer, ASan + UBSan + LSan) and `make fuzz-sql-driver` (the same target without libFuzzer, for
   gcc boxes): no crash, no leak, no UB, round trip holds.
 - `make sql-redproof` breaks the code twelve ways and requires the matching test to fail.
+
+## Types, affinity and expressions
+
+Everything below matches SQLite 3.54.0 value for value (types, integer values, REAL bits, text and blob bytes, error
+text and offset); `tests/sql/expr_oracle.c` checks it against SQLite itself.
+
+| File | What |
+|---|---|
+| `value.h`, `value.c` | the five storage classes, value lifetime, SQLite's `sqlite3_value_*` conversions, CAST's integerify / realify / numerify |
+| `num.c` | text → real (SQLite's AtoF, the rsc/fpfmt algorithm), text → integer, literal integers, the decimal decode of a double |
+| `fmt_real.c` | doubles to text (`%f` / `%e` / `%g` with `!` and `#`); a REAL as TEXT is `%!.17g` |
+| `affinity.c` | affinity from a declared type, on store, on compare, CAST |
+| `compare.c` | ordering (NULL < numbers < TEXT < BLOB), collations (BINARY; NOCASE and RTRIM are Phase 31), the comparison operators |
+| `value_ops.c` | `+ - * / %` (integer overflow → REAL), `& | << >>`, `||`, NOT, `~`, truth |
+| `func.c`, `func_core.c`, `func_text.c`, `func_agg.c` | the function registry and the core functions; every other SQLite built-in is listed and refused |
+| `expr.h`, `expr_bind.c`, `expr_bind_call.c` | the binder: a parsed expression to a bound tree |
+| `expr_eval.c`, `expr_agg.c` | evaluation over one row; aggregates over a group of rows |
+
+### Values
+
+- INTEGER (i64), REAL (f64), TEXT (UTF-8 bytes, may hold NULs, always stored with a NUL after), BLOB, NULL. A NaN is
+  stored as NULL. `zeroblob(n)` is kept as a count until its bytes are needed.
+- A REAL renders as SQLite does: up to 17 significant digits, the shortest that reads back to the same double when 15
+  or 16 digits do (`0.1`, `49.47`), `.0` kept on integral values (`1.0`, `1.0e+17`), `Inf` / `-Inf`; `quote()` writes
+  infinity as `9.0e+999`.
+- Text → number takes the longest numeric prefix in arithmetic (`'12abc' + 1` is 13), the whole text for affinity.
+
+### Affinity
+
+- Declared type → affinity in SQLite's order: contains `INT` → INTEGER; `CHAR` / `CLOB` / `TEXT` → TEXT; `BLOB` →
+  BLOB; `REAL` / `FLOA` / `DOUB` → REAL; else NUMERIC. A column with no type has BLOB affinity; `CAST(x AS "")` is
+  NUMERIC. (`FLOATING POINT` is INTEGER: it contains `INT`.)
+- Only a column, `CAST(... AS t)` (and later `COLLATE` and subqueries) carry affinity. `+x`, `likely(x)`,
+  `coalesce(x)`, `CASE ... THEN x` do not, so `+s = 1` compares a TEXT column's text with an integer.
+- A comparison applies `sqlite3CompareAffinity` to copies: numeric when either side is a numeric column (a text that
+  looks like a number compares as one), TEXT when one side is a TEXT column and the other has no affinity. `x IN
+  (list)` uses x's affinity only; `x IN (c)` with one constant is rewritten to `x = +c` (as parse.y does).
+
+### Binding (SQLite's resolver, in its order)
+
+- Literals become values: an integer literal too big for i64 is REAL (`hex literal too big` for hex), `-` folds into
+  the literal, `-(+x)` is `-x`. A double-quoted name that is no column is a string; bare `true` / `false` are 1 / 0.
+- `x IS TRUE` / `IS FALSE` / `IS NOT ...` are truth tests; `x IS NULL` is `x ISNULL`; a literal `ISNULL` is folded to 0.
+  `x IN ()` is FALSE (`NOT IN ()` TRUE) and x is dropped, unless x calls a function.
+- Functions are looked up by name and arity (an exact arity beats a variadic one, so `min(x)` is the aggregate and
+  `min(x, y)` the scalar). Errors: `no such function: f`, `wrong number of arguments to function f()`, `misuse of
+  aggregate function f()`, `second argument to likelihood() must be a constant between 0.0 and 1.0`, then (after
+  resolving) `DISTINCT aggregates must have exactly one argument` and `hex literal too big: ...`.
+- Which error wins follows SQLite's walk: nodes are visited before their children; a call raises its error and still
+  walks its arguments; any other node visited once an error exists stops the walk up to the nearest call (or
+  `ISNULL`), which stops its remaining arguments. `no such column` stops the same way. The last error raised is the
+  one reported.
+
+### Evaluation (SQLite's generated code, so laziness and errors match)
+
+- In a value, `AND` / `OR` evaluate both sides, except where an always-true / always-false literal (an int32 integer
+  literal, TRUE, FALSE) simplifies them (`0 AND abs(-9223372036854775808)` is 0, `2 AND ...` raises the error).
+- Conditions (`CASE WHEN`, `iif`) jump and short-circuit (`AND`, `OR`, `NOT`, `BETWEEN`); a `+x` or `likely(x)` is
+  evaluated as a value there. `CASE` branches, `coalesce`, `ifnull` and `iif` are lazy; other functions get every
+  argument.
+- `x IN (list)`: the list is evaluated in order until a match, except that a list of 3 or more constants is evaluated
+  in full first (SQLite builds an ephemeral index), so an error anywhere in it is raised.
+- Aggregates step in slot order per row and finalize once; `DISTINCT` skips values already stepped. Over no rows,
+  `count` is 0, `total` 0.0, the rest NULL; `sum` raises `integer overflow` when integers overflow and no REAL followed.
+
+### Functions built
+
+Scalars: abs, changes, char, coalesce, concat, concat_ws, glob, hex, if, ifnull, iif, instr, last_insert_rowid, length,
+like, likelihood, likely, lower, ltrim, max, min, nullif, octet_length, quote, random, randomblob, replace, round, rtrim,
+sign, substr, substring, total_changes, trim, typeof, unhex, unicode, unlikely, upper, zeroblob. Aggregates: avg, count,
+count(*), group_concat (1 and 2 arguments), max, min, sum, total, each with `DISTINCT`. Every other SQLite built-in
+(printf, date/time, JSON, math, window functions, ...) is refused with `unsupported: name()` until its phase.
+
+### Tests
+
+- `tests/sql/expr/*.sql`: one statement per line over `fixture.sql` (a typed table of edge values). `make expr-golden`
+  writes SQLite's results (`tests/sql/expr/golden/`); `unsupported.expect` is IngotDB's own refusals.
+  `test_sql_expr` checks every case and two seeded streams (random statements; random doubles and numeric texts)
+  against digests of SQLite's results (`digests.txt`), with no SQLite present.
+- `make expr-diff`, `make expr-fuzz EXPR_SEED=S EXPR_N=N`, `make expr-real EXPR_SEED=S EXPR_N=N`: the differential
+  against SQLite (cases; random statements over parameters and random typed tables, scalar and aggregate; real → text,
+  `quote()`, and text → REAL / INTEGER / NUMERIC).
+- `make expr-redproof` breaks the code many ways and requires `test_sql_expr` to fail each time.
