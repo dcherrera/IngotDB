@@ -5,17 +5,24 @@
  * @brief Implementation of row value encode/decode with table versions and defaults, the write
  *        type check, and append records.
  *
- * @status Complete for inline values
+ * @status Complete (inline values and blob extent refs)
  * @issues None
  * @todo None
  */
 #include "idb_row.h"
 
 #include <stdlib.h>
+
+#include "idb_blob.h"
 #include <string.h>
 
 void idb_row_put_val(idb_buf *b, const idb_val *v)
 {
+    if (v->type & IDB_VAL_EXTENT) { /* an extent ref, kept as it is */
+        idb_buf_put_u8(b, IDB_RTAG_EXTENT);
+        idb_buf_put_str(b, v->p, v->len);
+        return;
+    }
     switch (v->type) {
     case IDB_INT:
         idb_buf_put_u8(b, IDB_RTAG_INT);
@@ -117,6 +124,13 @@ int idb_row_decode(const idb_stable *t, const uint8_t *v, size_t n, idb_val *row
             row[c] = t->cols[c].dflt;
             continue;
         }
+        if (r.p < r.end && *r.p == IDB_RTAG_EXTENT) {
+            if (idb_row_get_extent(&r, &row[c]) != 0 ||
+                (t->cols[c].type != IDB_TEXT && t->cols[c].type != IDB_BLOB))
+                return IDB_ECORRUPT;
+            row[c].type = t->cols[c].type | IDB_VAL_EXTENT;
+            continue;
+        }
         if (idb_row_get_val(&r, &row[c]) != 0)
             return IDB_ECORRUPT;
         if (row[c].type != IDB_NULL && t->cols[c].type && row[c].type != t->cols[c].type)
@@ -185,6 +199,10 @@ int idb_row_apply_appends(const idb_stable *t, idb_val *row, const uint8_t *cons
 
         if (!grow[c])
             continue;
+        if (row[c].type & IDB_VAL_EXTENT) {
+            rc = IDB_EARG; /* the caller loads an extent before appending to it */
+            goto cleanup;
+        }
         p = idb_arena_alloc(a, base + grow[c]);
         if (!p) {
             rc = IDB_ENOMEM;
@@ -204,4 +222,22 @@ cleanup:
     free(grow);
     free(dst);
     return rc;
+}
+
+int idb_row_get_extent(idb_rd *r, idb_val *v)
+{
+    idb_extent e;
+    size_t n;
+    const uint8_t *p;
+
+    memset(v, 0, sizeof(*v));
+    if (idb_rd_u8(r) != IDB_RTAG_EXTENT)
+        return IDB_ECORRUPT;
+    p = idb_rd_str(r, &n);
+    if (r->bad || idb_extent_decode(p, n, &e) != 0)
+        return IDB_ECORRUPT;
+    v->type = IDB_VAL_EXTENT;
+    v->p = p;
+    v->len = n;
+    return 0;
 }

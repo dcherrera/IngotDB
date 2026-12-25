@@ -48,12 +48,13 @@ ITS_SRC := its_zstd_frame.c its_zstd_entropy.c its_zstd_literals.c its_zstd_seq.
            its_enc_fast.c its_enc_dict.c its_enc_sais.c its_enc_price.c its_enc_high.c
 ITS_OBJ := $(addprefix $(B)/its/,$(ITS_SRC:.c=.o))
 
-IDB_SRC := src/idb_error.c src/idb_io.c src/idb_stub.c src/idb_buf.c src/idb_hash.c \
+IDB_SRC := src/idb_error.c src/idb_io.c src/idb_buf.c src/idb_hash.c \
            src/idb_arena.c src/idb_key.c src/idb_row.c src/idb_schema.c src/idb_log.c \
            src/idb_mem.c src/idb_db.c src/idb_txn.c src/idb_lock.c src/idb_manifest.c \
            src/idb_refresh.c src/idb_ingotts.c src/idb_cache.c src/idb_seg_write.c \
            src/idb_seg_read.c src/idb_view.c src/idb_read.c src/idb_iter.c src/idb_seal.c \
-           src/idb_index.c src/idb_undo.c \
+           src/idb_index.c src/idb_undo.c src/idb_dict.c src/idb_blob.c src/idb_extent.c \
+           src/idb_compact.c src/idb_cleanup.c src/idb_check.c src/idb_snapshot.c \
            src/fts/tok_unicode61.c src/fts/tok_unicode61_tables.c
 
 # SQL front end (spec v2 §23.1): tokenizer, parser, printer, dump.
@@ -72,6 +73,7 @@ IDB_OBJ := $(addprefix $(B)/,$(IDB_SRC:.c=.o))
 TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_idb_row test_idb_log test_idb_mem test_idb_txn test_idb_recover test_idb_diff test_idb_threads test_fts_unicode61 \
          test_idb_lock test_idb_manifest test_idb_refresh test_idb_multiproc \
          test_idb_cache test_idb_seg test_idb_seal test_idb_iter test_idb_index test_idb_undo \
+         test_idb_blob test_idb_compact \
          test_sql_tok test_sql_parse test_sql_features test_sql_golden test_sql_expr test_sql_value \
          test_sql_keyenc test_sql_table
 TEST_BINS := $(addprefix $(B)/tests/,$(TESTS))

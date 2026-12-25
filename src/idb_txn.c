@@ -48,6 +48,7 @@ static void txn_free(idb_txn *t)
     idb_undo_free(t); /* and new_schema with it */
     idb_buf_free(&t->kbuf);
     idb_buf_free(&t->vbuf);
+    idb_blob_writer_abort(t->blobw); /* an uncommitted shard: nothing names it */
     free(t);
 }
 
@@ -137,7 +138,11 @@ static int lookup_res(idb_txn *t, const idb_stable *tab, const uint8_t *key, siz
 
     if (rc <= 0 || !row)
         return rc;
-    rc = idb_read_row(tab, key, klen, r, row, a);
+    {
+        idb_blob_src bs = idb_txn_blob_src(t);
+
+        rc = idb_read_row(tab, key, klen, r, row, a, &bs);
+    }
     return rc ? rc : 1;
 }
 
@@ -189,9 +194,22 @@ static int overlay_put(idb_txn *t, int kind, const idb_buf *val)
     if (t->kbuf.failed || (val && val->failed))
         return IDB_ENOMEM;
     if (t->kbuf.len + (val ? val->len : 0) + 32 > IDB_SEG_REC_MAX)
-        return IDB_EARG; /* a version must fit one segment block (blob extents: Phase 5) */
+        return IDB_EARG; /* a version must fit one segment block (big values went to extents) */
     return idb_overlay_add(t, t->kbuf.p, t->kbuf.len, kind, val ? val->p : NULL,
                            val ? val->len : 0);
+}
+
+/* Put full (tab->ncols values) as the key's new row: big values into this transaction's blob
+ * shard first (spec §7.6), then the row value into the overlay. */
+static int encode_put(idb_txn *t, const idb_stable *tab, idb_val *full)
+{
+    int rc = idb_blob_externalize(t->db, &t->blobw, t->snap + 1, tab, full, &t->work);
+
+    if (rc)
+        return rc;
+    t->vbuf.len = 0;
+    idb_row_encode(&t->vbuf, tab, full);
+    return overlay_put(t, IDB_VK_PUT, &t->vbuf);
 }
 
 /* The id counter of an IDB_KEY_AUTO table as this transaction sees it. */
@@ -233,9 +251,14 @@ int idb_get(idb_txn *t, const char *table, const idb_val *key, idb_val *row, int
         return rc;
     if (rc == 0)
         return IDB_ENOTFOUND;
-    if (ncols)
+    {
+        idb_blob_src bs = idb_txn_blob_src(t);
+
+        rc = idb_blob_load_row(&bs, full, ncols, &t->scratch); /* the columns asked for */
+    }
+    if (rc == 0 && ncols)
         memcpy(row, full, (size_t)ncols * sizeof(*row));
-    return 0;
+    return rc;
 }
 
 /* Bump an IDB_KEY_AUTO table's counter to an explicit key above it, so next_id never hands
@@ -283,12 +306,10 @@ static int put_row(idb_txn *t, const char *table, const idb_val *row, int ncols,
         if (rc == 0)
             old = NULL;
     }
-    t->vbuf.len = 0;
-    idb_row_encode(&t->vbuf, tab, full);
     rc = bump_counter(t, tab, &full[0]);
     if (rc == 0)
         rc = idb_index_update(t, tab, old, full);
-    return rc ? rc : overlay_put(t, IDB_VK_PUT, &t->vbuf);
+    return rc ? rc : encode_put(t, tab, full);
 }
 
 /* A row call runs inside its implicit savepoint: on = call_begin(t, &mark), then the call,
@@ -358,10 +379,8 @@ static int update_row(idb_txn *t, const char *table, const idb_val *key, const i
     }
     for (int i = 0; i < n; i++)
         full[cols[i]] = vals[i];
-    t->vbuf.len = 0;
-    idb_row_encode(&t->vbuf, tab, full);
     rc = old ? idb_index_update(t, tab, old, full) : 0;
-    return rc ? rc : overlay_put(t, IDB_VK_PUT, &t->vbuf);
+    return rc ? rc : encode_put(t, tab, full);
 }
 
 /* Add one piece to the overlay's APPEND record for the key in t->kbuf (ov may be NULL). */
@@ -443,8 +462,6 @@ static int append_row(idb_txn *t, const char *table, const idb_val *key, int col
         return rc ? rc : IDB_ENOTFOUND;
     if (len == 0)
         return 0;
-    if (res.nbase + res.app_bytes + len + t->kbuf.len + 64 > IDB_SEG_REC_MAX)
-        return IDB_EARG; /* the row would outgrow a segment block (blob extents: Phase 5) */
     ov = overlay_rec(t, t->kbuf.p, t->kbuf.len);
     if ((!ov || ov->kind == IDB_VK_APPEND) && !col_indexed(tab, col))
         return extend_append(t, ov, col, p, len);
@@ -456,6 +473,13 @@ static int append_row(idb_txn *t, const char *table, const idb_val *key, int col
     rc = lookup(t, tab, t->kbuf.p, t->kbuf.len, full, &t->work);
     if (rc <= 0)
         return rc ? rc : IDB_ECORRUPT;
+    {
+        idb_blob_src bs = idb_txn_blob_src(t);
+
+        rc = idb_blob_load(&bs, &full[col], &t->work); /* the bytes the append extends */
+        if (rc)
+            return rc;
+    }
     if (tab->nidx) {
         old = idb_arena_alloc(&t->work, (size_t)tab->ncols * sizeof(*old));
         if (!old)
@@ -479,10 +503,8 @@ static int append_row(idb_txn *t, const char *table, const idb_val *key, int col
         if (rc)
             return rc;
     }
-    t->vbuf.len = 0;
-    idb_row_encode(&t->vbuf, tab, full);
     rc = old ? idb_index_update(t, tab, old, full) : 0;
-    return rc ? rc : overlay_put(t, IDB_VK_PUT, &t->vbuf);
+    return rc ? rc : encode_put(t, tab, full);
 }
 
 int idb_append(idb_txn *t, const char *table, const idb_val *key, int col, const void *p,
@@ -619,6 +641,10 @@ static int commit_write(idb_txn *t, uint64_t *seq_out)
     off = db->log_end;
     pthread_mutex_unlock(&db->rmu);
     rc = marks && frames ? build_frames(t, &b, seq, marks, &n) : IDB_ENOMEM;
+    if (rc == 0 && t->blobw) { /* blob frames durable before the commit frame names them */
+        rc = idb_blob_writer_finish(t->blobw);
+        t->blobw = NULL;
+    }
     if (rc == 0) {
         idb_log_commit(&b, seq, now, db->store_id, (uint32_t)n);
         rc = b.failed ? IDB_ENOMEM : 0;

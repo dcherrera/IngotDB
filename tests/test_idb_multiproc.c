@@ -40,6 +40,16 @@
 
 static const idb_col_def ACCT[] = {{.name = "id", .type = IDB_INT}, {.name = "bal", .type = IDB_INT}};
 static const idb_col_def CTR[] = {{.name = "k", .type = IDB_INT}, {.name = "n", .type = IDB_INT}};
+/* blob rows: body (70 KiB, a blob extent) is a pattern of h, so any snapshot can check it */
+static const idb_col_def DOC[] = {{.name = "k", .type = IDB_INT}, {.name = "h", .type = IDB_INT},
+                                  {.name = "body", .type = IDB_BLOB}};
+#define DOC_BYTES (70u << 10)
+
+static void doc_body(uint8_t *p, int64_t h)
+{
+    for (size_t i = 0; i < DOC_BYTES; i++)
+        p[i] = (uint8_t)((uint64_t)h * 2654435761u + i / 64);
+}
 
 #define INT(x) ((idb_val){.type = IDB_INT, .i = (x)})
 
@@ -62,9 +72,11 @@ static int put_int(idb_txn *t, const char *table, int64_t k, int64_t v)
 /* ---- the child ---- */
 
 typedef struct {
-    long acked, busy, reads, bad, errors;
+    long acked, busy, reads, bad, errors, compactions;
     int last_error;
 } child_stats;
+
+static uint8_t DOCBUF[DOC_BYTES];
 
 /* One write transaction: a transfer plus both counters. @return idb_commit's code */
 static int child_write(idb *db, int me, test_rng *rng)
@@ -93,6 +105,14 @@ static int child_write(idb *db, int me, test_rng *rng)
         rc = put_int(t, "ctr", me, mine + 1);
     if (rc == 0)
         rc = put_int(t, "ctr", TOTAL_KEY, total + 1);
+    if (rc == 0 && rng_next(rng) % 40 == 0) { /* replace a blob row: shards die and get rewritten */
+        int64_t h = (int64_t)(rng_next(rng) >> 2);
+        idb_val row[3] = {INT(me * 4 + (int64_t)(rng_next(rng) % 4)), INT(h),
+                          {.type = IDB_BLOB, .p = DOCBUF, .len = DOC_BYTES}};
+
+        doc_body(DOCBUF, h);
+        rc = idb_put(t, "doc", row, 3);
+    }
     if (rc) {
         idb_rollback(t);
         return rc;
@@ -120,6 +140,16 @@ static int child_read(idb *db, uint64_t *last_seq, int64_t *last_total)
     }
     if (rc == 0)
         rc = get_int(t, "ctr", TOTAL_KEY, &total);
+    if (rc == 0 && total % 8 == 0) { /* a blob row, whole */
+        idb_val key = INT((int64_t)(total / 8 % (IDB_TEST_MAX_CHILDREN * 4))), row[3];
+
+        rc = idb_get(t, "doc", &key, row, 3);
+        if (rc == 0) {
+            doc_body(DOCBUF, row[1].i);
+            bad += row[2].len != DOC_BYTES || memcmp(row[2].p, DOCBUF, DOC_BYTES) != 0;
+        }
+        rc = rc == IDB_ENOTFOUND ? 0 : rc;
+    }
     if (rc == 0)
         rc = idb_commit(t, &seq);
     else
@@ -178,12 +208,13 @@ static int child_main(int argc, char **argv)
             break;
         }
     }
+    st.compactions = (long)db->compactions;
     idb_close(db);
     f = fopen(argv[6], "w");
     if (!f)
         return 4;
-    fprintf(f, "%ld %ld %ld %ld %ld %d\n", st.acked, st.busy, st.reads, st.bad, st.errors,
-            st.last_error);
+    fprintf(f, "%ld %ld %ld %ld %ld %d %ld\n", st.acked, st.busy, st.reads, st.bad, st.errors,
+            st.last_error, st.compactions);
     fclose(f);
     return st.bad || st.errors ? 1 : 0;
 }
@@ -203,6 +234,11 @@ static int setup(const char *dir)
         rc = idb_table_create(db, &acct);
     if (rc == 0)
         rc = idb_table_create(db, &ctr);
+    if (rc == 0) {
+        idb_table_def doc = {.name = "doc", .cols = DOC, .ncols = 3, .nkey = 1};
+
+        rc = idb_table_create(db, &doc);
+    }
     if (rc == 0)
         rc = idb_begin(db, IDB_WRITE, &t);
     for (int i = 0; i < NACCT && rc == 0; i++)
@@ -224,10 +260,10 @@ static int read_stats(const char *path, child_stats *st)
 
     if (!f)
         return -1;
-    n = fscanf(f, "%ld %ld %ld %ld %ld %d", &st->acked, &st->busy, &st->reads, &st->bad,
-               &st->errors, &st->last_error);
+    n = fscanf(f, "%ld %ld %ld %ld %ld %d %ld", &st->acked, &st->busy, &st->reads, &st->bad,
+               &st->errors, &st->last_error, &st->compactions);
     fclose(f);
-    return n == 6 ? 0 : -1;
+    return n == 7 ? 0 : -1;
 }
 
 IDB_TEST_MAIN_CHILD("test_idb_multiproc", child_main)
@@ -239,7 +275,7 @@ IDB_TEST_MAIN_CHILD("test_idb_multiproc", child_main)
     char res[IDB_TEST_MAX_CHILDREN][700];
     idb_test_children kids = {{0}, {0}, 0};
     child_stats st[IDB_TEST_MAX_CHILDREN] = {{0}};
-    long acked = 0, reads = 0, busy = 0;
+    long acked = 0, reads = 0, busy = 0, compactions = 0;
     idb *db = NULL;
     idb_txn *t;
 
@@ -275,6 +311,7 @@ IDB_TEST_MAIN_CHILD("test_idb_multiproc", child_main)
         acked += st[i].acked;
         reads += st[i].reads;
         busy += st[i].busy;
+        compactions += st[i].compactions;
     }
     {
         idb_opts o = {.flags = IDB_OPEN_READONLY};
@@ -301,9 +338,18 @@ IDB_TEST_MAIN_CHILD("test_idb_multiproc", child_main)
     }
     idb_rollback(t);
     CHECK(db->man.gen > 1 && db->man.nsegs >= 1); /* logs were frozen and sealed meanwhile */
+    CHECK(compactions >= 1);                       /* ... and compacted */
     printf("multiproc: %ld commits, %ld reader snapshots, %ld busy, %d logs, %d segments, "
-           "manifest gen %" PRIu64 "\n", acked, reads, busy, db->nlogs, db->man.nsegs,
-           db->man.gen);
+           "%ld compactions, %d blob shards, manifest gen %" PRIu64 "\n", acked, reads, busy,
+           db->nlogs, db->man.nsegs, compactions, db->man.nblobs, db->man.gen);
     idb_close(db);
+    {
+        char report[4096];
+        int crc = idb_check(dir, IDB_CHECK_DEEP, report, sizeof report);
+
+        if (crc)
+            fprintf(stderr, "idb_check:\n%s", report);
+        CHECK_EQ_INT(crc, 0);
+    }
     return 0;
 }

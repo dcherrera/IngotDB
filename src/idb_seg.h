@@ -18,7 +18,8 @@
  *               (offsets from the block start; records in (key asc, seq desc) order)
  *   directory = "IDBSD1" ‖ u32 version 1 ‖ u64 seq_lo ‖ u64 seq_hi ‖ u64 nrec ‖
  *               uvarint len ‖ last key ‖ u32 nblocks ‖ (uvarint len ‖ first key ‖ u32 nrec)* ‖
- *               u32 bloom bits ‖ u8 k ‖ bloom bytes ‖ u32 nstats 0 ‖ u8 dict 0 ‖ sha256[32] 0 ‖
+ *               u32 bloom bits ‖ u8 k ‖ bloom bytes ‖ u32 nstats 0 ‖
+ *               u8 dict (0 none, 1 the shard's) ‖ sha256[32] (zero without) ‖
  *               u64 xxh64 of everything before it
  * The directory is the shard's last block. A block holds at least one record; a record never
  * crosses a block.
@@ -31,6 +32,7 @@
 #include <stdint.h>
 
 #include "idb_cache.h"
+#include "idb_dict.h"
 #include "idb_io.h"
 #include "idb_mem.h"
 
@@ -56,6 +58,17 @@ typedef struct idb_seg_writer idb_seg_writer;
 
 /** Start a segment file at path (which must not exist). @return 0 or IDB_E* */
 int idb_seg_writer_new(const char *path, uint32_t block_target, idb_seg_writer **out);
+
+/** Writer options: block_target 0 = 16 KiB; level 1 (seals) or 2 (compaction); dict NULL or a
+ *  dictionary prepared for level, which must outlive the writer (named in the directory). */
+typedef struct {
+    uint32_t block_target;
+    int level;
+    idb_dict *dict;
+} idb_seg_wopts;
+
+/** As idb_seg_writer_new with options. */
+int idb_seg_writer_open(const char *path, const idb_seg_wopts *o, idb_seg_writer **out);
 /** Add one record; records come in (key asc, seq desc) order. kind IDB_VK_PUT or IDB_VK_TOMB.
  *  @return 0, IDB_EARG (out of order, bad kind, over IDB_SEG_REC_MAX) or IDB_E* */
 int idb_seg_writer_add(idb_seg_writer *w, const uint8_t *key, size_t klen, uint64_t seq,
@@ -88,6 +101,7 @@ typedef struct idb_seg {
     uint32_t bloom_bits;
     int bloom_k;
     idb_its_reader *its;
+    idb_dict *dict;           /* the shard's dictionary (a reference), or NULL */
     idb_cache *cache;
     atomic_int refs;
 } idb_seg;
@@ -100,6 +114,8 @@ typedef struct {
     const uint8_t *key_lo, *key_hi;
     size_t nkey_lo, nkey_hi;
     uint64_t bytes, xxh64;
+    idb_dict *const *dicts;   /* the manifest's dictionaries (the one the shard names is kept) */
+    int ndicts;
 } idb_seg_expect;
 
 /** "<dir>/seg/s-<number, 6+ digits>.its". @return 0 or IDB_EARG */

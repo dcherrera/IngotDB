@@ -30,6 +30,8 @@
 
 #define IDB_MAX_COLS 2000   /* columns per table (SQLite's default limit) */
 #define IDB_MAX_NAME 255    /* bytes in a table, column or index name */
+#define IDB_COL_SHUFFLE_MASK (IDB_COL_SHUFFLE2 | IDB_COL_SHUFFLE4)
+#define IDB_COL_FLAGS (IDB_COL_NOT_NULL | IDB_COL_SHUFFLE_MASK) /* every column flag */
 
 typedef struct {
     char *name;

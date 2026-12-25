@@ -112,7 +112,10 @@ void idb_close(idb *db);
 
 /* ---- schema (spec §5) ---- */
 enum {
-    IDB_COL_NOT_NULL = 1u << 0 /* a NULL in this column is IDB_ETYPE */
+    IDB_COL_NOT_NULL = 1u << 0, /* a NULL in this column is IDB_ETYPE */
+    IDB_COL_SHUFFLE2 = 1u << 1, /* text/blob: values in blob extents are byte-shuffled in 2-byte
+                                   elements (f16 / bf16 data; spec D-M4) */
+    IDB_COL_SHUFFLE4 = 1u << 2  /* ... in 4-byte elements (f32 data) */
 };
 
 typedef struct {

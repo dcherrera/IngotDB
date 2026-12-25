@@ -15,6 +15,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "idb_key.h"
+
 idb_view *idb_view_new(idb_mem *mem, uint64_t base_seq)
 {
     idb_view *v = calloc(1, sizeof(*v));
@@ -39,6 +41,12 @@ void idb_view_unref(idb_view *v)
     for (int i = 0; i < v->nsegs; i++)
         idb_seg_unref(v->segs[i]);
     free(v->segs);
+    for (int i = 0; i < v->nblobs; i++)
+        idb_blobshard_unref(v->blobs[i]);
+    free(v->blobs);
+    for (int i = 0; i < v->ndicts; i++)
+        idb_dict_unref(v->dicts[i]);
+    free(v->dicts);
     idb_mem_free(v->mem);
     free(v);
 }
@@ -54,23 +62,43 @@ idb_view *idb_view_pin(idb *db)
     return v;
 }
 
-/* Newest first; seq ranges must not overlap and must lie below the checkpoint. */
-static int order_segs(idb_seg **s, int n, uint64_t next_seq)
+/*
+ * Level 0 newest first (seq ranges disjoint), then level 1 by key (key ranges disjoint), every
+ * level-1 version older than every level-0 one, all below the checkpoint. Then the first
+ * version of a key met in this order is its newest: at most one level-1 segment holds a key.
+ */
+static int order_segs(idb_seg **s, int n, uint64_t next_seq, int *nl0)
 {
+    int l0 = 0;
+
     for (int i = 1; i < n; i++) { /* insertion sort: a store has few segments */
         idb_seg *x = s[i];
         int j = i;
 
-        while (j > 0 && s[j - 1]->seq_hi < x->seq_hi) {
+        while (j > 0 && (s[j - 1]->level > x->level ||
+                         (s[j - 1]->level == x->level &&
+                          (x->level == 0 ? s[j - 1]->seq_hi < x->seq_hi
+                                         : idb_key_cmp(s[j - 1]->key_lo, s[j - 1]->nkey_lo,
+                                                       x->key_lo, x->nkey_lo) > 0)))) {
             s[j] = s[j - 1];
             j--;
         }
         s[j] = x;
     }
+    while (l0 < n && s[l0]->level == 0)
+        l0++;
     for (int i = 0; i < n; i++) {
-        if (s[i]->seq_hi >= next_seq || (i + 1 < n && s[i + 1]->seq_hi >= s[i]->seq_lo))
+        if (s[i]->seq_hi >= next_seq || s[i]->level > 1)
+            return IDB_ECORRUPT;
+        if (i + 1 < l0 && s[i + 1]->seq_hi >= s[i]->seq_lo)
+            return IDB_ECORRUPT;
+        if (i >= l0 && i + 1 < n &&
+            idb_key_cmp(s[i]->key_hi, s[i]->nkey_hi, s[i + 1]->key_lo, s[i + 1]->nkey_lo) >= 0)
+            return IDB_ECORRUPT;
+        if (i >= l0 && l0 > 0 && s[i]->seq_hi >= s[l0 - 1]->seq_lo)
             return IDB_ECORRUPT;
     }
+    *nl0 = l0;
     return 0;
 }
 
@@ -99,7 +127,8 @@ int idb_view_build(idb *db, const idb_manifest *m, const idb_view *old, idb_view
         idb_mem_free(mem);
         return IDB_ENOMEM;
     }
-    if (m->nsegs) {
+    rc = idb_view_build_blobs(db, m, old, v);
+    if (rc == 0 && m->nsegs) {
         v->segs = calloc((size_t)m->nsegs, sizeof(*v->segs));
         if (!v->segs)
             rc = IDB_ENOMEM;
@@ -119,7 +148,8 @@ int idb_view_build(idb *db, const idb_manifest *m, const idb_view *old, idb_view
                                 .seq_lo = ms->seq_lo, .seq_hi = ms->seq_hi,
                                 .key_lo = ms->key_lo, .key_hi = ms->key_hi,
                                 .nkey_lo = ms->nkey_lo, .nkey_hi = ms->nkey_hi,
-                                .bytes = ms->bytes, .xxh64 = ms->xxh64};
+                                .bytes = ms->bytes, .xxh64 = ms->xxh64,
+                                .dicts = v->dicts, .ndicts = v->ndicts};
 
             rc = idb_seg_open(db->io, db->dir, &e, db->cache, &s);
         } else if (s->seq_lo != ms->seq_lo || s->seq_hi != ms->seq_hi || s->level != ms->level) {
@@ -129,7 +159,7 @@ int idb_view_build(idb *db, const idb_manifest *m, const idb_view *old, idb_view
             v->segs[v->nsegs++] = s;
     }
     if (rc == 0)
-        rc = order_segs(v->segs, v->nsegs, m->next_seq);
+        rc = order_segs(v->segs, v->nsegs, m->next_seq, &v->nl0);
     if (rc == 0 && old) {
         pthread_rwlock_rdlock(&db->rw);
         rc = copy_mem(old->mem, m->next_seq, mem);

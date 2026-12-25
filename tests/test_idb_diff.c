@@ -242,6 +242,8 @@ typedef struct {
     uint64_t log_limit;
     size_t cache;
     long seals;
+    long compactions;
+    test_rng cr; /* compaction points (hand seeds), apart from the workload's stream */
     idb_buf a, b;   /* dumps */
     uint8_t bytes[4][64];
 } run;
@@ -307,8 +309,10 @@ static void create_tables(idb *db)
         {.name = "r", .type = IDB_REAL},
         {.name = "blob", .type = IDB_BLOB}};
     static const idb_col_def B[] = {{.name = "id", .type = IDB_INT}, {.name = "body", .type = IDB_TEXT}};
-    idb_table_def a = {.name = "a", .cols = A, .ncols = 6, .nkey = 2};
-    idb_table_def b = {.name = "b", .cols = B, .ncols = 2, .nkey = 1, .flags = IDB_KEY_AUTO};
+    /* small inline limits: many values (indexed text, appended text) live in blob extents */
+    idb_table_def a = {.name = "a", .cols = A, .ncols = 6, .nkey = 2, .blob_inline_max = 16};
+    idb_table_def b = {.name = "b", .cols = B, .ncols = 2, .nkey = 1, .flags = IDB_KEY_AUTO,
+                       .blob_inline_max = 24};
 
     EXPECT(idb_table_create(db, &a), 0, "create a");
     EXPECT(idb_table_create(db, &b), 0, "create b");
@@ -319,12 +323,32 @@ static idb *reopen(void)
     idb_opts o = {.flags = IDB_OPEN_CREATE, .sync = IDB_SYNC_NONE, .cache_bytes = R.cache};
     idb *db = NULL;
 
+    if (R.db)
+        R.compactions += (long)R.db->compactions * !R.manual_seal; /* the thread's */
     idb_close(R.db);
     EXPECT(idb_open(R.dir, &o, &db, NULL, 0), 0, "open");
     R.db = db;
-    if (db)
+    if (db) {
         db->log_limit = R.log_limit;
+        /* compaction at test scale: 2-3 level-0 segments, ~4 KiB level-1 segments, small
+         * dictionaries, level 1 or 2 by seed */
+        db->ccfg.l0_trigger = 2 + (int)(R.seed % 2);
+        db->ccfg.l1_seg_bytes = 4096;
+        db->ccfg.block = 4096;
+        db->ccfg.level = R.seed % 2 ? 1 : 2;
+        db->ccfg.dict_min = 8192;
+        db->ccfg.dict_bytes = 2048;
+    }
     return db;
+}
+
+/* Compact now (the hand-sealed seeds): due, or forced. */
+static void compact_now(int force)
+{
+    int rc = idb_compact_step(R.db, force);
+
+    EXPECT(rc < 0 ? rc : 0, 0, "compact");
+    R.compactions += rc == 1;
 }
 
 /* Seal every frozen log now (the hand-sealed seeds). */
@@ -689,6 +713,8 @@ static void write_txn(void)
     memset(&R.pend, 0, sizeof R.pend);
     if (R.manual_seal && rng_below(&R.r, 4) == 0)
         seal_now();
+    if (R.manual_seal && rng_below(&R.cr, 6) == 0) /* its own stream: the workload stays */
+        compact_now(rng_below(&R.cr, 4) == 0);
     compare_all(&R.m, "after commit");
 }
 
@@ -750,8 +776,10 @@ static void one_seed(uint64_t seed, long ntxn, const char *base)
     memset(&R, 0, sizeof R);
     R.seed = seed;
     R.r.s = seed;
+    R.cr.s = seed * 7919 + 1;
     R.manual_seal = seed % 4 == 1 || seed % 4 == 2;
     idb_seal_default = !R.manual_seal;
+    idb_compact_default = !R.manual_seal;
     R.log_limit = 1024 + rng_below(&R.r, 4096); /* a freeze every few transactions */
     R.cache = rng_below(&R.r, 2) ? 1 : 0;       /* 1 byte: every block read is a decode */
     snprintf(R.dir, sizeof R.dir, "%s/s%llu.idb", base, (unsigned long long)seed);
@@ -807,12 +835,25 @@ static void one_seed(uint64_t seed, long ntxn, const char *base)
     }
     if (R.manual_seal)
         seal_now();
+    compact_now(1); /* the reads below run on level 1 only */
+    compare_all(&R.m, "after the last compaction");
+    if (R.db) {
+        char report[4096];
+        int rc;
+
+        R.compactions += (long)R.db->compactions * !R.manual_seal;
+        rc = idb_check(R.dir, IDB_CHECK_DEEP, report, sizeof report);
+        if (rc)
+            fprintf(stderr, "seed %llu: idb_check:\n%s", (unsigned long long)seed, report);
+        CHECK_EQ_INT(rc, 0);
+    }
     printf("diff: seed %llu, %ld txns, %ld ops, rows a=%d b=%d c=%d, %s seals, %d segments, "
            "%ld scans (%ld index, %ld rows), %ld unique refusals, %ld savepoints (%ld rolled "
-           "back to), %d mismatches\n",
+           "back to), %ld compactions, %d mismatches\n",
            (unsigned long long)seed, ntxn, R.op, R.m.t[0].nrows, R.m.t[1].nrows, R.m.t[2].nrows,
            R.manual_seal ? "hand" : "background", R.db ? R.db->man.nsegs : -1, R.scans,
-           R.idx_scans, R.scan_rows, R.unique_refused, R.savepoints, R.sp_rollbacks, R.bad);
+           R.idx_scans, R.scan_rows, R.unique_refused, R.savepoints, R.sp_rollbacks,
+           R.compactions, R.bad);
     CHECK_EQ_INT(R.bad, 0);
     CHECK(R.sp_rollbacks > 0);
     CHECK(R.db && R.db->man.nsegs > 0); /* the reads above spanned segments */

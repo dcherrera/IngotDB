@@ -2,14 +2,16 @@
 /* Copyright (C) 2026 David (Corey) Herrera */
 /**
  * @file idb_ingotts.h
- * @brief The one seam between IngotDB and IngotTS v2: write a segment shard block by block,
- *        open a sealed shard and decode its blocks. No other IngotDB file includes ingotts.h,
- *        so moving IngotTS to its own repository changes this file's include and the
- *        Makefile only.
+ * @brief The one seam between IngotDB and IngotTS v2: write a shard block by block (segments,
+ *        blob shards), copy raw frames between shards, open a sealed shard and decode its
+ *        blocks, and raw-content dictionaries. No other IngotDB file includes ingotts.h, so
+ *        moving IngotTS to its own repository changes this file's include and the Makefile
+ *        only.
  *
- * @status Complete for segments (spec §7.5): no separator, no dictionary, level 1 (fast).
+ * @status Complete for segments (spec §7.5: no separator, an optional raw dictionary, level 1
+ *         or 2) and blob shards (§7.6: 1 MiB frames, level 1, no dictionary).
  * @issues IngotTS does its own file I/O (open, pwrite, fsync, mmap) inside the calls below, so
- *         segment files bypass the idb_io vtable. The IngotTS I/O hook lands with the Ingot
+ *         shard files bypass the idb_io vtable. The IngotTS I/O hook lands with the Ingot
  *         repository split (each call that needs it is marked "its_io" below).
  * @todo None
  *
@@ -25,21 +27,44 @@
 
 /** Largest block a segment may hold (decoded bytes; IngotTS's ITS_BLOCK_MAX). */
 #define IDB_ITS_BLOCK_MAX (16u << 20)
+/** Largest dictionary (IngotTS's ITS_DICT_MAX). */
+#define IDB_ITS_DICT_MAX (8u << 20)
 
 typedef struct idb_its_writer idb_its_writer;
 typedef struct idb_its_reader idb_its_reader;
 typedef struct idb_its_dctx idb_its_dctx;
+typedef struct idb_its_dict idb_its_dict;
+
+/** SHA-256 of buf (IngotTS's implementation). */
+void idb_its_sha256(const void *buf, size_t len, uint8_t out[32]);
 
 /**
- * Create a new open shard at path (which must not exist): no separator, no dictionary.
+ * Load a raw-content dictionary (the bytes are copied). max_level: -1 = decode only, 1 or 2 =
+ * the highest level it encodes with (builds the match index: ~4 x len + 256 KiB).
+ * @return 0, IDB_EARG (empty, over IDB_ITS_DICT_MAX or a formatted-magic prefix) or IDB_ENOMEM
+ */
+int idb_its_dict_new(const void *buf, size_t len, int max_level, idb_its_dict **out);
+const uint8_t *idb_its_dict_sha256(const idb_its_dict *d);
+void idb_its_dict_free(idb_its_dict *d);
+
+/**
+ * Create a new open shard at path (which must not exist): no separator; dict may be NULL (it
+ * must outlive the writer and be prepared for level). level 1 (fast) or 2 (high).
  * its_io: open(O_CREAT|O_EXCL, 0644), pwrite of the header, fsync, fsync of the directory.
  * @return 0, IDB_EIO, IDB_ENOMEM or IDB_EARG
  */
-int idb_its_create(const char *path, uint32_t block_target, idb_its_writer **out);
+int idb_its_create(const char *path, uint32_t block_target, const idb_its_dict *dict, int level,
+                   idb_its_writer **out);
 
-/** Encode one block at level 1 and append it (no sync). its_io: pwrite.
+/** Encode one block at the writer's level and append it (no sync). off / csize (may be NULL)
+ *  get the frame's file offset and size. its_io: pwrite.
  *  @return 0, IDB_EIO, IDB_ENOMEM or IDB_EARG (empty or over IDB_ITS_BLOCK_MAX) */
-int idb_its_add(idb_its_writer *w, const void *src, size_t len);
+int idb_its_add(idb_its_writer *w, const void *src, size_t len, uint64_t *off, uint32_t *csize);
+
+/** Append one frame as it is (copied from another shard with no dictionary). its_io: pwrite.
+ *  @return 0, IDB_EIO, IDB_ENOMEM, IDB_EARG or IDB_ECORRUPT (not a valid frame) */
+int idb_its_append_frame(idb_its_writer *w, const void *frame, size_t csize, uint32_t usize,
+                         uint64_t *off);
 
 /** Append the index and footer, fsync, close and free w (also on failure).
  *  its_io: pwrite, fsync, close (ftruncate on a failed seal). @return 0, IDB_EIO or IDB_ENOMEM */
@@ -49,19 +74,36 @@ int idb_its_seal(idb_its_writer *w);
  *  its_io: close. */
 void idb_its_abandon(idb_its_writer *w);
 
-/** Open a sealed shard (mmap; header, footer, index and frame headers checked).
+/** Open a sealed shard (mmap; header, footer, index and frame headers checked). dicts: the
+ *  dictionaries the shard may name (n may be 0); the one it names must outlive the reader.
  *  its_io: open, fstat, mmap, close. @return 0, IDB_ECORRUPT, IDB_EIO or IDB_ENOMEM */
-int idb_its_open(const char *path, idb_its_reader **out);
+int idb_its_open(const char *path, const idb_its_dict *const *dicts, int n,
+                 idb_its_reader **out);
 
 /** Blocks in the shard. */
 uint32_t idb_its_nblocks(const idb_its_reader *r);
 
+/** 1 and *sha = the dictionary the shard was written with, or 0 (none). */
+int idb_its_dict_of(const idb_its_reader *r, uint8_t sha[32]);
+
 /** Decoded size of block i (0 if i is out of range). */
 size_t idb_its_block_size(const idb_its_reader *r, uint32_t i);
+
+/** Block i's frame as it is in the mapping. @return 0 or IDB_EARG (out of range) */
+int idb_its_frame(const idb_its_reader *r, uint32_t i, const void **frame, size_t *csize,
+                  size_t *usize);
 
 /** Decode block i into dst (cap >= its size), checking the frame and its content checksum.
  *  @return 0, IDB_ECORRUPT, IDB_EARG or IDB_ENOMEM */
 int idb_its_decode(const idb_its_reader *r, idb_its_dctx *d, uint32_t i, void *dst, size_t cap);
+
+/** Decode one frame held in memory (a block read back from an unsealed shard; no dictionary).
+ *  @return 0, IDB_ECORRUPT or IDB_EARG */
+int idb_its_decode_frame(idb_its_dctx *d, const void *src, size_t csize, void *dst, size_t usize);
+
+/** Bytes src[0..len) encodes to in one frame at level with dict (NULL = none): the dictionary
+ *  trial. @return the frame size, or a negative IDB_E* */
+int64_t idb_its_trial(const void *src, size_t len, const idb_its_dict *dict, int level);
 
 /** Unmap and free. NULL is a no-op. its_io: munmap. */
 void idb_its_close(idb_its_reader *r);

@@ -390,6 +390,7 @@ static void age_trigger(void)
 IDB_TEST_MAIN("test_idb_seal")
 {
     idb_seal_default = 0; /* sealed by hand here, except in background() */
+    idb_compact_default = 0; /* segments are counted here: no merging */
     snprintf(BASE, sizeof BASE, "%s", idb_test_dir("test_idb_seal"));
     basic();
     appends();

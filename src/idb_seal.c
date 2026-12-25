@@ -30,6 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "idb_file.h"
 #include "idb_key.h"
 #include "idb_row.h"
 
@@ -173,11 +174,112 @@ static int push_older(const idb_view *v, const uint8_t *key, size_t klen, idb_re
     return rc < 0 ? rc : 0;
 }
 
-/* One key's sealed version: the put as is, or rebuilt with its appends, or the tombstone. */
-static int seal_key(fold_t *f, const idb_view *v, idb_seg_writer *w, const uint8_t *key,
-                    size_t klen, uint64_t seq, idb_resolved *res, idb_arena *a, idb_buf *vb)
+/* What a seal does to blob shards (spec §7.6): the shard its resolved values go to, and the
+ * live-byte changes. The log's versions all go away and the segment's records replace them, so
+ * an extent a log version named stays live only if the record keeps it or an older segment
+ * version still names it (refs pass from a version to the next one only). */
+typedef struct {
+    idb *db;
+    const idb_view *v;
+    uint64_t number, first_seq, seq_hi;
+    idb_blob_writer *bw;  /* blob/s-<number>.its, made on the first resolved big value */
+    idb_bdeltas live;
+    idb_bnew *adds;       /* the shards joining the manifest: this log's commits' and bw */
+    int nadds;
+} seal_blobs;
+
+/* 1 when shard n was written by a commit of this log (the seal folds it in). */
+static int own_shard(const seal_blobs *sb, uint64_t n)
 {
+    return IDB_FILE_TAG(n) == 0 && n >= sb->first_seq && n <= sb->seq_hi;
+}
+
+/* The extents of key's newest version in the view's segments. */
+static int older_extents(const idb_view *v, const uint8_t *key, size_t klen, idb_xset *p)
+{
+    int rc = 0, found = 0;
+
+    for (int i = 0; i < v->nsegs && rc == 0 && !found; i++) {
+        idb_seg_cur c = {0};
+        idb_mem_rec r;
+
+        if (!idb_seg_may_contain(v->segs[i], key, klen))
+            continue;
+        rc = idb_seg_cur_seek(&c, v->segs[i], key, klen, UINT64_MAX);
+        if (rc == 0 && c.b) {
+            idb_seg_cur_rec(&c, &r);
+            if (idb_key_cmp(r.key, r.klen, key, klen) == 0) {
+                found = 1;
+                if (r.kind == IDB_VK_PUT)
+                    rc = idb_xset_add_row(p, r.val, r.vlen);
+            }
+        }
+        idb_seg_cur_close(&c);
+    }
+    return rc;
+}
+
+/* Account one key: logx = extents the log's versions named, out = the record's value. */
+static int account_key(seal_blobs *sb, const uint8_t *key, size_t klen, const idb_xset *logx,
+                       int kind, const uint8_t *val, size_t vlen)
+{
+    idb_xset outx = {0}, older = {0};
+    int rc = kind == IDB_VK_PUT ? idb_xset_add_row(&outx, val, vlen) : 0, have_older = 0;
+
+    for (int i = 0; rc == 0 && i < outx.n; i++) {
+        const idb_extent *e = &outx.v[i];
+
+        if (own_shard(sb, e->shard) || e->shard == (IDB_FILE_SEALBLOB | sb->number))
+            rc = idb_bdeltas_add(&sb->live, e->shard, (int64_t)e->stored);
+    }
+    for (int i = 0; rc == 0 && i < logx->n; i++) {
+        const idb_extent *e = &logx->v[i];
+
+        if (own_shard(sb, e->shard) || idb_xset_has(&outx, e))
+            continue; /* new shards count only what the record keeps */
+        if (!have_older) {
+            rc = older_extents(sb->v, key, klen, &older);
+            have_older = 1;
+        }
+        if (rc == 0 && !idb_xset_has(&older, e))
+            rc = idb_bdeltas_add(&sb->live, e->shard, -(int64_t)e->stored);
+    }
+    idb_xset_free(&outx);
+    idb_xset_free(&older);
+    return rc;
+}
+
+/* The shards that join the manifest with this seal (each enters if anything keeps it live). */
+static int collect_adds(seal_blobs *sb)
+{
+    idb *db = sb->db;
+    int n = 0, rc = 0;
+
+    pthread_rwlock_rdlock(&db->rw); /* the store's view may gain shards meanwhile */
+    sb->adds = malloc((size_t)(sb->v->nblobs + 1) * sizeof(*sb->adds));
+    for (int i = 0; sb->adds && i < sb->v->nblobs; i++) {
+        const idb_blobshard *s = sb->v->blobs[i];
+
+        if (own_shard(sb, s->number))
+            sb->adds[n++] = (idb_bnew){s->number, idb_blobshard_stored(s)};
+    }
+    pthread_rwlock_unlock(&db->rw);
+    if (!sb->adds)
+        return IDB_ENOMEM;
+    if (sb->bw)
+        sb->adds[n++] = (idb_bnew){idb_blob_writer_number(sb->bw), idb_blob_writer_stored(sb->bw)};
+    sb->nadds = n;
+    return rc;
+}
+
+/* One key's sealed version: the put as is, or rebuilt with its appends, or the tombstone. */
+static int seal_key(fold_t *f, seal_blobs *sb, idb_seg_writer *w, const uint8_t *key,
+                    size_t klen, uint64_t seq, idb_resolved *res, idb_arena *a, idb_buf *vb,
+                    const idb_xset *logx)
+{
+    const idb_view *v = sb->v;
     const idb_stable *tab;
+    idb_blob_src bs = {sb->db, v, NULL};
     idb_val *row;
     uint64_t id;
     int rc = res->state ? 0 : push_older(v, key, klen, res, a);
@@ -186,10 +288,14 @@ static int seal_key(fold_t *f, const idb_view *v, idb_seg_writer *w, const uint8
         rc = idb_res_end(res);
     if (rc < 0)
         return rc;
-    if (rc == 0)
-        return idb_seg_writer_add(w, key, klen, seq, IDB_VK_TOMB, NULL, 0);
-    if (res->napps == 0)
-        return idb_seg_writer_add(w, key, klen, seq, IDB_VK_PUT, res->base, res->nbase);
+    if (rc == 0) {
+        rc = account_key(sb, key, klen, logx, IDB_VK_TOMB, NULL, 0);
+        return rc ? rc : idb_seg_writer_add(w, key, klen, seq, IDB_VK_TOMB, NULL, 0);
+    }
+    if (res->napps == 0) {
+        rc = account_key(sb, key, klen, logx, IDB_VK_PUT, res->base, res->nbase);
+        return rc ? rc : idb_seg_writer_add(w, key, klen, seq, IDB_VK_PUT, res->base, res->nbase);
+    }
     idb_key_get_id(key, klen, &id);
     tab = idb_schema_table_by_id(f->schema, id);
     if (!tab)
@@ -197,25 +303,28 @@ static int seal_key(fold_t *f, const idb_view *v, idb_seg_writer *w, const uint8
     row = idb_arena_alloc(a, (size_t)tab->ncols * sizeof(*row));
     if (!row)
         return IDB_ENOMEM;
-    rc = idb_read_row(tab, key, klen, res, row, a);
+    rc = idb_read_row(tab, key, klen, res, row, a, &bs);
+    if (rc == 0) /* a value the appends grew past the inline limit goes to the seal's shard */
+        rc = idb_blob_externalize(sb->db, &sb->bw, IDB_FILE_SEALBLOB | sb->number, tab, row, a);
     if (rc)
         return rc;
     vb->len = 0;
     idb_row_encode(vb, tab, row);
     if (vb->failed)
         return IDB_ENOMEM;
-    return idb_seg_writer_add(w, key, klen, seq, IDB_VK_PUT, vb->p, vb->len);
+    rc = account_key(sb, key, klen, logx, IDB_VK_PUT, vb->p, vb->len);
+    return rc ? rc : idb_seg_writer_add(w, key, klen, seq, IDB_VK_PUT, vb->p, vb->len);
 }
 
 /* Write the segment of the folded log. *have = 0 when it has no row versions (no file). */
-static int write_segment(idb *db, fold_t *f, const idb_view *v, uint64_t number,
-                         idb_seg_info *info, int *have)
+static int write_segment(idb *db, fold_t *f, seal_blobs *sb, idb_seg_info *info, int *have)
 {
     const struct idb_io *io = db->io;
     idb_seg_writer *w = NULL;
     idb_resolved res = {0};
     idb_arena a = {.chunk_size = 65536};
     idb_buf vb = {0};
+    idb_xset logx = {0};
     idb_mem_it it;
     const idb_mem_rec *r;
     char path[1024], segdir[1024];
@@ -225,7 +334,7 @@ static int write_segment(idb *db, fold_t *f, const idb_view *v, uint64_t number,
     if (!*have)
         return 0;
     if (snprintf(segdir, sizeof segdir, "%s/seg", db->dir) >= (int)sizeof segdir ||
-        idb_seg_path(path, sizeof path, db->dir, number) != 0)
+        idb_seg_path(path, sizeof path, db->dir, sb->number) != 0)
         return IDB_EARG;
     rc = io->mkdir(io->ctx, segdir, 0700);
     if (rc == 0)
@@ -242,14 +351,28 @@ static int write_segment(idb *db, fold_t *f, const idb_view *v, uint64_t number,
 
         idb_arena_reset(&a);
         idb_res_reset(&res);
+        logx.n = 0;
         for (; rc >= 0 && r && idb_key_cmp(r->key, r->klen, key, klen) == 0;
-             idb_mem_next(&it), r = idb_mem_rec_at(&it))
+             idb_mem_next(&it), r = idb_mem_rec_at(&it)) {
             rc = idb_res_push(&res, r->kind, r->val, r->vlen, &a);
+            if (rc >= 0 && r->kind == IDB_VK_PUT) {
+                int x = idb_xset_add_row(&logx, r->val, r->vlen);
+
+                rc = x ? x : rc;
+            }
+        }
         if (rc >= 0)
-            rc = seal_key(f, v, w, key, klen, newest, &res, &a, &vb);
+            rc = seal_key(f, sb, w, key, klen, newest, &res, &a, &vb, &logx);
     }
     idb_arena_free(&a);
     idb_buf_free(&vb);
+    idb_xset_free(&logx);
+    if (rc == 0)
+        rc = collect_adds(sb);
+    if (rc == 0 && sb->bw) {
+        rc = idb_blob_writer_finish(sb->bw); /* sealed and synced before the segment names it */
+        sb->bw = NULL;
+    }
     if (rc == 0)
         rc = idb_seg_writer_finish(w, io, info); /* frees w */
     else
@@ -266,9 +389,10 @@ static int write_segment(idb *db, fold_t *f, const idb_view *v, uint64_t number,
 }
 
 /* The next manifest: log `number` dropped, the folded checkpoint, the segment (if any). */
-static int next_manifest(const idb *db, const fold_t *f, uint64_t number, uint64_t seq_hi,
-                         const idb_seg_info *info, idb_manifest *m)
+static int next_manifest(const idb *db, const fold_t *f, seal_blobs *blobs,
+                         const idb_seg_info *info, idb_manifest *m, uint64_t **drop, int *ndrop)
 {
+    uint64_t number = blobs->number, seq_hi = blobs->seq_hi;
     idb_buf sb = {0};
     int rc = idb_manifest_copy(m, &db->man);
 
@@ -325,22 +449,23 @@ static int next_manifest(const idb *db, const fold_t *f, uint64_t number, uint64
         s->bytes = info->bytes;
         s->xxh64 = info->xxh64;
     }
-    return 0;
+    return idb_manifest_blobs(m, &blobs->live, blobs->adds, blobs->nadds, drop, ndrop);
 }
 
 /* Step 4: the install, under the writer slot and LOCK. *installed = the manifest naming the
  * segment went in (from then on the segment file must stay, whatever fails after). */
-static int install(idb *db, const fold_t *f, uint64_t number, uint64_t seq_hi,
-                   const idb_seg_info *info, int *installed)
+static int install(idb *db, const fold_t *f, seal_blobs *sb, const idb_seg_info *info,
+                   int *installed)
 {
     idb_manifest m = {0};
-    int rc = idb_write_begin(db, 1);
+    uint64_t *drop = NULL;
+    int ndrop = 0, rc = idb_write_begin(db, 1);
 
     *installed = 0;
     if (rc)
         return rc;
     pthread_mutex_lock(&db->rmu);
-    rc = next_manifest(db, f, number, seq_hi, info, &m);
+    rc = next_manifest(db, f, sb, info, &m, &drop, &ndrop);
     pthread_mutex_unlock(&db->rmu);
     if (rc == 0)
         rc = idb_manifest_install(db->io, db->dir, &m, db->sync == IDB_SYNC_FULL);
@@ -350,6 +475,9 @@ static int install(idb *db, const fold_t *f, uint64_t number, uint64_t seq_hi,
         rc = idb_refresh(db, 1); /* adopt it: the new view opens the segment */
     }
     idb_write_end(db);
+    if (*installed)
+        idb_unlink_blobs(db, drop, ndrop); /* shards nothing names any more */
+    free(drop);
     return rc;
 }
 
@@ -360,6 +488,7 @@ int idb_seal_step(idb *db)
     idb_manifest man = {0};
     idb_seg_info info = {0};
     idb_view *v = NULL;
+    seal_blobs sb = {0};
     fold_t f = {0};
     char path[1024];
 
@@ -385,23 +514,41 @@ int idb_seal_step(idb *db)
         seq_hi = man.logs[1].first_seq - 1;
         rc = fold_log(db, &man, number, first_seq, seq_hi, &f);
     }
+    sb.db = db;
+    sb.v = v;
+    sb.number = number;
+    sb.first_seq = first_seq;
+    sb.seq_hi = seq_hi;
     if (rc == 0)
-        rc = write_segment(db, &f, v, number, &info, &have);
+        rc = write_segment(db, &f, &sb, &info, &have);
     if (rc == 0) {
-        rc = install(db, &f, number, seq_hi, have ? &info : NULL, &installed);
+        rc = install(db, &f, &sb, have ? &info : NULL, &installed);
         if (!installed && have && idb_seg_path(path, sizeof path, db->dir, number) == 0)
             db->io->unlink(db->io->ctx, path);
     }
     if (installed && idb_log_path(path, sizeof path, db->dir, number) == 0)
         db->io->unlink(db->io->ctx, path); /* readers holding it open keep reading */
+    if (!installed && sb.nadds && sb.adds[sb.nadds - 1].shard == (IDB_FILE_SEALBLOB | number))
+        idb_unlink_blobs(db, &sb.adds[sb.nadds - 1].shard, 1); /* the seal's own shard */
+    idb_blob_writer_abort(sb.bw);
+    idb_bdeltas_free(&sb.live);
+    free(sb.adds);
     fold_free(&f);
     idb_seg_info_clear(&info);
     idb_view_unref(v);
     idb_manifest_clear(&man);
     idb_lock_release(db->io, fd);
     pthread_mutex_unlock(&db->sealmu);
-    if (installed)
+    if (installed) {
+        int due;
+
         db->seals++;
+        pthread_mutex_lock(&db->rmu);
+        due = idb_compact_due(&db->man, &db->ccfg);
+        pthread_mutex_unlock(&db->rmu);
+        if (due)
+            idb_compact_kick(db); /* level 0 is over its trigger */
+    }
     return rc == 1 ? 0 : rc == 0 ? 1 : rc;
 }
 

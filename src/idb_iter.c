@@ -431,11 +431,16 @@ static int index_row(idb_iter *it)
         rc = IDB_ECORRUPT; /* an index entry whose row is gone */
     if (rc < 0)
         return rc;
-    return idb_read_row(tab, it->kbuf.p, it->kbuf.len, &res, it->row, &it->a);
+    {
+        idb_blob_src bs = idb_txn_blob_src(it->t);
+
+        return idb_read_row(tab, it->kbuf.p, it->kbuf.len, &res, it->row, &it->a, &bs);
+    }
 }
 
 int idb_iter_next(idb_iter *it, idb_val *row, int ncols)
 {
+    idb_blob_src bs;
     int rc;
 
     if (!it || ncols < 0 || (ncols > 0 && !row) || ncols > it->tab->ncols)
@@ -443,13 +448,16 @@ int idb_iter_next(idb_iter *it, idb_val *row, int ncols)
     rc = advance(it);
     if (rc <= 0 || it->count_only)
         return rc;
+    bs = idb_txn_blob_src(it->t);
     it->row = idb_arena_alloc(&it->a, (size_t)it->tab->ncols * sizeof(*it->row));
     if (!it->row)
         rc = IDB_ENOMEM;
     else if (it->ix)
         rc = index_row(it);
     else
-        rc = idb_read_row(it->tab, it->cur.p, it->cur.len, &it->res, it->row, &it->a);
+        rc = idb_read_row(it->tab, it->cur.p, it->cur.len, &it->res, it->row, &it->a, &bs);
+    if (rc == 0) /* the values in blob extents */
+        rc = idb_blob_load_row(&bs, it->row, ncols, &it->a);
     if (rc) {
         it->done = 1;
         return rc;

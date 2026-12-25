@@ -3,9 +3,9 @@
 /**
  * @file test_idb_api.c
  * @brief Tests that every ingotdb.h call links, that the built calls refuse NULL handles with
- *        IDB_EARG (clearing out-pointers), and that the calls not built yet say IDB_ENOTIMPL.
+ *        IDB_EARG (clearing out-pointers).
  *
- * @status Active. Each call's ENOTIMPL check is replaced by real tests when the call is built.
+ * @status Active
  * @issues None
  * @todo None
  */
@@ -59,10 +59,10 @@ IDB_TEST_MAIN("test_idb_api")
     CHECK_EQ_INT(idb_count(NULL, &r, &n), IDB_EARG);
     CHECK_EQ_INT(n, 0);
 
-    /* not built yet */
-    CHECK_EQ_INT(idb_snapshot_copy(NULL, "unused-copy.idb"), IDB_ENOTIMPL);
-    CHECK_EQ_INT(idb_check("unused.idb", 0, report, sizeof report), IDB_ENOTIMPL);
+    CHECK_EQ_INT(idb_snapshot_copy(NULL, "unused-copy.idb"), IDB_EARG);
+    CHECK_EQ_INT(idb_check(NULL, 0, report, sizeof report), IDB_EARG);
     CHECK(report[0] == '\0');
+    CHECK_EQ_INT(idb_check("no-such-store.idb", 0, report, sizeof report), IDB_ENOTFOUND);
 
     /* void calls: NULL is a no-op */
     idb_rollback(NULL);

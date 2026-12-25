@@ -29,21 +29,22 @@ const uint8_t idb_index_value[1] = {0};
 
 /* The entry key of row for ix into b; *plen = the length up to the indexed columns' end.
  * *has_null = an indexed column is NULL. */
-static int entry_key(idb_buf *b, const idb_stable *tab, const idb_sidx *ix, const idb_val *row,
-                     size_t *plen, int *has_null)
+static int entry_key(idb_txn *t, idb_buf *b, const idb_stable *tab, const idb_sidx *ix,
+                     const idb_val *row, size_t *plen, int *has_null)
 {
-    int rc = 0;
-
-    int sql = (tab->flags & IDB_TABLE_SQL) != 0;
+    idb_blob_src bs = idb_txn_blob_src(t);
+    int rc = 0, sql = (tab->flags & IDB_TABLE_SQL) != 0;
 
     b->len = 0;
     *has_null = 0;
     idb_key_put_id(b, ix->id);
     for (int c = 0; c < ix->ncols && rc == 0; c++) {
-        const idb_val *v = &row[ix->cols[c]];
+        idb_val v = row[ix->cols[c]];
 
-        *has_null |= v->type == IDB_NULL || (sql && v->type == IDB_REAL && v->r != v->r);
-        rc = sql ? idb_sql_key_put(b, v) : idb_key_put_val(b, v);
+        *has_null |= v.type == IDB_NULL || (sql && v.type == IDB_REAL && v.r != v.r);
+        rc = idb_blob_load(&bs, &v, &t->work); /* a value kept in a blob extent (a small limit) */
+        if (rc == 0)
+            rc = sql ? idb_sql_key_put(b, &v) : idb_key_put_val(b, &v);
     }
     *plen = b->len;
     for (int k = 0; k < tab->nkey && rc == 0; k++)
@@ -92,9 +93,9 @@ int idb_index_update(idb_txn *t, const idb_stable *tab, const idb_val *old_row,
         int has_null = 0;
 
         if (old_row)
-            rc = entry_key(&oldk[x], tab, ix, old_row, &plen, &has_null);
+            rc = entry_key(t, &oldk[x], tab, ix, old_row, &plen, &has_null);
         if (rc == 0 && new_row)
-            rc = entry_key(&newk[x], tab, ix, new_row, &plen, &has_null);
+            rc = entry_key(t, &newk[x], tab, ix, new_row, &plen, &has_null);
         if (rc == 0 && old_row && new_row && oldk[x].len == newk[x].len &&
             memcmp(oldk[x].p, newk[x].p, oldk[x].len) == 0) {
             oldk[x].len = newk[x].len = 0; /* unchanged: nothing to write */
@@ -138,7 +139,7 @@ int idb_index_build(idb_txn *t, const idb_stable *tab, const idb_sidx *ix)
         size_t plen;
         int has_null;
 
-        rc = entry_key(&k, tab, ix, row, &plen, &has_null);
+        rc = entry_key(t, &k, tab, ix, row, &plen, &has_null);
         if (rc == 0 && ix->unique && !has_null) {
             rc = unique_taken(t, &k, plen);
             if (rc == 1)
