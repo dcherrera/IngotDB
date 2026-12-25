@@ -1,0 +1,4 @@
+[submodule "third_party/ingotts"]
+	path = third_party/ingotts
+	url = https://github.com/dcherrera/Foundry.git
+	shallow = true
