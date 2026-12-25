@@ -5,7 +5,7 @@
  * @brief libFuzzer target for the date/time functions (spec v2 §21.4): the input is TAB-separated
  *        fields (the first byte picks the function, then the arguments as TEXT, a field that
  *        starts with '#' as the REAL it reads as). Built with ASan + UBSan; a crash, a leak, UB,
- *        a wrong result type or a datetime() that does not read back as itself is a finding.
+ *        a wrong result type or a datetime() whose text does not read back stably is a finding.
  *
  * @status Active (make fuzz-sql-date; seeds in tests/fuzz/date.seeds).
  * @issues None
@@ -98,11 +98,17 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                                               : t != IDB_SQL_TEXT && t != IDB_SQL_NULL)
             abort();
         if (strcmp(name, "datetime") == 0 && t == IDB_SQL_TEXT) {
-            /* datetime's text reads back as the same datetime */
-            idb_sql_value *one = &out;
-            if (call("datetime", 1, &one, &again) != 0 || again.type != IDB_SQL_TEXT ||
-                again.n > out.n || memcmp(again.z, out.z, (size_t)again.n) != 0)
+            /* datetime's text reads back, and once read it is stable (a day past the month end is
+             * kept with a modifier, as SQLite does, and normalized when read alone) */
+            idb_sql_value *one = &out, twice;
+            idb_sql_value_init(&twice);
+            if (call("datetime", 1, &one, &again) != 0 || again.type != IDB_SQL_TEXT)
                 abort();
+            one = &again;
+            if (call("datetime", 1, &one, &twice) != 0 || twice.type != IDB_SQL_TEXT ||
+                twice.n != again.n || memcmp(twice.z, again.z, (size_t)again.n) != 0)
+                abort();
+            idb_sql_value_clear(&twice);
         }
     }
     idb_sql_value_clear(&out);

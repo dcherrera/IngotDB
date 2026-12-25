@@ -211,6 +211,7 @@ SQL tables live on v1 storage (spec v2 §23.5-§23.6, Phase 14a; the byte format
   by position; DDL outcomes, messages and `sqlite_schema` rows vs SQLite; random write transactions with savepoints (SQL on
   SQLite, storage calls on IngotDB), tables and index order compared after every statement.
 - `make redproof` holds a mutant for each rule above; each must fail its test.
+
 ## Date/time and printf
 
 SQLite 3.54.0's `date.c` and SQL `printf` (`sqlite3_str_vappendf` in its SQL-argument mode), ported step for step
