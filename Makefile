@@ -82,10 +82,10 @@ TEST_TMP := build/test-tmp
 LIB_IDB := $(B)/libingotdb.a
 LIB_ITS := $(B)/libingotts.a
 
-.PHONY: all lib test redproof clean submodule-check fts-tables fts-tables-check fts-oracle \
+.PHONY: all lib test bench redproof clean submodule-check fts-tables fts-tables-check fts-oracle \
         sql-oracle sql-golden sql-golden-ast sql-diff sql-redproof fuzz-sql fuzz-sql-driver \
         expr-oracle expr-diff expr-golden expr-fuzz expr-real expr-redproof
-.SECONDARY: $(TEST_BINS:=.o) $(TOOL_BINS:=.o)
+.SECONDARY: $(TEST_BINS:=.o) $(TOOL_BINS:=.o) $(B)/tests/bench_idb.o
 .DEFAULT_GOAL := all
 
 all: lib $(TEST_BINS) $(TOOL_BINS)
@@ -126,6 +126,11 @@ test: all
 	@set -e; for t in $(TEST_BINS); do case $$t in \
 	    *multiproc) tests/run_capped.sh $(RUN) $$t ;; *) $(RUN) $$t ;; esac; done
 	@echo "make test: $(words $(TESTS)) suites passed ($(CONFIG))"
+
+# The spec §17 targets (tests/bench_idb.c): one run, not part of make test.
+bench: $(B)/tests/bench_idb
+	@mkdir -p $(TEST_TMP)
+	$(RUN) $(B)/tests/bench_idb
 
 # Every mutant in tests/idb_redproof.sh must make its test fail (slow: one rebuild per mutant).
 redproof:

@@ -91,28 +91,28 @@ m log_no_torn_truncate_refresh src/idb_refresh.c test_idb_refresh \
 m log_no_sync src/idb_txn.c test_idb_txn \
 	's/        return io->fdatasync(io->ctx, log_fd);/        return 0;/'
 m commit_no_clock src/idb_txn.c test_idb_txn \
-	's/idb_log_commit(&b, seq, idb_wall_us(),/idb_log_commit(\&b, seq, 0,/'
+	's/    uint64_t seq = t->snap + 1, off, now = idb_wall_us();/    uint64_t seq = t->snap + 1, off, now = 0;/'
 # transactions
 m next_id_not_logged src/idb_txn.c test_idb_txn \
 	's/for (int i = 0; i < t->counters.n; i++) {/for (int i = 0; i < 0; i++) {/'
-m no_read_your_writes src/idb_txn.c test_idb_diff \
-	's/const idb_mem_rec \*ov = overlay_rec(t, key, klen), \*base = NULL/const idb_mem_rec *ov = NULL, *base = NULL/'
-m no_snapshot src/idb_txn.c test_idb_diff \
-	's/rc = gather(t, &it, key, klen, t->snap, &base, 0);/rc = gather(t, \&it, key, klen, UINT64_MAX, \&base, 0);/' \
-	's/idb_mem_seek(t->db->mem, &it, key, klen, t->snap);/idb_mem_seek(t->db->mem, \&it, key, klen, UINT64_MAX);/'
-m no_snapshot_txn src/idb_txn.c test_idb_txn \
-	's/rc = gather(t, &it, key, klen, t->snap, &base, 0);/rc = gather(t, \&it, key, klen, UINT64_MAX, \&base, 0);/' \
-	's/idb_mem_seek(t->db->mem, &it, key, klen, t->snap);/idb_mem_seek(t->db->mem, \&it, key, klen, UINT64_MAX);/'
-m no_snapshot_threads src/idb_txn.c test_idb_threads \
-	's/rc = gather(t, &it, key, klen, t->snap, &base, 0);/rc = gather(t, \&it, key, klen, UINT64_MAX, \&base, 0);/' \
-	's/idb_mem_seek(t->db->mem, &it, key, klen, t->snap);/idb_mem_seek(t->db->mem, \&it, key, klen, UINT64_MAX);/'
-m append_order src/idb_txn.c test_idb_diff \
-	's/recs\[i\] = t->apps\[t->napps - 1 - i\]->val;/recs[i] = t->apps[i]->val;/' \
-	's/lens\[i\] = t->apps\[t->napps - 1 - i\]->vlen;/lens[i] = t->apps[i]->vlen;/'
+m no_read_your_writes src/idb_read.c test_idb_diff \
+	's/    const idb_mem_rec \*ov = overlay_rec(t, key, klen);/    const idb_mem_rec *ov = 0 ? overlay_rec(t, key, klen) : NULL;/'
+m no_snapshot src/idb_read.c test_idb_diff \
+	's/rc = push_mem(v->mem, key, klen, t->snap, r, a);/rc = push_mem(v->mem, key, klen, UINT64_MAX, r, a);/' \
+	's/rc = push_seg(v->segs\[i\], key, klen, t->snap, r, a);/rc = push_seg(v->segs[i], key, klen, UINT64_MAX, r, a);/'
+m no_snapshot_txn src/idb_read.c test_idb_txn \
+	's/rc = push_mem(v->mem, key, klen, t->snap, r, a);/rc = push_mem(v->mem, key, klen, UINT64_MAX, r, a);/' \
+	's/rc = push_seg(v->segs\[i\], key, klen, t->snap, r, a);/rc = push_seg(v->segs[i], key, klen, UINT64_MAX, r, a);/'
+m no_snapshot_threads src/idb_read.c test_idb_threads \
+	's/rc = push_mem(v->mem, key, klen, t->snap, r, a);/rc = push_mem(v->mem, key, klen, UINT64_MAX, r, a);/' \
+	's/rc = push_seg(v->segs\[i\], key, klen, t->snap, r, a);/rc = push_seg(v->segs[i], key, klen, UINT64_MAX, r, a);/'
+m append_order src/idb_read.c test_idb_diff \
+	's/recs\[i\] = r->apps\[r->napps - 1 - i\];/recs[i] = r->apps[i];/' \
+	's/lens\[i\] = r->alens\[r->napps - 1 - i\];/lens[i] = r->alens[i];/'
 m put_new_no_check src/idb_txn.c test_idb_diff \
-	's/    if (must_new) {/    if (must_new \&\& 0) {/'
-m tombstone_ignored src/idb_txn.c test_idb_diff \
-	's/        \*base = r->kind == IDB_VK_PUT ? r : NULL;/        if (r->kind == IDB_VK_TOMB) continue; *base = r;/'
+	's/        if (rc < 0 || (rc > 0 \&\& must_new))/        if (rc < 0)/'
+m tombstone_ignored src/idb_read.c test_idb_diff \
+	's/        r->state = 2;/        return 0;/'
 m write_temps_pile_up src/idb_txn.c test_idb_txn \
 	's/idb_arena_reset(&t->work);/;/'
 m auto_key_no_bump src/idb_txn.c test_idb_txn \
@@ -160,7 +160,7 @@ m frozen_torn_accepted src/idb_refresh.c test_idb_refresh \
 m log_gap_accepted src/idb_refresh.c test_idb_refresh \
 	's/            if (s->first_seq != db->last_seq + 1)/            if (0)/'
 m log_dropped_accepted src/idb_refresh.c test_idb_refresh \
-	's/        if (l->number != db->logs\[i\].number || l->first_seq != db->logs\[i\].first_seq ||/        if ((0 \&\& l->number) ||/'
+	's/    return rows ? IDB_ECORRUPT : 0;/    return 0 * rows;/'
 m gen_back_accepted src/idb_refresh.c test_idb_refresh \
 	's/    else if (m.gen < db->man.gen)/    else if (0)/'
 m freeze_no_old_sync src/idb_refresh.c test_idb_refresh \
@@ -169,6 +169,61 @@ m freeze_no_log_dir_sync src/idb_refresh.c test_idb_refresh \
 	's/        rc = io->sync_dir(io->ctx, path);/        rc = 0;/'
 m never_freeze src/idb_refresh.c test_idb_refresh \
 	's/    else if (db->log_end >= db->log_limit) {/    else if (0) {/'
+
+# segments, cache, read path, scans (Phase 4)
+m seg_no_block_check src/idb_seg_read.c test_idb_seg \
+	's/    const idb_seg_blockdir \*d = &s->dir\[blk\];/    const idb_seg_blockdir *d = \&s->dir[blk]; if (d) return 0;/'
+m seg_no_file_hash src/idb_seg_read.c test_idb_seg \
+	's/    rc = idb_xxh64(map, (size_t)st.size, 0) == e->xxh64 ? 0 : IDB_ECORRUPT;/    rc = 0;/'
+m seg_seek_one_block src/idb_seg_read.c test_idb_seg \
+	's/    while ((c->i = key ? idb_seg_block_seek(c->b, key, klen, seq) : 0) ==/    for (c->i = key ? idb_seg_block_seek(c->b, key, klen, seq) : 0; c->i ==/' \
+	's/           idb_seg_block_nrec(c->b)) {/           idb_seg_block_nrec(c->b); c->i = 0) {/'
+m bloom_false_negative src/idb_seg_read.c test_idb_seg \
+	's/        uint32_t bit = idb_bloom_bit(h, k, s->bloom_bits);/        uint32_t bit = idb_bloom_bit(h + 1, k, s->bloom_bits);/'
+m bloom_false_negative_diff src/idb_seg_read.c test_idb_diff \
+	's/        uint32_t bit = idb_bloom_bit(h, k, s->bloom_bits);/        uint32_t bit = idb_bloom_bit(h + 1, k, s->bloom_bits);/'
+m cache_evicts_pinned src/idb_cache.c test_idb_cache \
+	's/        if (b->refs == 0) {/        if (1) {/'
+m cache_evicts_newest src/idb_cache.c test_idb_cache \
+	's/    idb_cblock \*b = c->tail;/    idb_cblock *b = c->head;/'
+m read_skips_segments src/idb_read.c test_idb_diff \
+	's/    for (int i = 0; rc == 0 \&\& i < v->nsegs; i++)/    for (int i = 0; rc == 0 \&\& i < 0 * v->nsegs; i++)/'
+m scan_skips_segments src/idb_iter.c test_idb_iter \
+	's/    for (int i = 0; i < v->nsegs; i++) {/    for (int i = 0; i < 0 * v->nsegs; i++) {/'
+m scan_no_upper_bound src/idb_iter.c test_idb_iter \
+	's/                        : it->hi.len \&\& idb_key_cmp(best.key, best.klen, it->hi.p,/                        : 0 \&\& idb_key_cmp(best.key, best.klen, it->hi.p,/'
+m scan_no_upper_bound_diff src/idb_iter.c test_idb_diff \
+	's/                        : it->hi.len \&\& idb_key_cmp(best.key, best.klen, it->hi.p,/                        : 0 \&\& idb_key_cmp(best.key, best.klen, it->hi.p,/'
+# sealing (spec §9.3)
+m seal_drops_appends src/idb_seal.c test_idb_seal \
+	's/    if (res->napps == 0)/    if (1)/'
+m seal_drops_appends_diff src/idb_seal.c test_idb_diff \
+	's/    if (res->napps == 0)/    if (1)/'
+m seal_no_schema_fold src/idb_seal.c test_idb_seal \
+	's/    idb_schema_encode(f->schema, \&sb);/    idb_buf_put(\&sb, m->schema, m->nschema);/'
+m seal_reuses_next_id src/idb_seal.c test_idb_seal \
+	's/    for (int i = 0; i < f->ids.n; i++) { \/\* increasing table id, as the format requires \*\//    for (int i = 0; i < 0; i++) {/'
+m seal_no_seg_dir_sync src/idb_seal.c test_idb_seal \
+	's/        rc = io->sync_dir(io->ctx, segdir);/        rc = 0;/'
+m seal_keeps_log src/idb_seal.c test_idb_seal \
+	's/    if (installed \&\& idb_log_path(path, sizeof path, db->dir, number) == 0)/    if (0 \&\& installed \&\& idb_log_path(path, sizeof path, db->dir, number) == 0)/'
+m view_keeps_sealed_versions src/idb_view.c test_idb_seal \
+	's/        if (r->seq >= min_seq)/        if (r->seq >= 0 * min_seq)/'
+m never_freeze_by_age src/idb_refresh.c test_idb_seal \
+	's/    return db->log_age_us \&\& s->first_us/    return 0 \&\& db->log_age_us \&\& s->first_us/'
+# indexes (spec §5)
+m index_no_unique src/idb_index.c test_idb_index \
+	's/        if (rc == 0 \&\& new_row \&\& ix->unique \&\& !has_null) {/        if (0) {/'
+m index_no_unique_diff src/idb_index.c test_idb_diff \
+	's/        if (rc == 0 \&\& new_row \&\& ix->unique \&\& !has_null) {/        if (0) {/'
+m index_build_no_unique src/idb_index.c test_idb_index \
+	's/        if (rc == 0 \&\& ix->unique \&\& !has_null) {/        if (0) {/'
+m index_old_entry_kept src/idb_index.c test_idb_index \
+	's/        if (oldk\[x\].len)/        if (0 \&\& oldk[x].len)/'
+m index_build_nothing src/idb_index.c test_idb_index \
+	's/    while ((rc = idb_iter_next(it, row, tab->ncols)) == 1) {/    while ((rc = idb_iter_next(it, row, tab->ncols)) == 2) {/'
+m index_append_not_reindexed src/idb_txn.c test_idb_index \
+	's/                return 1;/                return 0;/'
 
 echo "redproof: $caught caught, $missed missed, $stale stale or broken"
 [ "$missed" -eq 0 ] && [ "$stale" -eq 0 ]
