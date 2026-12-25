@@ -58,7 +58,10 @@ static int is_plain_type(const char *z)
         const char *w = z;
         while (*z && idb_sql_id_char((unsigned char)*z))
             z++;
-        if (z == w || idb_sql_keyword_code(w, (size_t)(z - w)) != TK_ID || (*w >= '0' && *w <= '9'))
+        /* a word must read back as one identifier: not a keyword, not starting with a digit
+         * (a number) or '$' (a parameter) */
+        if (z == w || idb_sql_keyword_code(w, (size_t)(z - w)) != TK_ID || (*w >= '0' && *w <= '9') ||
+            *w == '$')
             return 0;
         words++;
         if (*z == ' ')

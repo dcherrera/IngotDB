@@ -232,6 +232,12 @@ stmt kind=5
             id name="b"
         from n=1
           table name="t"
+== CREATE TABLE n1(a "my $a type", b "x 1y", c CHAR$ VARYING)
+stmt kind=5
+  create_table name="n1"
+    column name="a" type="my $a type"
+    column name="b" type="x 1y"
+    column name="c" type="CHAR$ VARYING"
 == CREATE TABLE n1(a INT KEY, b INT GENERATED ALWAYS (1) GENERATED ALWAYS AS (2), c "x" GENERATED ALWAYS AS (3))
 stmt kind=5
   create_table name="n1"

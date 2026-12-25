@@ -40,5 +40,6 @@ one src/sql/parse_core.c 's/"incomplete input"/"incomplete"/' test_sql_golden
 one src/sql/ast_print.c 's/sb_puts(b, " ISNULL");/sb_puts(b, " NOTNULL");/' test_sql_golden
 one src/sql/parse_expr.c 's/(negated ? IDB_SQL_OP_ISNOT : IDB_SQL_OP_IS)/(negated ? IDB_SQL_OP_IS : IDB_SQL_OP_ISNOT)/' test_sql_golden
 one src/sql/parse_ddl.c 's/if (CUR(p).type != TK_COMMA) {/if (1) {/' test_sql_golden
+one src/sql/ast_print.c "s/(\*w >= '0' \&\& \*w <= '9') ||$/(*w >= '0' \&\& *w <= '9') || 0 ||/; s/^            \*w == '\$')$/            0)/" test_sql_golden
 one src/sql/ast_dump.c 's/attr_str(d, "gen_type", k->gen_type);/attr_int(d, "always", k->gen_always); attr_str(d, "gen_type", k->gen_type);/' test_sql_golden
 exit $bad
