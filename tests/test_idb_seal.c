@@ -31,7 +31,7 @@ static const idb_col_def KV[] = {{.name = "k", .type = IDB_INT}, {.name = "v", .
 
 static void new_dir(const char *name)
 {
-    snprintf(DIR, sizeof DIR, "%s/%s-%d.idb", BASE, name, NDIR++);
+    snprintf(DIR, sizeof DIR, "%.500s/%.40s-%d.idb", BASE, name, NDIR++);
 }
 
 static idb *open_db(uint32_t flags, const struct idb_io *io)

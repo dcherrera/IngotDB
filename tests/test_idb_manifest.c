@@ -404,10 +404,14 @@ static void named_files(int blob)
     CHECK_EQ_INT(idb_manifest_copy(&m, &db->man), 0);
     idb_close(db);
     m.gen = 2;
+    free(m.segs);
+    free(m.blobs);
     if (blob) {
+        m.segs = NULL;
         m.blobs = &b;
         m.nblobs = 1;
     } else {
+        m.blobs = NULL;
         m.segs = &seg;
         m.nsegs = 1;
     }

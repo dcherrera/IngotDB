@@ -20,11 +20,13 @@ Taken in this order, released in reverse:
 
 | Lock | Kind | Guards |
 |---|---|---|
-| writer slot | mutex + condvar, per handle | one write transaction per handle (threads wait) |
+| writer slot | mutex + condvar, per handle | one write transaction per handle (threads wait; a waiting seal install goes first) |
 | `LOCK` | flock, per store | one write transaction per store |
 | `rmu` | mutex, per handle | the store view: manifest, CURRENT pin, open logs, log end |
-| `rw` | rwlock, per handle | memtable, schema, last seq, id counters |
-| `SEAL`, `COMPACT` | flock, per store | the one sealer / compactor (Phases 4-5; non-blocking tries) |
+| `rw` | rwlock, per handle | the current view (memtable + segments), schema, last seq, id counters |
+| `SEAL` | flock, per store, + a mutex per handle | the one sealer (non-blocking tries; the mutex because a flock does not keep out threads sharing its descriptor) |
+| `COMPACT` | flock, per store | the one compactor (Phase 5) |
+| block cache | mutex, per handle | the decoded-block LRU (held for lookups, never during a decode) |
 
 A flock belongs to an open file description: two handles in one process conflict just as two processes do, and the
 kernel drops a dead holder's lock, so a killed writer never leaves a stale lock. `SEAL` and `COMPACT` never block a
@@ -38,7 +40,8 @@ writer; their holders take `LOCK` only to install a manifest.
 2. **Catch-up:** a refresh (below) as the lock holder, which also cuts a crashed writer's torn tail.
 3. Reads and writes go to a private overlay (the transaction reads its own writes).
 4. **Commit:** all frames + the commit frame with one write at the log's end, then the sync level (`NONE`, `DATA`,
-   `FULL`), then apply them to the handle. If the log passed 4 MiB, freeze it (below). Release `LOCK`, then the slot.
+   `FULL`), then apply them to the handle. If the log passed 4 MiB or its first commit is 1 h old, freeze it (below) and wake
+   the handle's seal thread. Release `LOCK`, then the slot.
 5. A failed write or sync fails the handle for writes (`IDB_EFAILED`); the next writer's catch-up cuts the partial
    transaction.
 
@@ -61,9 +64,19 @@ transaction's catch-up does.
 A commit and a reader thread's refresh in the same process never apply one transaction twice: both run under `rmu`, and a
 transaction is applied only when its seq is the next one.
 
+## Views
+
+A transaction reads a **view**: one memtable (the logs' versions, seq ≥ the checkpoint) plus the open segments (everything
+below it), reference counted and pinned at `idb_begin`. A manifest that adds segments or moves the checkpoint builds a new
+view: the segments it names (already-open ones shared), and a new memtable holding only the old one's versions at or above
+the new checkpoint. Transactions that began earlier keep their old view, whose segments stay mapped even after the files are
+unlinked, so a seal or (Phase 5) a compaction never disturbs a reader. Commits are applied to the current view only. Segment
+blocks are decoded once into the handle's block cache (8 MiB default, `cache_bytes`) and pinned while a read uses them.
+
 ## Logs, freezes and the manifest
 
-The manifest names the logs. When a commit leaves the active log over 4 MiB, the committing writer, still holding `LOCK`:
+The manifest names the logs. When a commit leaves the active log over 4 MiB (or 1 h after its first commit), the committing
+writer, still holding `LOCK`:
 
 1. creates `log/<n+1>.log` (header, first seq = next seq), syncs it and `log/`;
 2. syncs the old log, so a frozen log is always whole on disk;
@@ -75,8 +88,25 @@ log with bytes after its last transaction is `IDB_ECORRUPT`, as is a manifest th
 the handle read, or starts a log anywhere but right after the previous one's last commit.
 
 A crash at any step leaves either the old manifest (the new log is an unnamed leftover, replaced by the next freeze) or
-the new one. Until sealing exists (Phase 4) frozen logs are kept and replayed; the seal turns them into segments, and the
-compactor (Phase 5) merges those, each under its own flock and taking `LOCK` only to install.
+the new one.
+
+## Sealing
+
+Each writable handle has a background seal thread, started at the first freeze (or at open when frozen logs are waiting).
+It takes `SEAL` with a non-blocking try, so one process seals and the others skip, and seals the oldest frozen log:
+
+1. read the log file whole and fold it: row frames into a scratch memtable; schema and next_id frames onto the manifest's
+   checkpoint;
+2. write `seg/s-<log number>.its`: per key the newest version as of the log's last seq, appends resolved over the put below
+   them (from the log or an older segment); IngotTS seals it (fsync); fsync `seg/`;
+3. take the writer slot and `LOCK`, refresh, install a manifest with the segment named, the log dropped and the folded
+   checkpoint (`next_seq` = the log's last seq + 1); adopt it; release;
+4. unlink the log.
+
+No `LOCK` is held while encoding. A crash before step 3 leaves the frozen log named (still read) and an unnamed segment file
+(replaced by the next seal of that log); after it, the segment. A handle that had not finished reading the sealed log adopts
+the checkpoint instead; a manifest that drops a log whose rows the handle read without naming a new segment for them is
+`IDB_ECORRUPT`. A seal that fails (an I/O error, a corrupt frozen log) changes nothing and is tried again at the next commit.
 
 ## Threads and fork
 
@@ -90,7 +120,9 @@ open handle is not supported; a child process opens its own.
 | `test_idb_lock` | `LOCK` held only inside write transactions; readers lock-free; timeout, no-wait and wait-then-take; two writable handles catch up on each other; `SEAL`/`COMPACT` tries; network FS refused |
 | `test_idb_manifest` | round trip; every bit flip and truncation refused; structural rules; the exact install order; keep 4; CURRENT parsing |
 | `test_idb_refresh` | readers see prior commits and keep snapshots; two-call cost; 300 commits by 2 writers across 20+ freezes; torn tails; freeze sync order; bad manifests refused |
-| `test_idb_multiproc` | spec §14.2 suite 5: 4 processes, bank-transfer + counter invariants in every snapshot, no lost increments, freezes during the run |
+| `test_idb_multiproc` | spec §14.2 suite 5: 4 processes, bank-transfer + counter invariants in every snapshot, no lost increments, freezes and seals during the run |
+| `test_idb_seal` | sealing: logs leave the manifest and the disk; appends over sealed rows; schema and ids folded (reopen, next_id); held snapshots across seals; a handle behind the checkpoint; leftovers; empty logs; the 1 h trigger; the install order; corrupt frozen logs; the background thread |
+| `test_idb_threads` | 3 reader threads across view swaps while the handle's seal thread seals under them |
 
 `test_idb_multiproc` follows spec §14.1: a fixed cap of 4 children, each an exec of the test binary that runs only with
 `--idb-child` and `IDB_TEST_CHILD` = its parent's pid, signals only to pids in the test's own table, a bounded wait, and a

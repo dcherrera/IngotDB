@@ -2,8 +2,9 @@
 
 An embedded database in C whose sealed segments are IngotTS shards: typed rows, indexes and transactions, crash-safe, many readers
 and one writer at a time per store, across processes. Work in progress: tables, typed rows, transactions, the write-ahead logs,
-the manifest and multi-process locking are built (`include/ingotdb.h` says which calls); sealed segments, indexes and scans come
-next. Formats are in `docs/format.md`, locking and refresh in `docs/concurrency.md`.
+the manifest, multi-process locking, sealed segments with a decoded-block cache, scans and secondary indexes are built
+(`include/ingotdb.h` says which calls); blob extents, compaction and the CLI come next. Formats are in `docs/format.md`,
+locking, refresh and sealing in `docs/concurrency.md`.
 
 ## Build
 
@@ -14,6 +15,7 @@ make CC=gcc-15 test              # any C11 compiler; CI checks clang and gcc 15
 make MARCH=x86-64-v2 test        # the baseline target: SSE4.2/POPCNT, no AVX
 make SAN=1 test                  # AddressSanitizer + UndefinedBehaviorSanitizer
 make redproof                    # break the library one line at a time: every break must fail a test
+make bench                       # the spec's speed targets (gets, scans, commits, open) on synthetic rows
 ```
 
 Needs a C11 compiler, make, and a POSIX system (Linux or macOS). The only dependency is IngotTS, from
@@ -27,13 +29,13 @@ On macOS with Homebrew gcc, pass the SDK: `SDKROOT=$(xcrun --show-sdk-path) make
 | Path | What |
 |---|---|
 | `include/ingotdb.h` | public C API and error codes |
-| `src/` | the library: keys, rows, schema, log, memtable, transactions, locks, manifest, refresh; `idb_io.*` is the vtable every file call goes through |
+| `src/` | the library: keys, rows, schema, log, memtable, transactions, locks, manifest, refresh, segments, block cache, views, scans, sealing, indexes; `idb_io.*` is the vtable every file call goes through; `idb_ingotts.*` is the only file that calls IngotTS |
 | `src/fts/` | text index: tokenizers (`unicode61`, generated tables) |
 | `src/sql/` | SQL: tokenizer, parser, printer; values, affinity, expressions, core functions (`docs/sql.md`) |
 | `tools/` | table generators (`gen_unicode61.c`) and data fetch scripts |
 | `tests/` | test suites (`make test`) |
 | `docs/format.md` | on-disk format |
-| `docs/concurrency.md` | locks, refresh, logs and manifests across processes |
+| `docs/concurrency.md` | locks, refresh, views, logs, manifests and sealing across processes |
 | `docs/fts.md` | full-text index and tokenizers |
 | `docs/sql.md` | SQL: parser, errors, limits, types and affinity, expressions, tests |
 | `third_party/ingotts` | IngotTS (submodule) |

@@ -5,11 +5,12 @@
  * @brief IngotDB public C API (v1): open a store, define tables and indexes, run read and write
  *        transactions, scan key ranges, copy and check a store.
  *
- * @status Built: open/close, idb_table_create, idb_column_add, transactions and the row calls
- *         (get, put, put_new, update, append, delete, next_id) over the logs and memtable; many
- *         processes per store (LOCK per write transaction, refresh at every idb_begin,
- *         docs/concurrency.md). Not built yet (IDB_ENOTIMPL): idb_index_create, scans,
- *         idb_count, idb_snapshot_copy, idb_check.
+ * @status Built: open/close, idb_table_create, idb_column_add, idb_index_create, transactions,
+ *         the row calls (get, put, put_new, update, append, delete, next_id), scans and
+ *         idb_count, over the logs, the memtable and sealed segments; many processes per store
+ *         (LOCK per write transaction, refresh at every idb_begin, background sealing,
+ *         docs/concurrency.md). Not built yet (IDB_ENOTIMPL): idb_snapshot_copy, idb_check.
+ *         Until blob extents (Phase 5), a row value is at most ~15 MiB (IDB_EARG past it).
  * @issues None
  * @todo None
  *
@@ -140,7 +141,10 @@ int idb_table_create(idb *db, const idb_table_def *def);
 /** Add a column with a default; existing rows are not rewritten. */
 int idb_column_add(idb *db, const char *table, const idb_col_def *col);
 
-/** Create a secondary index over cols (built from a scan in one write transaction). */
+/** Create a secondary index over the named columns (built from a scan in one write transaction).
+ *  unique: a second row with the same non-NULL values is IDB_EEXIST (NULLs never conflict).
+ *  Index names are unique in the store. @return 0, IDB_EEXIST (name, or duplicates under
+ *  unique: no index is made), IDB_ENOTFOUND, IDB_ESCHEMA, IDB_EARG or IDB_EBUSY */
 int idb_index_create(idb *db, const char *table, const char *name, const char *const *cols,
                      int ncols, int unique);
 
@@ -197,6 +201,10 @@ typedef struct {
     void *reserved[2];            /* zero */
 } idb_range;
 
+/** Scan a table (primary key order) or one of its indexes (index columns, then the primary key;
+ *  each entry yields its base row). The iterator reads t's snapshot (a write transaction: with
+ *  its own writes) and must be freed before t ends. @return 0, IDB_EARG, IDB_ENOTFOUND (table
+ *  or index), IDB_ETYPE (a bound of the wrong type) or IDB_ENOMEM */
 int idb_scan(idb_txn *t, const idb_range *r, idb_iter **out);
 /** Next row into row[0..ncols). @return 1 row, 0 end, < 0 error */
 int idb_iter_next(idb_iter *it, idb_val *row, int ncols);

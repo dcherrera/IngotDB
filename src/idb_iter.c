@@ -347,14 +347,14 @@ static int setup(idb_iter *it, const idb_range *r)
     if (r->hi)
         return encode_bound(it, &it->hi, id, r->hi, r->nhi, maxcols);
     {   /* the end of the table or index: the successor of its id */
-        idb_buf idb = {0};
+        idb_buf ib = {0};
         uint8_t succ[16];
         size_t n;
 
-        idb_key_put_id(&idb, id);
-        n = idb.failed ? 0 : idb_key_successor(idb.p, idb.len, succ);
-        rc = idb.failed ? IDB_ENOMEM : 0;
-        idb_buf_free(&idb);
+        idb_key_put_id(&ib, id);
+        n = ib.failed ? 0 : idb_key_successor(ib.p, ib.len, succ);
+        rc = ib.failed ? IDB_ENOMEM : 0;
+        idb_buf_free(&ib);
         it->hi.len = 0;
         idb_buf_put(&it->hi, succ, n);
     }
