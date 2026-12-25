@@ -29,3 +29,11 @@ Third-party code
 ----------------
 IngotDB builds on IngotTS from Foundry (https://github.com/dcherrera/Foundry),
 which is under the same AGPL-3.0 terms and the same copyright holder.
+
+
+Test-only tools
+---------------
+The differential test harness (tests/diff/, docs/difftest.md) compares IngotDB
+with SQLite 3.54.0 (https://sqlite.org, public domain). The SQLite amalgamation
+is downloaded by tests/oracle/fetch_sqlite.sh into build/ when the tests run; it
+is not part of this repository and is never linked into libingotdb.

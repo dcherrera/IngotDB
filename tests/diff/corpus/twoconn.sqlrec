@@ -1,0 +1,95 @@
+sqlrec	1
+# Two connections on one WAL file: upsert, INSERT OR IGNORE as a lock, AUTOINCREMENT, subqueries,
+# NOT IN with a NULL, CASE, GROUP BY/HAVING, UNION ALL, a seeded second database, and close vs
+# close_v2 with a live statement, and a file the recording found deleted (open ... new).
+meta	store	synthetic-queue
+meta	platform	darwin
+meta	now	1767225600000
+open	w	f1	6	0
+exec	w	-	0	PRAGMA journal_mode=WAL; CREATE TABLE q(id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT, body TEXT, state TEXT DEFAULT 'pending', attempts INTEGER DEFAULT 0, created_at INTEGER); CREATE TABLE drains(name TEXT PRIMARY KEY, pid INTEGER, at INTEGER); CREATE INDEX q_state ON q(state, created_at)
+open	r	f1	2	0
+prep	w	ins	-	0	INSERT INTO q(recipient, body, created_at) VALUES (?1, ?2, ?3)
+bind	ins	1	tmain:c-1
+bind	ins	2	thello
+bind	ins	3	i100
+step	ins	101
+reset	ins
+bind	ins	1	tagent:x
+bind	ins	2	n
+bind	ins	3	i101
+step	ins	101
+reset	ins
+bind	ins	1	tmain:c-2
+bind	ins	2	tthird
+bind	ins	3	i102
+step	ins	101
+final	ins
+prep	w	lock	-	0	INSERT OR IGNORE INTO drains VALUES(?1, ?2, ?3)
+bind	lock	1	tmain
+bind	lock	2	i42
+bind	lock	3	i1
+step	lock	101
+changes	w	1
+reset	lock
+step	lock	101
+changes	w	0
+final	lock
+prep	r	pend	-	0	SELECT *, CASE state WHEN 'pending' THEN 0 ELSE 1 END AS done FROM q WHERE recipient LIKE 'main:%' ORDER BY created_at
+step	pend	100
+step	pend	100
+step	pend	101
+reset	pend
+step	pend	100
+reset	pend
+final	pend
+run	w	UPDATE q SET attempts = attempts + 1, state = 'sent' WHERE id IN (SELECT id FROM q WHERE state = 'pending' ORDER BY created_at LIMIT 2)
+run	w	INSERT INTO q(recipient, body, created_at) VALUES ('main:c-1', 'x', 103) ON CONFLICT DO NOTHING
+run	w	DELETE FROM q WHERE id = (SELECT max(id) FROM q)
+run	w	INSERT INTO q(recipient, body, created_at) VALUES ('main:c-3', 'after delete', 104)
+run	r	SELECT id, recipient FROM q WHERE id NOT IN (SELECT NULL UNION SELECT 1)
+run	r	SELECT id FROM q WHERE id NOT IN (SELECT 1 UNION SELECT 2)
+run	r	SELECT recipient, count(*) AS n, max(created_at) AS last FROM q GROUP BY recipient HAVING last > 100 ORDER BY n DESC, recipient
+run	r	SELECT recipient FROM q WHERE state = 'sent' UNION ALL SELECT name FROM drains
+run	r	SELECT name, seq FROM sqlite_sequence
+run	w	CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT, n INTEGER); INSERT INTO kv VALUES('a', 'one', 1)
+run	w	INSERT INTO kv VALUES('a', 'uno', 5) ON CONFLICT(k) DO UPDATE SET v = excluded.v, n = n + excluded.n
+run	w	INSERT OR REPLACE INTO kv VALUES('b', 'two', 2)
+run	r	SELECT k, v, n FROM kv ORDER BY k
+seed	f2	CREATE TABLE s(x, y); INSERT INTO s VALUES (1, 'seeded'), (2, NULL); PRAGMA user_version = 3
+open	o	f2	6	0
+run	o	PRAGMA user_version
+run	o	SELECT x, y FROM s ORDER BY x
+run	o	INSERT INTO s VALUES (3, 'later')
+close	o	0
+seed	f2	CREATE TABLE s(x, y); INSERT INTO s VALUES (9, 'reseeded')
+open	o2	f2	6	0
+seed	f2	CREATE TABLE ignored(z)
+open	o3	f2	6	0
+prep	o3	q1	-	0	SELECT x, y FROM s ORDER BY x
+step	q1	100	i9	treseeded
+step	q1	101
+final	q1	0
+prep	o3	q2	-	0	SELECT count(*) FROM sqlite_schema WHERE name = 'ignored'
+step	q2	100	i0
+final	q2	0
+close	o3	0
+close	o2	0
+open	y	f1	2	0
+prep	y	ys	-	0	SELECT 1
+close	y	5
+step	ys	100	i1
+final	ys	0
+close	y	0
+open	z	f1	2	0
+prep	z	zs	-	0	SELECT count(*) FROM kv
+close	z	0	v2
+step	zs	100	i2
+final	zs	0
+open	n1	f9	6	0	new
+exec	n1	-	0	CREATE TABLE t9(x); INSERT INTO t9 VALUES (1)
+close	n1	0
+open	n2	f9	6	0	new
+exec	n2	-	0	CREATE TABLE t9(x)
+close	n2	0
+close	r	0
+close	w	0

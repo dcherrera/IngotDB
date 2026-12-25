@@ -1,0 +1,46 @@
+sqlrec	1
+# Public synthetic corpus: storage classes, NULLs, REALs, LIKE/lower/coalesce, ORDER BY and
+# unordered results, a UNIQUE violation, changes(), a transaction. Hand-written; results "-".
+meta	store	synthetic-basic
+meta	platform	linux
+meta	now	1767225600000
+open	c1	f1	6	0
+run	c1	CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, score REAL, note TEXT, n INTEGER)
+prep	c1	s1	-	0	INSERT INTO t(name, score, note, n) VALUES (?1, ?2, ?3, ?4)
+bind	s1	1	tAlice
+bind	s1	2	f1.5
+bind	s1	3	n
+bind	s1	4	i7
+step	s1	101
+lastid	c1	1
+reset	s1	0
+bind	s1	1	tbob
+bind	s1	2	f0.1
+bind	s1	3	tbob's note\twith a tab
+bind	s1	4	i-9223372036854775808
+step	s1	101
+reset	s1	0
+bind	s1	1	tCAROL
+bind	s1	2	n
+bind	s1	3	n
+bind	s1	4	n
+step	s1	101
+reset	s1	0
+bind	s1	1	tAlice
+step	s1	19
+err	c1	2067	UNIQUE constraint failed: t.name
+reset	s1	19
+final	s1	0
+changes	c1
+run	c1	SELECT id, name, score, note, n FROM t ORDER BY id
+run	c1	SELECT name FROM t WHERE name LIKE 'a%'
+run	c1	SELECT lower(name) FROM t ORDER BY id
+run	c1	SELECT coalesce(note, 'none'), ifnull(score, -1) FROM t ORDER BY 1
+run	c1	SELECT name, score FROM t
+run	c1	SELECT count(*), sum(score), total(score), avg(score), max(n), min(n) FROM t
+run	c1	SELECT 7 / 2, 7 % -3, -7 / 2, 1e308 * 10, 0.1 + 0.2, '12abc' + 1, x'00ff', 9223372036854775807 + 1
+run	c1	UPDATE t SET score = score * 2 WHERE score IS NOT NULL
+run	c1	BEGIN; INSERT INTO t(name) VALUES ('dave'); INSERT INTO t(name, n) VALUES ('erin', 3); COMMIT
+run	c1	SELECT name, n FROM t WHERE n IS NOT NULL ORDER BY n DESC, name
+run	c1	DELETE FROM t WHERE name = 'dave'
+close	c1	0
