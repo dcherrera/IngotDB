@@ -18,7 +18,7 @@
 
 int diff_corpus_open(diff_corpus *c, const char *path)
 {
-    FILE *fp = fopen(path, "rb");
+    FILE *fp = strcmp(path, "-") == 0 ? stdin : fopen(path, "rb");
     dbuf b = {0};
     char tmp[65536];
     size_t n;
@@ -28,7 +28,8 @@ int diff_corpus_open(diff_corpus *c, const char *path)
         return -1;
     while ((n = fread(tmp, 1, sizeof tmp, fp)) > 0)
         dbuf_put(&b, tmp, n);
-    fclose(fp);
+    if (fp != stdin)
+        fclose(fp);
     dbuf_put(&b, "", 0);
     c->buf = b.p;
     c->len = b.n;

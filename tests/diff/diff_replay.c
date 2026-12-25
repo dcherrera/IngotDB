@@ -27,7 +27,12 @@
 #include "diff_util.h"
 
 typedef struct {
+    int open; /* replay connections on this file now */
+} rfile;
+
+typedef struct {
     diff_conn *c[2];
+    rfile *file;
     int dirty; /* a write finished since the last dump */
 } rconn;
 
@@ -288,18 +293,30 @@ static void ev_open(replay *rp)
         free(c);
         return;
     }
-    if (!diff_map_get(&rp->files, file)) {
-        diff_map_put(&rp->files, file, rp);
+    rfile *f = diff_map_get(&rp->files, file);
+    int first = !f;
+    if (!f) {
+        f = calloc(1, sizeof *f);
+        if (!f)
+            exit(2);
+        diff_map_put(&rp->files, file, f);
+    }
+    char *seed = diff_map_get(&rp->seeds, file);
+    if (f->open == 0 && (first || seed)) {
+        /* a first use, or a seed: the file starts from nothing (then the seed's content) */
         for (int i = 0; i < 2; i++) {
             char p[1100];
             file_path(rp, i, file, p, sizeof p);
             if (p[0] && strcmp(p, ":memory:") != 0)
                 clean_file(p);
         }
-        char *seed = diff_map_get(&rp->seeds, file);
         if (seed)
             apply_seed(rp, file, seed);
+        free(seed);
+        diff_map_put(&rp->seeds, file, NULL);
     }
+    f->open++;
+    c->file = f;
     for (int i = 0; i < 2; i++) {
         char p[1100];
         file_path(rp, i, file, p, sizeof p);
@@ -318,6 +335,9 @@ static void close_conn(replay *rp, rconn *c, int *rc)
         rc[i] = c->c[i] ? rp->be[i]->close(c->c[i]) : 0;
         c->c[i] = NULL;
     }
+    if (c->file)
+        c->file->open--;
+    c->file = NULL;
 }
 
 static void ev_close(replay *rp)
@@ -328,8 +348,6 @@ static void ev_close(replay *rp)
 
     if (!c)
         return;
-    /* statements still open on it: finished first (a close with live statements is BUSY in
-     * SQLite's close(); close_v2 defers, and both backends see the same order) */
     close_conn(rp, c, rc);
     cmp_rc(rp, "close", rc[0], rc[1], NULL);
     fid_rc(rp, 2, rc[0], "close");
@@ -598,8 +616,9 @@ static void ev_seed(replay *rp)
     char *sql = diff_corpus_field(&rp->cp, 2, &n);
     if (!file || !sql)
         return;
-    if (diff_map_get(&rp->files, file))
-        return; /* this replay already made the file: the seed is a later process's view of it */
+    rfile *f = diff_map_get(&rp->files, file);
+    if (f && f->open > 0)
+        return; /* a connection of this replay holds the file: the seed is what it already has */
     free(diff_map_get(&rp->seeds, file));
     diff_map_put(&rp->seeds, file, strdup(sql));
 }
@@ -701,6 +720,9 @@ int diff_replay_file(const char *path, const diff_opts *o, diff_stats *st, FILE 
         if (rp.seeds.key[i])
             free(rp.seeds.val[i]);
     diff_map_free(&rp.seeds);
+    for (size_t i = 0; i < rp.files.cap; i++)
+        if (rp.files.key[i])
+            free(rp.files.val[i]);
     diff_map_free(&rp.files);
     diff_map_free(&rp.orderdep);
     diff_corpus_close(&rp.cp);

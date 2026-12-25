@@ -60,5 +60,18 @@ run	o	PRAGMA user_version
 run	o	SELECT x, y FROM s ORDER BY x
 run	o	INSERT INTO s VALUES (3, 'later')
 close	o	0
+seed	f2	CREATE TABLE s(x, y); INSERT INTO s VALUES (9, 'reseeded')
+open	o2	f2	6	0
+seed	f2	CREATE TABLE ignored(z)
+open	o3	f2	6	0
+prep	o3	q1	-	0	SELECT x, y FROM s ORDER BY x
+step	q1	100	i9	treseeded
+step	q1	101
+final	q1	0
+prep	o3	q2	-	0	SELECT count(*) FROM sqlite_schema WHERE name = 'ignored'
+step	q2	100	i0
+final	q2	0
+close	o3	0
+close	o2	0
 close	r	0
 close	w	0

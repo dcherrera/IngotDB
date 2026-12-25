@@ -38,6 +38,7 @@ idb_difftest --list
 - `-a`/`-b`: backends (default `sqlite` for both). `--list` prints them. `ingotdb` and
   `ingotdb-planoff` are refused until the SQL engine lands.
 - Each backend gets its own copy of every database, under `<work>/<corpus>/<a|b>/`.
+- A corpus `-` is read from stdin (`gzip -dc x.sqlrec.gz | idb_difftest -`).
 - `--dump`: when to compare full dumps (default `txn`: after every write transaction; `end`: at
   close only).
 - `--expect`: exit 0 when the verdict matches: `any` (no mismatch; order-dependent allowed),
@@ -78,7 +79,7 @@ databases.
 | `exec` | conn, site, rc, sql | `sqlite3_exec` (no row callback) |
 | `changes` / `lastid` | conn, value | `sqlite3_changes` / `last_insert_rowid` as the program read them |
 | `err` | conn, extended code, message | after any call that failed: what the program could read |
-| `seed` | file, sql | the content a database already had when first opened (schema + rows as SQL); applied before the first `open` of that file |
+| `seed` | file, sql | the content a database had when the recording opened it (schema + rows as SQL), written before that `open`. At the next `open` of the file with no replay connection holding it, the file is rebuilt from the seed; while one holds it, the seed is ignored (it is that connection's own content) |
 | `run` | conn, sql | hand-written shorthand: every statement of sql prepared, stepped to the end, finalized |
 | `note` | text | ignored (calls the format does not replay, such as the backup API) |
 
