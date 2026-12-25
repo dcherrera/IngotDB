@@ -101,13 +101,10 @@ int idb_index_update(idb_txn *t, const idb_stable *tab, const idb_val *old_row,
     }
     for (int x = 0; x < n && rc == 0; x++) {
         if (oldk[x].len)
-            rc = idb_mem_add(t->overlay, oldk[x].p, oldk[x].len, t->snap + 1, IDB_VK_TOMB, NULL,
-                             0);
+            rc = idb_overlay_add(t, oldk[x].p, oldk[x].len, IDB_VK_TOMB, NULL, 0);
         if (rc == 0 && newk[x].len)
-            rc = idb_mem_add(t->overlay, newk[x].p, newk[x].len, t->snap + 1, IDB_VK_PUT,
-                             idb_index_value, sizeof idb_index_value);
-        if (rc == 0 && (oldk[x].len || newk[x].len))
-            t->nwrites++;
+            rc = idb_overlay_add(t, newk[x].p, newk[x].len, IDB_VK_PUT, idb_index_value,
+                                 sizeof idb_index_value);
     }
     for (int x = 0; x < n; x++) {
         idb_buf_free(&oldk[x]);
@@ -143,11 +140,10 @@ static int build(idb_txn *t, const idb_stable *tab, const idb_sidx *ix)
                 rc = IDB_EEXIST;
         }
         if (rc == 0)
-            rc = idb_mem_add(t->overlay, k.p, k.len, t->snap + 1, IDB_VK_PUT, idb_index_value,
-                             sizeof idb_index_value);
+            rc = idb_overlay_add(t, k.p, k.len, IDB_VK_PUT, idb_index_value,
+                                 sizeof idb_index_value);
         if (rc)
             break;
-        t->nwrites++;
     }
     idb_iter_free(it);
     idb_buf_free(&k);
@@ -159,6 +155,7 @@ int idb_index_create(idb *db, const char *table, const char *name, const char *c
                      int ncols, int unique)
 {
     const idb_stable *tab;
+    idb_schema *s;
     idb_txn *t;
     int rc;
 
@@ -167,13 +164,14 @@ int idb_index_create(idb *db, const char *table, const char *name, const char *c
     rc = idb_begin(db, IDB_WRITE, &t);
     if (rc)
         return rc;
-    t->new_schema = idb_schema_clone(t->schema);
-    rc = t->new_schema ? idb_schema_add_index(t->new_schema, table, name, cols, ncols,
-                                              unique != 0)
-                       : IDB_ENOMEM;
+    rc = idb_txn_schema_edit(t, &s);
     if (rc == 0) {
-        tab = idb_schema_table(t->new_schema, table);
-        rc = build(t, tab, &tab->idx[tab->nidx - 1]); /* rows are read at the old schema */
+        rc = idb_schema_add_index(s, table, name, cols, ncols, unique != 0);
+        rc = rc ? (idb_schema_free(s), rc) : idb_txn_schema_set(t, s);
+    }
+    if (rc == 0) {
+        tab = idb_schema_table(t->schema, table);
+        rc = build(t, tab, &tab->idx[tab->nidx - 1]);
     }
     if (rc) {
         idb_rollback(t);

@@ -53,7 +53,7 @@ IDB_SRC := src/idb_error.c src/idb_io.c src/idb_stub.c src/idb_buf.c src/idb_has
            src/idb_mem.c src/idb_db.c src/idb_txn.c src/idb_lock.c src/idb_manifest.c \
            src/idb_refresh.c src/idb_ingotts.c src/idb_cache.c src/idb_seg_write.c \
            src/idb_seg_read.c src/idb_view.c src/idb_read.c src/idb_iter.c src/idb_seal.c \
-           src/idb_index.c \
+           src/idb_index.c src/idb_undo.c \
            src/fts/tok_unicode61.c src/fts/tok_unicode61_tables.c
 
 # SQL front end (spec v2 §23.1): tokenizer, parser, printer, dump.

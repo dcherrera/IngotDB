@@ -12,7 +12,9 @@
  * @todo None
  *
  * A write transaction keeps its changes in a private overlay (a memtable whose versions all
- * carry seq snap + 1), so its own reads see its writes. Commit turns the overlay into frames
+ * carry seq snap + 1), so its own reads see its writes. Every overlay, id and schema change goes
+ * through idb_undo.c, and each row call runs inside an implicit savepoint: a call that fails
+ * takes its own changes back (spec v2 §23.6). Commit turns the overlay into frames
  * (one per changed key, then next_id frames, then the commit frame), writes them with one
  * write call, syncs by the handle's level, then applies the very same frames through
  * idb_apply_txn, the code recovery uses.
@@ -43,7 +45,7 @@ static void txn_free(idb_txn *t)
     idb_mem_free(t->overlay);
     idb_view_unref(t->view);
     free(t->counters.v);
-    idb_schema_free(t->new_schema);
+    idb_undo_free(t); /* and new_schema with it */
     idb_buf_free(&t->kbuf);
     idb_buf_free(&t->vbuf);
     free(t);
@@ -102,7 +104,7 @@ int idb_begin(idb *db, int mode, idb_txn **out)
     }
     pthread_rwlock_rdlock(&db->rw);
     t->snap = db->last_seq;
-    t->schema = db->schema;
+    t->schema = t->snap_schema = db->schema;
     t->view = db->view;
     idb_view_ref(t->view);
     pthread_rwlock_unlock(&db->rw);
@@ -184,17 +186,12 @@ static int encode_key(idb_txn *t, const idb_stable *tab, const idb_val *key)
 
 static int overlay_put(idb_txn *t, int kind, const idb_buf *val)
 {
-    int rc;
-
     if (t->kbuf.failed || (val && val->failed))
         return IDB_ENOMEM;
     if (t->kbuf.len + (val ? val->len : 0) + 32 > IDB_SEG_REC_MAX)
         return IDB_EARG; /* a version must fit one segment block (blob extents: Phase 5) */
-    rc = idb_mem_add(t->overlay, t->kbuf.p, t->kbuf.len, t->snap + 1, kind,
-                     val ? val->p : NULL, val ? val->len : 0);
-    if (rc == 0)
-        t->nwrites++;
-    return rc;
+    return idb_overlay_add(t, t->kbuf.p, t->kbuf.len, kind, val ? val->p : NULL,
+                           val ? val->len : 0);
 }
 
 /* The id counter of an IDB_KEY_AUTO table as this transaction sees it. */
@@ -247,7 +244,7 @@ static int bump_counter(idb_txn *t, const idb_stable *tab, const idb_val *key)
 {
     if (!(tab->flags & IDB_KEY_AUTO) || key->type != IDB_INT || key->i <= counter_now(t, tab))
         return 0;
-    return idb_counter_set(&t->counters, tab->id, key->i);
+    return idb_txn_counter_set(t, tab->id, key->i);
 }
 
 static int put_row(idb_txn *t, const char *table, const idb_val *row, int ncols, int must_new)
@@ -294,18 +291,39 @@ static int put_row(idb_txn *t, const char *table, const idb_val *row, int ncols,
     return rc ? rc : overlay_put(t, IDB_VK_PUT, &t->vbuf);
 }
 
+/* A row call runs inside its implicit savepoint: on = call_begin(t, &mark), then the call,
+ * then call_end(t, on, mark, rc), which takes the call's changes back when it failed. */
+static int call_begin(idb_txn *t, size_t *mark)
+{
+    if (!t || t->mode != IDB_WRITE)
+        return 0;
+    *mark = idb_undo_call_begin(t);
+    return 1;
+}
+
+static int call_end(idb_txn *t, int on, size_t mark, int rc)
+{
+    return on ? idb_undo_call_end(t, mark, rc) : rc;
+}
+
 int idb_put(idb_txn *t, const char *table, const idb_val *row, int ncols)
 {
-    return put_row(t, table, row, ncols, 0);
+    size_t m = 0;
+    int on = call_begin(t, &m), rc = put_row(t, table, row, ncols, 0);
+
+    return call_end(t, on, m, rc);
 }
 
 int idb_put_new(idb_txn *t, const char *table, const idb_val *row, int ncols)
 {
-    return put_row(t, table, row, ncols, 1);
+    size_t m = 0;
+    int on = call_begin(t, &m), rc = put_row(t, table, row, ncols, 1);
+
+    return call_end(t, on, m, rc);
 }
 
-int idb_update(idb_txn *t, const char *table, const idb_val *key, const int *cols,
-               const idb_val *vals, int n)
+static int update_row(idb_txn *t, const char *table, const idb_val *key, const int *cols,
+                      const idb_val *vals, int n)
 {
     const idb_stable *tab;
     idb_val *full, *old = NULL;
@@ -394,8 +412,17 @@ static int col_indexed(const idb_stable *tab, int col)
     return 0;
 }
 
-int idb_append(idb_txn *t, const char *table, const idb_val *key, int col, const void *p,
-               size_t len)
+int idb_update(idb_txn *t, const char *table, const idb_val *key, const int *cols,
+               const idb_val *vals, int n)
+{
+    size_t m = 0;
+    int on = call_begin(t, &m), rc = update_row(t, table, key, cols, vals, n);
+
+    return call_end(t, on, m, rc);
+}
+
+static int append_row(idb_txn *t, const char *table, const idb_val *key, int col, const void *p,
+                      size_t len)
 {
     const idb_stable *tab;
     const idb_mem_rec *ov;
@@ -460,7 +487,16 @@ int idb_append(idb_txn *t, const char *table, const idb_val *key, int col, const
     return rc ? rc : overlay_put(t, IDB_VK_PUT, &t->vbuf);
 }
 
-int idb_delete(idb_txn *t, const char *table, const idb_val *key)
+int idb_append(idb_txn *t, const char *table, const idb_val *key, int col, const void *p,
+               size_t len)
+{
+    size_t m = 0;
+    int on = call_begin(t, &m), rc = append_row(t, table, key, col, p, len);
+
+    return call_end(t, on, m, rc);
+}
+
+static int delete_row(idb_txn *t, const char *table, const idb_val *key)
 {
     const idb_stable *tab;
     idb_val *old = NULL;
@@ -486,6 +522,14 @@ int idb_delete(idb_txn *t, const char *table, const idb_val *key)
     return rc ? rc : 1;
 }
 
+int idb_delete(idb_txn *t, const char *table, const idb_val *key)
+{
+    size_t m = 0;
+    int on = call_begin(t, &m), rc = delete_row(t, table, key);
+
+    return call_end(t, on, m, rc);
+}
+
 int idb_next_id(idb_txn *t, const char *table, int64_t *id)
 {
     const idb_stable *tab;
@@ -502,7 +546,7 @@ int idb_next_id(idb_txn *t, const char *table, int64_t *id)
     now = counter_now(t, tab);
     if (now == INT64_MAX)
         return IDB_EARG; /* every id is used */
-    rc = idb_counter_set(&t->counters, tab->id, now + 1);
+    rc = idb_txn_counter_set(t, tab->id, now + 1);
     if (rc == 0)
         *id = now + 1;
     return rc;
@@ -619,7 +663,7 @@ int idb_commit(idb_txn *t, uint64_t *seq)
         *seq = 0;
     if (!t)
         return IDB_EARG;
-    if (t->mode == IDB_WRITE && (t->nwrites || t->counters.n || t->new_schema))
+    if (t->mode == IDB_WRITE && (idb_mem_count(t->overlay) || t->counters.n || t->new_schema))
         rc = commit_write(t, seq);
     else if (seq)
         *seq = t->snap; /* nothing written: the snapshot stays the newest commit */
@@ -637,16 +681,16 @@ static int schema_change(idb *db, const idb_table_def *def, const char *table,
 
     if (!db)
         return IDB_EARG;
+    idb_schema *s;
+
     rc = idb_begin(db, IDB_WRITE, &t);
     if (rc)
         return rc;
-    t->new_schema = idb_schema_clone(t->schema);
-    if (!t->new_schema) {
-        idb_rollback(t);
-        return IDB_ENOMEM;
+    rc = idb_txn_schema_edit(t, &s);
+    if (rc == 0) {
+        rc = def ? idb_schema_add_table(s, def) : idb_schema_add_column(s, table, col);
+        rc = rc ? (idb_schema_free(s), rc) : idb_txn_schema_set(t, s);
     }
-    rc = def ? idb_schema_add_table(t->new_schema, def)
-             : idb_schema_add_column(t->new_schema, table, col);
     if (rc) {
         idb_rollback(t);
         return rc;

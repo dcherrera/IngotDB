@@ -127,19 +127,34 @@ struct idb {
     uint64_t seals;        /* logs sealed by this handle */
 };
 
+/* A write transaction's undo log (idb_undo.c, spec v2 §23.6). */
+typedef struct idb_undo_ent idb_undo_ent;
+typedef struct {
+    idb_undo_ent *v;
+    size_t n, cap;
+    size_t *marks;               /* savepoints: the log's length when each was opened */
+    int nmarks, capmarks;
+    int calls;                   /* row calls in progress (each holds an implicit mark) */
+    idb_schema **schemas;        /* every schema the transaction installed (freed at its end) */
+    int nschemas, capschemas;
+} idb_undo;
+
+#define IDB_OVERLAY_CAP ((size_t)256 << 20) /* spec §23.6: past this a write is IDB_ENOMEM */
+
 struct idb_txn {
     idb *db;
     int mode;
     uint64_t snap;               /* the snapshot seq */
     idb_view *view;              /* pinned for the transaction's life */
-    const idb_schema *schema;    /* the schema at the snapshot */
+    const idb_schema *schema;    /* the schema the transaction sees (snapshot, or its own edit) */
+    const idb_schema *snap_schema; /* the schema at the snapshot */
     idb_arena scratch;           /* values handed back by idb_get; reset per get */
     idb_arena work;              /* temporaries of the write calls; reset per call */
     /* write transactions */
     idb_mem *overlay;            /* pending versions, all with seq snap + 1 */
-    uint64_t nwrites;
     idb_counters counters;       /* ids changed by this transaction */
-    idb_schema *new_schema;      /* a schema change (idb_table_create, idb_column_add) */
+    idb_schema *new_schema;      /* its schema change (owned by undo.schemas), or NULL */
+    idb_undo undo;
     idb_buf kbuf, vbuf;          /* encoding temporaries */
     const idb_mem_rec **apps;    /* append versions found by a lookup */
     int napps, capapps;
@@ -180,6 +195,29 @@ void idb_refresh_close(idb *db);
 int idb_write_begin(idb *db, int prio);
 /** Release LOCK, then the writer slot. */
 void idb_write_end(idb *db);
+
+/* idb_undo.c: every change a write transaction makes to its overlay, ids and schema goes
+ * through these, so savepoints and failed calls can take it back. */
+/** The overlay cap (IDB_OVERLAY_CAP; tests lower it). */
+extern size_t idb_overlay_cap;
+/** Add (or replace) the overlay version of key (seq snap + 1). @return 0 or IDB_ENOMEM (also
+ *  past idb_overlay_cap) */
+int idb_overlay_add(idb_txn *t, const uint8_t *key, size_t klen, int kind, const void *val,
+                    size_t vlen);
+/** Set t's id counter of table_id. @return 0 or IDB_ENOMEM */
+int idb_txn_counter_set(idb_txn *t, uint64_t table_id, int64_t last);
+/** A private copy of the schema t sees, for the caller to change and then install with
+ *  idb_txn_schema_set (or idb_schema_free on failure). @return 0 or IDB_ENOMEM */
+int idb_txn_schema_edit(idb_txn *t, idb_schema **edit);
+/** Install edit (from idb_txn_schema_edit, owned from here on) as the schema t sees and
+ *  commits (gen = the snapshot's + 1). @return 0 or IDB_ENOMEM (edit is freed) */
+int idb_txn_schema_set(idb_txn *t, idb_schema *edit);
+/** A row call's implicit savepoint: begin returns the mark, end takes everything after it back
+ *  when rc < 0 and returns rc. */
+size_t idb_undo_call_begin(idb_txn *t);
+int idb_undo_call_end(idb_txn *t, size_t mark, int rc);
+/** Free the log and every schema the transaction installed (txn_free). */
+void idb_undo_free(idb_txn *t);
 
 /* idb_view.c */
 idb_view *idb_view_new(idb_mem *mem, uint64_t base_seq);
