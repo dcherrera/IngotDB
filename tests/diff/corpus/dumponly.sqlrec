@@ -1,0 +1,10 @@
+sqlrec	1
+# Writes whose effect only a dump can see (no result rows): the red proof that the
+# after-transaction dump compare catches stored differences (redproof.sh, dump-*).
+meta	store	synthetic-dump
+meta	platform	linux
+meta	now	1767225600000
+open	c	f1	6	0
+run	c	CREATE TABLE t(name TEXT); INSERT INTO t VALUES ('Alice'), ('BOB')
+run	c	CREATE TABLE low AS SELECT lower(name) AS l FROM t
+close	c	0

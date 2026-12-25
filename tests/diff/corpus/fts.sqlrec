@@ -1,0 +1,16 @@
+sqlrec	1
+# An fts5 table kept in sync by triggers (the context store's shape): MATCH, bm25, deletes.
+meta	store	synthetic-fts
+meta	platform	linux
+meta	now	1767225600000
+open	c	f1	6	0
+run	c	CREATE TABLE points(id INTEGER PRIMARY KEY, title TEXT, body TEXT, strength REAL DEFAULT 1.0)
+run	c	CREATE VIRTUAL TABLE points_fts USING fts5(title, body, content='points', content_rowid='id')
+run	c	CREATE TRIGGER points_ai AFTER INSERT ON points BEGIN INSERT INTO points_fts(rowid, title, body) VALUES (new.id, new.title, new.body); END
+run	c	CREATE TRIGGER points_ad AFTER DELETE ON points BEGIN INSERT INTO points_fts(points_fts, rowid, title, body) VALUES ('delete', old.id, old.title, old.body); END
+run	c	INSERT INTO points(title, body, strength) VALUES ('Kernel launch bound', 'the inner loop is bound by instruction count', 0.9), ('Café notes', 'naïve résumé of the meeting', 0.5), ('Launch plan', 'launch the boat after the review', 0.7)
+run	c	SELECT rowid, bm25(points_fts) AS b FROM points_fts WHERE points_fts MATCH 'launch' ORDER BY b, rowid
+run	c	SELECT p.id, p.title FROM points p JOIN points_fts f ON f.rowid = p.id WHERE points_fts MATCH 'bound OR notes' ORDER BY p.strength DESC
+run	c	DELETE FROM points WHERE id = 1
+run	c	SELECT count(*) FROM points_fts WHERE points_fts MATCH 'launch'
+close	c	0

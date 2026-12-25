@@ -1,0 +1,13 @@
+sqlrec	1
+# 'now' pinned to meta now (2026-01-01 00:00:00 UTC) on both sides; the recorded rows prove it
+# (run with --strict-fidelity). random() is compared by storage class only.
+meta	store	synthetic-clock
+meta	platform	linux
+meta	now	1767225600000
+open	c	:memory:	6	0
+prep	c	s	-	0	SELECT datetime('now'), strftime('%s', 'now'), date('now', '+1 day'), julianday('now')
+step	s	100	t2026-01-01 00:00:00	t1767225600	t2026-01-02	f2461041.5
+step	s	101
+final	s	0
+run	c	SELECT typeof(random()), abs(random()) >= 0
+close	c	0

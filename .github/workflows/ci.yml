@@ -6,7 +6,9 @@ name: ci
 #   linux-sanitizers  clang, AddressSanitizer + UndefinedBehaviorSanitizer
 #   macos             Apple clang (arm64)
 #   fts-tables        src/fts/tok_unicode61_tables.c regenerated from Unicode 6.1.0 must match
-# Every build uses -Werror: a new warning fails the job.
+# Every build uses -Werror: a new warning fails the job. Each job also runs make difftest
+# (the differential harness against the fetched SQLite oracle, docs/difftest.md).
+# The clang and macOS jobs also run make fts-oracle (unicode61 vs the same oracle).
 
 on:
   push:
@@ -25,13 +27,15 @@ jobs:
         with:
           submodules: true
       - name: Install qemu-user
-        run: apt-get update -q && apt-get install -y -q --no-install-recommends qemu-user
+        run: apt-get update -q && apt-get install -y -q --no-install-recommends qemu-user curl unzip
       - name: Prove the CPU model has no AVX
         run: scripts/check-no-avx-cpu.sh "qemu-x86_64 -cpu Nehalem" gcc
       - name: make test (gcc 15, x86-64-v2, no-AVX CPU)
         run: |
           gcc --version | head -1
           make -j2 CC=gcc MARCH=x86-64-v2 RUN="qemu-x86_64 -cpu Nehalem" test
+      - name: make difftest (gcc 15, x86-64-v2, no-AVX CPU)
+        run: make -j2 CC=gcc MARCH=x86-64-v2 RUN="qemu-x86_64 -cpu Nehalem" difftest
 
   linux-clang-v2:
     runs-on: ubuntu-latest
@@ -43,6 +47,10 @@ jobs:
         run: |
           clang --version | head -1
           make -j2 CC=clang MARCH=x86-64-v2 test
+      - name: make difftest (clang, x86-64-v2)
+        run: make -j2 CC=clang MARCH=x86-64-v2 difftest
+      - name: make fts-oracle (clang, x86-64-v2)
+        run: make -j2 CC=clang MARCH=x86-64-v2 fts-oracle
 
   linux-sanitizers:
     runs-on: ubuntu-latest
@@ -52,6 +60,8 @@ jobs:
           submodules: true
       - name: make test (ASan + UBSan)
         run: make -j2 CC=clang SAN=1 test
+      - name: make difftest (ASan + UBSan)
+        run: make -j2 CC=clang SAN=1 difftest
 
   macos:
     runs-on: macos-latest
@@ -63,6 +73,10 @@ jobs:
         run: |
           clang --version | head -1
           make -j3 CC=clang test
+      - name: make difftest (Apple clang)
+        run: make -j3 CC=clang difftest
+      - name: make fts-oracle (Apple clang)
+        run: make -j3 CC=clang fts-oracle
 
   fts-tables:
     runs-on: ubuntu-latest

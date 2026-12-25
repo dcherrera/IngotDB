@@ -155,3 +155,49 @@ fts-oracle: $(FTS_ORACLE)
 	$(RUN) $(FTS_ORACLE)
 
 -include $(IDB_OBJ:.o=.d) $(ITS_OBJ:.o=.d) $(TEST_BINS:=.d)
+
+# ---- differential harness (spec §26) -----------------------------------------------------
+# The SQLite oracle (3.54.0 amalgamation, public domain) is test-only: fetched with a sha256
+# pin into build/oracle/ by tests/oracle/fetch_sqlite.sh, never committed, never in libingotdb.
+#
+#   make difftest   oracle vs oracle green on the public corpora, every red-proof perturbation
+#                   caught (docs/difftest.md)
+ORACLE_DIR ?= build/oracle/sqlite-amalgamation-3540000
+ORACLE_FLAGS := -DSQLITE_ENABLE_FTS3 -DSQLITE_ENABLE_FTS3_PARENTHESIS -DSQLITE_ENABLE_FTS4 \
+  -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_GEOPOLY -DSQLITE_ENABLE_MATH_FUNCTIONS \
+  -DSQLITE_ENABLE_PERCENTILE -DSQLITE_ENABLE_DBSTAT_VTAB -DSQLITE_ENABLE_DBPAGE_VTAB \
+  -DSQLITE_ENABLE_BYTECODE_VTAB -DSQLITE_ENABLE_STMTVTAB -DSQLITE_ENABLE_CARRAY \
+  -DSQLITE_ENABLE_COLUMN_METADATA -DSQLITE_ENABLE_PREUPDATE_HOOK -DSQLITE_ENABLE_SESSION \
+  -DSQLITE_ENABLE_SNAPSHOT -DSQLITE_ENABLE_STAT4 -DSQLITE_ENABLE_NORMALIZE \
+  -DSQLITE_ENABLE_EXPLAIN_COMMENTS -DSQLITE_ENABLE_STMT_SCANSTATUS -DSQLITE_ENABLE_UNLOCK_NOTIFY \
+  -DSQLITE_ENABLE_SETLK_TIMEOUT -DSQLITE_ENABLE_UPDATE_DELETE_LIMIT -DSQLITE_ENABLE_SERIES \
+  -DSQLITE_ENABLE_API_ARMOR -DSQLITE_THREADSAFE=1
+DIFF_SRC := idb_difftest.c diff_util.c diff_corpus.c diff_compare.c diff_replay.c diff_be_sqlite.c \
+            diff_be_perturb.c
+DIFF_OBJ := $(addprefix $(B)/difftest/,$(DIFF_SRC:.c=.o))
+DIFF_BIN := $(B)/idb_difftest
+DIFF_WORK := build/difftest/$(CONFIG)
+
+.PHONY: oracle difftest
+oracle: $(ORACLE_DIR)/sqlite3.c
+
+$(ORACLE_DIR)/sqlite3.c:
+	sh tests/oracle/fetch_sqlite.sh build
+
+$(B)/oracle/sqlite3.o: $(ORACLE_DIR)/sqlite3.c
+	@mkdir -p $(dir $@)
+	$(CC) -std=c11 $(OPT) $(ARCH) -w $(ORACLE_FLAGS) -c -o $@ $<
+
+$(B)/difftest/%.o: tests/diff/%.c $(ORACLE_DIR)/sqlite3.c
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) $(IDB_WARN) -Itests/diff -isystem $(ORACLE_DIR) -c -o $@ $<
+
+$(DIFF_BIN): $(DIFF_OBJ) $(B)/oracle/sqlite3.o
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+difftest: $(DIFF_BIN)
+	@mkdir -p $(DIFF_WORK)
+	$(RUN) $(DIFF_BIN) --work $(DIFF_WORK) --expect green tests/diff/corpus/*.sqlrec
+	sh tests/diff/redproof.sh $(DIFF_BIN) $(DIFF_WORK) "$(RUN)"
+
+-include $(DIFF_OBJ:.o=.d)
