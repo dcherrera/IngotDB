@@ -1,0 +1,185 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (C) 2026 David (Corey) Herrera */
+/**
+ * @file test_sql_expr.c
+ * @brief Expressions, values and core functions against SQLite 3.54.0's own results, without
+ *        SQLite: every case file in tests/sql/expr/ must give the result recorded in its golden
+ *        file (make expr-golden, from the oracle), and the seeded fuzz and real <-> text streams
+ *        must hash to the digests the oracle recorded in tests/sql/expr/digests.txt.
+ *
+ * @status Active
+ * @issues None
+ * @todo None
+ *
+ * A digest mismatch says only that something differs; `make expr-fuzz` / `make expr-real` with
+ * the same seed and count name the statement.
+ */
+#include <dirent.h>
+
+#include "test_harness.h"
+
+#include "sql/affinity.h"
+#include "sql/expr_run.h"
+#include "sql/fmt_real.h"
+
+#define EXPR_DIR "tests/sql/expr"
+
+static char *slurp(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *buf = n >= 0 ? malloc((size_t)n + 1) : NULL;
+    if (buf && fread(buf, 1, (size_t)n, f) != (size_t)n) {
+        free(buf);
+        buf = NULL;
+    }
+    if (buf)
+        buf[n] = '\0';
+    fclose(f);
+    return buf;
+}
+
+/* One golden file: "<result>\t<sql>" per line. Returns the number of cases. */
+static int check_golden(const char *path, const er_table *t)
+{
+    char *text = slurp(path);
+    er_buf out = {0};
+    int cases = 0, shown = 0;
+
+    CHECK(text != NULL);
+    if (!text)
+        return 0;
+    for (char *line = strtok(text, "\n"); line; line = strtok(NULL, "\n")) {
+        char *tab = strchr(line, '\t');
+        CHECK(tab != NULL);
+        if (!tab)
+            continue;
+        *tab = 0;
+        er_run_ingot(tab + 1, t, NULL, 0, &out);
+        cases++;
+        if (strcmp(out.z, line) != 0) {
+            CHECK(0);
+            if (shown++ < 10)
+                fprintf(stderr, "%s: %s\n  want %s\n  got  %s\n", path, tab + 1, line, out.z);
+        }
+    }
+    er_buf_free(&out);
+    free(text);
+    return cases;
+}
+
+static uint64_t fuzz_digest(uint64_t seed, long n)
+{
+    er_rng r = {seed};
+    er_fuzz f;
+    er_buf out = {0};
+    uint64_t h = 0xcbf29ce484222325u;
+
+    er_fuzz_init(&f);
+    for (long i = 0; i < n; i++) {
+        er_fuzz_next(&f, &r, i, NULL);
+        er_run_ingot(f.sql.z, &f.t, f.params, f.nparams, &out);
+        h = er_fnv(h, f.sql.z, f.sql.n);
+        h = er_fnv(h, out.z, out.n);
+    }
+    er_buf_free(&out);
+    er_fuzz_free(&f);
+    return h;
+}
+
+static void cast_text(const char *z, int n, int aff, er_buf *out)
+{
+    idb_sql_value v;
+
+    idb_sql_value_init(&v);
+    idb_sql_value_set_text(&v, z, n);
+    idb_sql_cast(&v, aff);
+    er_buf_value(out, &v);
+    idb_sql_value_clear(&v);
+}
+
+static uint64_t real_digest(uint64_t seed, long n)
+{
+    er_rng r = {seed};
+    er_buf b = {0};
+    uint64_t h = 0xcbf29ce484222325u;
+
+    for (long i = 0; i < n; i++) {
+        double d = er_gen_double(&r);
+        char txt[IDB_SQL_REAL_TEXT_MAX], num[96];
+        int len = idb_sql_real_to_text(d, 17, txt);
+        h = er_fnv(h, txt, (size_t)len);
+        h = er_fnv(h, "\n", 1);
+        int tn = er_gen_numtext(&r, d, num, (int)sizeof num);
+        er_buf_reset(&b);
+        cast_text(num, tn, IDB_SQL_AFF_REAL, &b);
+        er_buf_add(&b, ",", 1);
+        cast_text(num, tn, IDB_SQL_AFF_INTEGER, &b);
+        er_buf_add(&b, ",", 1);
+        cast_text(num, tn, IDB_SQL_AFF_NUMERIC, &b);
+        h = er_fnv(h, b.z, b.n);
+    }
+    er_buf_free(&b);
+    return h;
+}
+
+static void check_digests(void)
+{
+    char *text = slurp(EXPR_DIR "/digests.txt");
+    char kind[16];
+    unsigned long long seed, want;
+    long n;
+
+    CHECK(text != NULL);
+    if (!text)
+        return;
+    for (char *line = strtok(text, "\n"); line; line = strtok(NULL, "\n")) {
+        if (line[0] == '#' || sscanf(line, "%15s %llu %ld %llx", kind, &seed, &n, &want) != 4)
+            continue;
+        uint64_t got = strcmp(kind, "fuzz") == 0 ? fuzz_digest(seed, n) : real_digest(seed, n);
+        if (got != want) {
+            CHECK(0);
+            fprintf(stderr, "digest %s %llu %ld: want %016llx got %016llx\n", kind, seed, n,
+                    want, (unsigned long long)got);
+        }
+    }
+    free(text);
+}
+
+IDB_TEST_MAIN("test_sql_expr")
+{
+    er_table t;
+    char err[512];
+    char *fixture = slurp(EXPR_DIR "/fixture.sql");
+    int cases = 0;
+
+    er_table_init(&t);
+    CHECK(fixture != NULL);
+    if (fixture && er_table_load(&t, fixture, err, sizeof err) != 0) {
+        CHECK(0);
+        fprintf(stderr, "fixture: %s\n", err);
+    }
+    free(fixture);
+
+    DIR *d = opendir(EXPR_DIR "/golden");
+    CHECK(d != NULL);
+    for (struct dirent *e; d && (e = readdir(d)) != NULL;) {
+        size_t n = strlen(e->d_name);
+        if (n < 8 || strcmp(e->d_name + n - 7, ".expect") != 0)
+            continue;
+        char path[512];
+        snprintf(path, sizeof path, "%s/golden/%s", EXPR_DIR, e->d_name);
+        cases += check_golden(path, &t);
+    }
+    if (d)
+        closedir(d);
+    CHECK(cases > 0);
+    check_digests();
+    er_table_free(&t);
+    printf("test_sql_expr: %d golden cases\n", cases);
+    return 0;
+}

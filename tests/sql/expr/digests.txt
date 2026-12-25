@@ -1,0 +1,5 @@
+# Digests of SQLite 3.54.0's results over the seeded streams (expr_oracle digest KIND SEED N;
+# kind seed count fnv1a-64). test_sql_expr recomputes them on IngotDB. Regenerate only after
+# a deliberate stream change, and run the full differential (make expr-fuzz / expr-real) first.
+fuzz 1 10000 ffed500f8258c77a
+real 1 300000 71abdf8214537c0d

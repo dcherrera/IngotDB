@@ -1,0 +1,21 @@
+ok[i:6,i:5,i:5,i:5,i:6,i:5,i:6]	SELECT count(*), count(i), count(s), count(b), count(x), count(DISTINCT s), count(DISTINCT x) FROM t
+ok[r:c3e0000000000000,r:c3e0000000000000,r:c3b999999999999a,r:43e0000000000000,r:43e0000000000000,r:7fb7bbef5d3a60d5,r:43e0000000000000]	SELECT sum(i), total(i), avg(i), sum(r), total(s), avg(x), sum(n) FROM t
+ok[i:-9223372036854775808,t:'abc',t:'1',t:'\xc3\x84',r:4004000000000000,b:31,r:4028000000000000,t:'aBc',r:3ff0000000000000,t:'Inf']	SELECT min(i), max(i), min(s), max(s), min(b), max(b), min(x), max(x), min(r), max(r) FROM t
+ok[t:'1,9223372036854775807,12,2.5,\xc3\x84',t:'1--9223372036854775808-12-2.5-abc',t:'11.0e+30812.0 1e3aBc',t:'1,0.0,12abc,1e3,a%b',t:'1,12,,2.5,\x00\xff']	SELECT group_concat(s), group_concat(i, '-'), group_concat(x, NULL), group_concat(DISTINCT v), group_concat(b) FROM t
+ok[r:43e0000000000000,r:c3b999999999999a,i:5,r:408fac0000000000,t:'aBc']	SELECT sum(DISTINCT s), avg(DISTINCT i), count(DISTINCT r), total(DISTINCT f), max(DISTINCT x) FROM t
+ok[i:2,i:1,i:1,t:'a',r:4000000000000000,r:0000000000000000,n,i:0,i:1]	SELECT count(*) + 1, sum(1), max(1), min('a'), avg(2), total(NULL), group_concat(NULL), count(NULL), count()
+ok[i:9223372036854775807,i:-9223372036854775808]	SELECT sum(9223372036854775807) + 0, sum(-9223372036854775808)
+ok[i:12,t:'abc1',t:'none',t:'many']	SELECT count(*) * 2 + max(i), max(i) || min(s), coalesce(max(NULL), 'none'), CASE WHEN count(*) > 3 THEN 'many' ELSE 'few' END FROM t
+ok[r:0000000000000000]	SELECT sum(i) + sum(r) FROM t
+ok[r:7ff0000000000000]	SELECT sum(r * 1e308) FROM t
+ok[r:7ff0000000000000,r:7ff0000000000000,r:7ff0000000000000]	SELECT avg(1e308), total(1e308), sum(1e308) FROM t
+error@11: misuse of aggregate function count()	SELECT max(count(*))
+ok[i:1,i:1]	SELECT count(*), abs(count(*))
+error@7: wrong number of arguments to function count()	SELECT count(DISTINCT 1, 2)
+error@-1: DISTINCT aggregates must have exactly one argument	SELECT group_concat(DISTINCT s, ',') FROM t
+error@7: wrong number of arguments to function count()	SELECT count(1, 2) FROM t
+error@7: wrong number of arguments to function sum()	SELECT sum(*) FROM t
+error@7: wrong number of arguments to function min()	SELECT min() FROM t
+ok[r:43e0000000000000]	SELECT sum(s) FROM t
+ok[r:0000000000000000,r:43e0000000000000]	SELECT sum(i) + sum(s), sum(DISTINCT s) FROM t
+ok error: integer overflow	SELECT sum(CASE WHEN i IS NULL THEN NULL ELSE 9223372036854775807 END), count(*) FROM t

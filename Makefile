@@ -59,12 +59,17 @@ SQL_SRC := src/sql/arena.c src/sql/tok.c src/sql/keyword.c src/sql/parse_core.c 
            src/sql/parse_expr.c src/sql/parse_select.c src/sql/parse_dml.c src/sql/parse_ddl.c \
            src/sql/parse_misc.c src/sql/ast_print.c src/sql/ast_print_stmt.c src/sql/ast_dump.c \
            src/sql/features.c
+# Values, affinity, comparison, expressions and core functions (spec v2 §22, Phase 12a).
+SQL_SRC += src/sql/num.c src/sql/fmt_real.c src/sql/value.c src/sql/affinity.c src/sql/compare.c \
+           src/sql/value_ops.c src/sql/func.c src/sql/func_core.c src/sql/func_text.c \
+           src/sql/func_agg.c src/sql/expr_bind.c src/sql/expr_bind_call.c src/sql/expr_eval.c \
+           src/sql/expr_agg.c
 IDB_SRC += $(SQL_SRC)
 IDB_OBJ := $(addprefix $(B)/,$(IDB_SRC:.c=.o))
 
 TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_idb_row test_idb_log test_idb_mem test_idb_txn test_idb_recover test_idb_diff test_idb_threads test_fts_unicode61 \
          test_idb_lock test_idb_manifest test_idb_refresh test_idb_multiproc \
-         test_sql_tok test_sql_parse test_sql_features test_sql_golden
+         test_sql_tok test_sql_parse test_sql_features test_sql_golden test_sql_expr test_sql_value
 TEST_BINS := $(addprefix $(B)/tests/,$(TESTS))
 # Test tools: built with the tests, not run by make test.
 TOOLS := sql/sqlparse
@@ -75,7 +80,8 @@ LIB_IDB := $(B)/libingotdb.a
 LIB_ITS := $(B)/libingotts.a
 
 .PHONY: all lib test redproof clean submodule-check fts-tables fts-tables-check fts-oracle \
-        sql-oracle sql-golden sql-golden-ast sql-diff sql-redproof fuzz-sql fuzz-sql-driver
+        sql-oracle sql-golden sql-golden-ast sql-diff sql-redproof fuzz-sql fuzz-sql-driver \
+        expr-oracle expr-diff expr-golden expr-fuzz expr-real expr-redproof
 .SECONDARY: $(TEST_BINS:=.o) $(TOOL_BINS:=.o)
 .DEFAULT_GOAL := all
 
@@ -96,7 +102,7 @@ $(B)/src/%.o: src/%.c | submodule-check
 
 $(B)/tests/%.o: tests/%.c | submodule-check
 	@mkdir -p $(dir $@)
-	$(CC) $(BASE_CFLAGS) $(IDB_WARN) $(CPPFLAGS_ALL) -DIDB_TEST_TMPDIR='"$(TEST_TMP)"' -c -o $@ $<
+	$(CC) $(BASE_CFLAGS) $(IDB_WARN) $(CPPFLAGS_ALL) -Itests -DIDB_TEST_TMPDIR='"$(TEST_TMP)"' -c -o $@ $<
 
 $(LIB_IDB): $(IDB_OBJ)
 	@rm -f $@
@@ -160,6 +166,53 @@ sql-redproof:
 
 sql-diff: $(ORACLE_BIN)
 	$(ORACLE_BIN) diff tests/sql/fixture.sql $(SQL_CORPUS)
+
+# Expression bench (Phase 12a): IngotDB's binder + evaluator against SQLite 3.54.0, value by
+# value. test_sql_expr checks the committed golden results and stream digests without SQLite;
+# expr_oracle regenerates them and runs the differential fuzz and the real <-> text test.
+#   make expr-diff                       every case file against the oracle
+#   make expr-golden                     regenerate tests/sql/expr/golden (review the diff;
+#                                        unsupported.expect is IngotDB's own refusals)
+#   make expr-fuzz EXPR_SEED=1 EXPR_N=100000
+#   make expr-real EXPR_SEED=1 EXPR_N=10000000
+#   make expr-redproof                   every break in tests/sql/expr_redproof.sh fails the test
+EXPR_BENCH_SRC := tests/sql/expr_run.c tests/sql/expr_gen.c tests/sql/expr_stream.c
+EXPR_BENCH_OBJ := $(addprefix $(B)/,$(EXPR_BENCH_SRC:.c=.o))
+EXPR_ORACLE := $(B)/tests/sql/expr_oracle
+EXPR_CASES := $(sort $(wildcard tests/sql/expr/*.sql))
+EXPR_CASE_FILES := $(filter-out tests/sql/expr/fixture.sql tests/sql/expr/unsupported.sql,$(EXPR_CASES))
+EXPR_SEED ?= 1
+EXPR_N ?= 100000
+
+$(B)/tests/test_sql_expr: $(B)/tests/test_sql_expr.o $(EXPR_BENCH_OBJ) $(LIB_IDB) $(LIB_ITS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+$(EXPR_ORACLE): tests/sql/expr_oracle.c $(EXPR_BENCH_OBJ) $(B)/oracle/sqlite3_parser.o $(LIB_IDB)
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) $(ITS_WARN) $(CPPFLAGS_ALL) -Itests -I$(ORACLE_DIR) -o $@ $< \
+	    $(EXPR_BENCH_OBJ) $(B)/oracle/sqlite3_parser.o $(LIB_IDB) $(LDFLAGS) $(LDLIBS)
+
+expr-oracle: $(EXPR_ORACLE)
+
+expr-diff: $(EXPR_ORACLE)
+	$(EXPR_ORACLE) cases tests/sql/expr/fixture.sql $(EXPR_CASE_FILES)
+
+expr-golden: $(EXPR_ORACLE)
+	@set -e; mkdir -p tests/sql/expr/golden; for f in $(EXPR_CASE_FILES); do \
+	    $(EXPR_ORACLE) golden tests/sql/expr/fixture.sql $$f > tests/sql/expr/golden/$$(basename $$f .sql).expect; \
+	done; $(EXPR_ORACLE) self tests/sql/expr/fixture.sql tests/sql/expr/unsupported.sql \
+	    > tests/sql/expr/golden/unsupported.expect; \
+	echo "expr-golden: $(words $(EXPR_CASE_FILES)) files from SQLite, unsupported.expect from IngotDB"
+
+# Prove test_sql_expr can fail: every break in tests/sql/expr_redproof.sh must fail it.
+expr-redproof:
+	CFG=$(B) sh tests/sql/expr_redproof.sh
+
+expr-fuzz: $(EXPR_ORACLE)
+	$(EXPR_ORACLE) fuzz $(EXPR_SEED) $(EXPR_N)
+
+expr-real: $(EXPR_ORACLE)
+	$(EXPR_ORACLE) real $(EXPR_SEED) $(EXPR_N)
 
 # libFuzzer target for the SQL parser (ASan + UBSan). Needs a clang with libFuzzer (Linux clang;
 # on macOS the Homebrew llvm clang). make fuzz-sql FUZZ_SECONDS=1800 runs it for 30 minutes.
@@ -254,7 +307,7 @@ $(FTS_ORACLE): $(B)/oracle/test_fts_unicode61_oracle.o $(B)/oracle/fts_oracle_sh
 fts-oracle: $(FTS_ORACLE)
 	$(RUN) $(FTS_ORACLE)
 
--include $(IDB_OBJ:.o=.d) $(ITS_OBJ:.o=.d) $(TEST_BINS:=.d) $(TOOL_BINS:=.d)
+-include $(IDB_OBJ:.o=.d) $(ITS_OBJ:.o=.d) $(TEST_BINS:=.d) $(TOOL_BINS:=.d) $(EXPR_BENCH_OBJ:.o=.d)
 
 # ---- differential harness (spec §26) -----------------------------------------------------
 # The SQLite oracle (3.54.0 amalgamation, public domain) is test-only: fetched with a sha256
