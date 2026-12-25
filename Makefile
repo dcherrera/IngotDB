@@ -73,7 +73,7 @@ IDB_OBJ := $(addprefix $(B)/,$(IDB_SRC:.c=.o))
 TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_idb_row test_idb_log test_idb_mem test_idb_txn test_idb_recover test_idb_diff test_idb_threads test_fts_unicode61 \
          test_idb_lock test_idb_manifest test_idb_refresh test_idb_multiproc \
          test_idb_cache test_idb_seg test_idb_seal test_idb_iter test_idb_index test_idb_undo \
-         test_idb_blob test_idb_compact \
+         test_idb_blob test_idb_compact test_cli \
          test_sql_tok test_sql_parse test_sql_features test_sql_golden test_sql_expr test_sql_value \
          test_sql_keyenc test_sql_table
 TEST_BINS := $(addprefix $(B)/tests/,$(TESTS))
@@ -91,7 +91,7 @@ LIB_ITS := $(B)/libingotts.a
 .SECONDARY: $(TEST_BINS:=.o) $(TOOL_BINS:=.o) $(B)/tests/bench_idb.o
 .DEFAULT_GOAL := all
 
-all: lib $(TEST_BINS) $(TOOL_BINS)
+all: lib $(TEST_BINS) $(TOOL_BINS) $(B)/ingotdb
 lib: $(LIB_IDB) $(LIB_ITS)
 
 submodule-check:
@@ -376,5 +376,49 @@ difftest: $(DIFF_BIN) $(TABLE_ORACLE)
 	$(RUN) $(DIFF_BIN) --work $(DIFF_WORK) --expect green tests/diff/corpus/*.sqlrec
 	sh tests/diff/redproof.sh $(DIFF_BIN) $(DIFF_WORK) "$(RUN)"
 	$(RUN) $(TABLE_ORACLE)
+	$(MAKE) --no-print-directory cli-sqlite-test
 
 -include $(DIFF_OBJ:.o=.d) $(B)/oracle/test_sql_table_oracle.d
+
+# ---- the ingotdb tool (docs/cli.md) ----
+# Plain build (in `all`): check, dump, stats, compact, snapshot. `make cli-sqlite` links the
+# fetched SQLite (the test oracle) for import-sqlite and verify-against-sqlite; its test runs
+# with `make difftest`.
+CLI_OBJ := $(B)/tools/ingotdb_cli.o
+CLI_BIN := $(B)/ingotdb
+CLI_SQLITE_BIN := $(B)/ingotdb-sqlite
+CLI_SQLITE_TEST := $(B)/tests/test_cli_sqlite
+
+$(B)/tools/%.o: tools/%.c | submodule-check
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) $(IDB_WARN) $(CPPFLAGS_ALL) -Itools -c -o $@ $<
+
+$(B)/tools/ingotdb_sqlite.o: tools/ingotdb_sqlite.c $(ORACLE_DIR)/sqlite3.c | submodule-check
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) $(IDB_WARN) $(CPPFLAGS_ALL) -Itools -isystem $(ORACLE_DIR) -c -o $@ $<
+
+$(CLI_BIN): $(B)/tools/ingotdb.o $(CLI_OBJ) $(B)/tools/ingotdb_nosqlite.o $(LIB_IDB) $(LIB_ITS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+$(CLI_SQLITE_BIN): $(B)/tools/ingotdb.o $(CLI_OBJ) $(B)/tools/ingotdb_sqlite.o \
+                   $(B)/oracle/sqlite3.o $(LIB_IDB) $(LIB_ITS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+$(B)/tests/test_cli: $(B)/tests/test_cli.o $(CLI_OBJ) $(B)/tools/ingotdb_nosqlite.o $(LIB_IDB) $(LIB_ITS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+$(B)/tests/test_cli_sqlite.o: tests/test_cli_sqlite.c $(ORACLE_DIR)/sqlite3.c | submodule-check
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) $(IDB_WARN) $(CPPFLAGS_ALL) -Itests -Itools -isystem $(ORACLE_DIR) \
+	    -DIDB_TEST_TMPDIR='"$(TEST_TMP)"' -c -o $@ $<
+
+$(CLI_SQLITE_TEST): $(B)/tests/test_cli_sqlite.o $(CLI_OBJ) $(B)/tools/ingotdb_sqlite.o \
+                    $(B)/oracle/sqlite3.o $(LIB_IDB) $(LIB_ITS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+.PHONY: cli cli-sqlite cli-sqlite-test
+cli: $(CLI_BIN)
+cli-sqlite: $(CLI_SQLITE_BIN)
+cli-sqlite-test: $(CLI_SQLITE_TEST)
+	@mkdir -p $(TEST_TMP)
+	$(RUN) $(CLI_SQLITE_TEST)
