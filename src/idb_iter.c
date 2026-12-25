@@ -24,6 +24,7 @@
 
 #include "idb_key.h"
 #include "idb_row.h"
+#include "sql/keyenc.h"
 
 typedef struct {
     const idb_mem *mem; /* a memtable source, else a segment */
@@ -302,14 +303,28 @@ static int range_col_type(const idb_stable *tab, const idb_sidx *ix, int i)
 static int encode_bound(idb_iter *it, idb_buf *b, uint64_t id, const idb_val *vals, int n,
                         int maxcols)
 {
+    int rc = 0, mixed;
+
     if (n < 0 || n > maxcols || (n > 0 && !vals))
         return IDB_EARG;
+    mixed = it->ix && (it->tab->flags & IDB_TABLE_SQL); /* SQL index columns take any class */
     for (int i = 0; i < n; i++) {
-        if (vals[i].type != IDB_NULL && vals[i].type != range_col_type(it->tab, it->ix, i))
+        int type = range_col_type(it->tab, it->ix, i);
+
+        if (vals[i].type != IDB_NULL && type && vals[i].type != type &&
+            !(mixed && i < it->ix->ncols))
             return IDB_ETYPE;
     }
     b->len = 0;
-    return idb_key_encode(b, id, vals, n);
+    if (!mixed)
+        return idb_key_encode(b, id, vals, n);
+    /* a SQL index: mixed-type index columns, then the rowid */
+    idb_key_put_id(b, id);
+    for (int i = 0; i < n && rc == 0; i++)
+        rc = i < it->ix->ncols ? idb_sql_key_put(b, &vals[i]) : idb_key_put_val(b, &vals[i]);
+    if (rc)
+        return rc;
+    return b->failed ? IDB_ENOMEM : b->len > IDB_KEY_MAX ? IDB_EARG : 0;
 }
 
 static int setup(idb_iter *it, const idb_range *r)
@@ -392,13 +407,24 @@ static int index_row(idb_iter *it)
     idb_resolved res = {0};
     uint64_t id;
 
-    for (int i = 0; i < n; i++)
-        types[i] = range_col_type(tab, ix, i);
-    rc = idb_key_decode(it->cur.p, it->cur.len, &id, types, vals, n, &it->a);
-    if (rc)
-        return rc == IDB_ENOMEM ? rc : IDB_ECORRUPT;
     it->kbuf.len = 0;
-    rc = idb_key_encode(&it->kbuf, tab->id, vals + ix->ncols, tab->nkey);
+    if (tab->flags & IDB_TABLE_SQL) { /* the entry ends with the rowid: tag 0x01 + 8 bytes */
+        const uint8_t *k = it->cur.p;
+        size_t kn = it->cur.len;
+
+        if (kn < 10 || k[kn - 9] != 0x01)
+            return IDB_ECORRUPT;
+        idb_key_put_id(&it->kbuf, tab->id);
+        idb_buf_put(&it->kbuf, k + kn - 9, 9);
+        rc = it->kbuf.failed ? IDB_ENOMEM : 0;
+    } else {
+        for (int i = 0; i < n; i++)
+            types[i] = range_col_type(tab, ix, i);
+        rc = idb_key_decode(it->cur.p, it->cur.len, &id, types, vals, n, &it->a);
+        if (rc)
+            return rc == IDB_ENOMEM ? rc : IDB_ECORRUPT;
+        rc = idb_key_encode(&it->kbuf, tab->id, vals + ix->ncols, tab->nkey);
+    }
     if (rc == 0)
         rc = idb_read_point(it->t, it->kbuf.p, it->kbuf.len, &res, &it->a);
     if (rc == 0)

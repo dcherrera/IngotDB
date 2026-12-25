@@ -72,22 +72,26 @@ int idb_row_get_val(idb_rd *r, idb_val *v)
     return r->bad ? IDB_ECORRUPT : 0;
 }
 
+int idb_row_check_col(const idb_stable *t, int c, const idb_val *v)
+{
+    if (v->type == IDB_NULL)
+        return t->cols[c].flags & IDB_COL_NOT_NULL ? IDB_ETYPE : 0;
+    if (t->cols[c].type ? v->type != t->cols[c].type : v->type < IDB_INT || v->type > IDB_BLOB)
+        return IDB_ETYPE; /* type 0 (IDB_TABLE_SQL): any storage class */
+    if ((v->type == IDB_TEXT || v->type == IDB_BLOB) && v->len && !v->p)
+        return IDB_EARG;
+    return 0;
+}
+
 int idb_row_check(const idb_stable *t, const idb_val *row, int n)
 {
     if (n < 0 || n > t->ncols || !row)
         return IDB_EARG;
     for (int c = 0; c < n; c++) {
-        const idb_val *v = &row[c];
+        int rc = idb_row_check_col(t, c, &row[c]);
 
-        if (v->type == IDB_NULL) {
-            if (t->cols[c].flags & IDB_COL_NOT_NULL)
-                return IDB_ETYPE;
-            continue;
-        }
-        if (v->type != t->cols[c].type)
-            return IDB_ETYPE;
-        if ((v->type == IDB_TEXT || v->type == IDB_BLOB) && v->len && !v->p)
-            return IDB_EARG;
+        if (rc)
+            return rc;
     }
     return 0;
 }
@@ -115,7 +119,7 @@ int idb_row_decode(const idb_stable *t, const uint8_t *v, size_t n, idb_val *row
         }
         if (idb_row_get_val(&r, &row[c]) != 0)
             return IDB_ECORRUPT;
-        if (row[c].type != IDB_NULL && row[c].type != t->cols[c].type)
+        if (row[c].type != IDB_NULL && t->cols[c].type && row[c].type != t->cols[c].type)
             return IDB_ECORRUPT;
     }
     return idb_rd_left(&r) == 0 ? 0 : IDB_ECORRUPT;

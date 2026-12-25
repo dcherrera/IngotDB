@@ -4,7 +4,8 @@
  * @file test_idb_diff.c
  * @brief Reference-model differential: random operation sequences (put, put_new, update,
  *        append, delete, next_id, get, scan, count, column add, index create, commit,
- *        rollback, held read snapshots, reopen, seal) run against a store and against an
+ *        rollback, savepoints and rollbacks to them, held read snapshots, reopen, seal) run
+ *        against a store and against an
  *        in-memory model written independently here. Every call's result code and every read
  *        are compared, and the whole store is dumped and compared after each commit and each
  *        reopen. Logs freeze every few KiB, so reads span the memtable and many segments.
@@ -237,7 +238,7 @@ typedef struct {
     long op;
     int bad;
     int manual_seal;
-    long scans, idx_scans, scan_rows, unique_refused;
+    long scans, idx_scans, scan_rows, unique_refused, savepoints, sp_rollbacks;
     uint64_t log_limit;
     size_t cache;
     long seals;
@@ -593,6 +594,44 @@ static void op_next_id(idb_txn *tx)
 
 #include "test_idb_diff_scan.h"
 
+/* Savepoints (spec v2 §23.6): the model keeps a copy of the pending state per open savepoint. */
+#define MAXSP 4
+static model sp_model[MAXSP];
+static int nsp;
+
+static void sp_drop_to(int depth)
+{
+    while (nsp > depth)
+        model_free(&sp_model[--nsp]);
+}
+
+static void op_savepoint(idb_txn *tx)
+{
+    int sp = 0, k;
+
+    if (nsp < MAXSP && rng_below(&R.r, 2) == 0) {
+        EXPECT(idb_savepoint(tx, &sp), 0, "savepoint");
+        EXPECT(sp, nsp + 1, "savepoint depth");
+        model_copy(&sp_model[nsp++], &R.pend);
+        R.savepoints++;
+        return;
+    }
+    if (nsp == 0)
+        return;
+    k = 1 + (int)rng_below(&R.r, (uint64_t)nsp);
+    if (rng_below(&R.r, 2) == 0) { /* back to savepoint k, which stays open */
+        EXPECT(idb_savepoint_rollback(tx, k), 0, "savepoint rollback");
+        sp_drop_to(k);
+        model_free(&R.pend);
+        model_copy(&R.pend, &sp_model[k - 1]);
+        R.sp_rollbacks++;
+    } else {
+        EXPECT(idb_savepoint_release(tx, k), 0, "savepoint release");
+        sp_drop_to(k - 1);
+    }
+    EXPECT(idb_savepoint_rollback(tx, nsp + 1), IDB_EARG, "closed savepoint");
+}
+
 static void write_txn(void)
 {
     idb_txn *tx;
@@ -606,7 +645,11 @@ static void write_txn(void)
     for (int i = 0; i < nops; i++, R.op++) {
         int ti = (int)rng_below(&R.r, NTABLES);
 
-        switch (rng_below(&R.r, 10)) {
+        switch (rng_below(&R.r, 12)) {
+        case 10:
+        case 11:
+            op_savepoint(tx);
+            break;
         case 0:
         case 1:
             op_put(tx, ti, 0);
@@ -634,6 +677,7 @@ static void write_txn(void)
             break;
         }
     }
+    sp_drop_to(0);
     if (rng_below(&R.r, 5) == 0) {
         idb_rollback(tx);
         model_free(&R.pend);
@@ -764,11 +808,13 @@ static void one_seed(uint64_t seed, long ntxn, const char *base)
     if (R.manual_seal)
         seal_now();
     printf("diff: seed %llu, %ld txns, %ld ops, rows a=%d b=%d c=%d, %s seals, %d segments, "
-           "%ld scans (%ld index, %ld rows), %ld unique refusals, %d mismatches\n",
+           "%ld scans (%ld index, %ld rows), %ld unique refusals, %ld savepoints (%ld rolled "
+           "back to), %d mismatches\n",
            (unsigned long long)seed, ntxn, R.op, R.m.t[0].nrows, R.m.t[1].nrows, R.m.t[2].nrows,
            R.manual_seal ? "hand" : "background", R.db ? R.db->man.nsegs : -1, R.scans,
-           R.idx_scans, R.scan_rows, R.unique_refused, R.bad);
+           R.idx_scans, R.scan_rows, R.unique_refused, R.savepoints, R.sp_rollbacks, R.bad);
     CHECK_EQ_INT(R.bad, 0);
+    CHECK(R.sp_rollbacks > 0);
     CHECK(R.db && R.db->man.nsegs > 0); /* the reads above spanned segments */
     idb_close(R.db);
     model_free(&R.m);

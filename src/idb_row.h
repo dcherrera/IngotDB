@@ -36,9 +36,12 @@ void idb_row_put_val(idb_buf *b, const idb_val *v);
 /** @return 0 or IDB_ECORRUPT; text/blob point into the reader's input */
 int idb_row_get_val(idb_rd *r, idb_val *v);
 
-/** Check a full or leading row[0..n) against t: types, NOT NULL, n <= ncols.
+/** Check a full or leading row[0..n) against t: types (a type 0 column takes any), NOT NULL,
+ *  n <= ncols.
  *  @return 0, IDB_ETYPE or IDB_EARG */
 int idb_row_check(const idb_stable *t, const idb_val *row, int n);
+/** The same check for one value of column c. */
+int idb_row_check_col(const idb_stable *t, int c, const idb_val *v);
 
 /** Encode the non-key columns of row[0..t->ncols) at t's current version. */
 void idb_row_encode(idb_buf *b, const idb_stable *t, const idb_val *row);

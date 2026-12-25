@@ -336,11 +336,9 @@ static int update_row(idb_txn *t, const char *table, const idb_val *key, const i
     for (int i = 0; i < n; i++) {
         if (cols[i] < tab->nkey || cols[i] >= tab->ncols)
             return IDB_EARG; /* key columns are not updated in place */
-        if (vals[i].type == IDB_NULL ? (tab->cols[cols[i]].flags & IDB_COL_NOT_NULL) != 0
-                                     : vals[i].type != tab->cols[cols[i]].type)
-            return IDB_ETYPE;
-        if ((vals[i].type == IDB_TEXT || vals[i].type == IDB_BLOB) && vals[i].len && !vals[i].p)
-            return IDB_EARG;
+        rc = idb_row_check_col(tab, cols[i], &vals[i]);
+        if (rc)
+            return rc;
     }
     rc = encode_key(t, tab, key);
     if (rc)

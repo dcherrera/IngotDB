@@ -16,7 +16,7 @@
 static const char *const idb_names[] = {
     "IDB_EBUSY",     "IDB_ENOTFOUND", "IDB_EEXIST",   "IDB_ETYPE",     "IDB_ECORRUPT",
     "IDB_EIO",       "IDB_ENOSPC",    "IDB_ENOMEM",   "IDB_EARG",      "IDB_ESCHEMA",
-    "IDB_EREADONLY", "IDB_EREMOTEFS", "IDB_EFAILED",  "IDB_ENOTIMPL",
+    "IDB_EREADONLY", "IDB_EREMOTEFS", "IDB_EFAILED",  "IDB_ENOTIMPL",  "IDB_EFULL",
 };
 
 _Static_assert(sizeof idb_names / sizeof idb_names[0] == IDB_EBUSY - IDB_ERROR_MIN + 1,

@@ -55,7 +55,8 @@ enum {
     IDB_EREMOTEFS = -211, /* the directory is on a network file system (flock/mmap unsafe) */
     IDB_EFAILED = -212,   /* the handle failed an earlier write (EIO/ENOSPC) and accepts no more */
     IDB_ENOTIMPL = -213,  /* the call exists but is not built yet */
-    IDB_ERROR_MIN = -213  /* lowest IDB_E* code (for tables and tests) */
+    IDB_EFULL = -214,     /* no rowid left: a SQL table's rowid reached INT64_MAX (spec v2 §22.6) */
+    IDB_ERROR_MIN = -214  /* lowest IDB_E* code (for tables and tests) */
 };
 
 /* ---- value types ---- */

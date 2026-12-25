@@ -267,6 +267,8 @@ size_t idb_key_successor(const uint8_t *p, size_t n, uint8_t *out);
  *  deleted), both full rows. Unique conflicts are IDB_EEXIST. */
 int idb_index_update(idb_txn *t, const idb_stable *tab, const idb_val *old_row,
                      const idb_val *new_row);
+/** Every row of tab gets its entry in its new index ix (unique conflicts: IDB_EEXIST). */
+int idb_index_build(idb_txn *t, const idb_stable *tab, const idb_sidx *ix);
 /** The value every index entry carries. */
 extern const uint8_t idb_index_value[1];
 

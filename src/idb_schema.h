@@ -14,6 +14,10 @@
  * clone at the commit that writes its record, so a read transaction keeps the schema of its
  * snapshot. Table and index ids share one id space (they are the first part of every key);
  * id 0 is never used.
+ *
+ * IDB_TABLE_SQL tables (spec v2 §23.5): one INT key column (the rowid), non-key columns of type
+ * 0 (any storage class, "dynamic"), column names not checked (the SQL text is the truth), and
+ * the CREATE text of the table and of each index kept in the record.
  */
 #ifndef IDB_SCHEMA_H
 #define IDB_SCHEMA_H
@@ -29,7 +33,7 @@
 
 typedef struct {
     char *name;
-    int type;          /* IDB_INT / REAL / TEXT / BLOB */
+    int type;          /* IDB_INT / REAL / TEXT / BLOB; 0 = any (IDB_TABLE_SQL tables) */
     uint32_t flags;    /* IDB_COL_* */
     idb_val dflt;      /* text/blob bytes owned by the schema */
     uint32_t added;    /* the table version that added it (1 = created with the table) */
@@ -41,6 +45,7 @@ typedef struct {
     int unique;
     int ncols;
     int *cols;         /* table column indexes */
+    char *sql;         /* IDB_TABLE_SQL: CREATE INDEX text; NULL = none (an implicit index) */
 } idb_sidx;
 
 typedef struct {
@@ -54,9 +59,12 @@ typedef struct {
     uint64_t blob_inline_max;
     int nidx;
     idb_sidx *idx;
+    char *sql;         /* IDB_TABLE_SQL: the CREATE TABLE text, else NULL */
 } idb_stable;
 
 typedef struct idb_schema {
+    uint64_t stamp;        /* unique per schema object in the process (new, clone, decode): the
+                              SQL layer's schema cookie (spec v2 §23.5); never stored */
     uint64_t gen;          /* +1 per change */
     uint64_t next_obj_id;  /* the id the next table or index gets */
     int ntables;
@@ -74,13 +82,20 @@ void idb_schema_free(idb_schema *s);
 const idb_stable *idb_schema_table(const idb_schema *s, const char *name);
 const idb_stable *idb_schema_table_by_id(const idb_schema *s, uint64_t id);
 
-/** Add a table to s (a clone being edited). @return 0, IDB_EEXIST, IDB_ESCHEMA, IDB_EARG,
- *  IDB_ENOTIMPL (IDB_TABLE_SQL) or IDB_ENOMEM */
+/** Add a table to s (a clone being edited). @return 0, IDB_EEXIST, IDB_ESCHEMA, IDB_EARG or
+ *  IDB_ENOMEM. IDB_TABLE_SQL: one INT NOT NULL key column (the rowid). */
 int idb_schema_add_table(idb_schema *s, const idb_table_def *def);
 /** Add a column (non-key, with a default) to table of s. @return 0, IDB_ENOTFOUND, IDB_ESCHEMA,
  *  IDB_EARG or IDB_ENOMEM */
 int idb_schema_add_column(idb_schema *s, const char *table, const idb_col_def *col);
 
+/** Set the CREATE text of table (index NULL) or of its index (IDB_TABLE_SQL tables only).
+ *  @return 0, IDB_ENOTFOUND, IDB_ESCHEMA (not a SQL table) or IDB_ENOMEM */
+int idb_schema_set_sql(idb_schema *s, const char *table, const char *index, const char *sql,
+                       size_t n);
+/** idb_schema_add_index by column positions (cols[] index the table's columns). */
+int idb_schema_add_index_cols(idb_schema *s, const char *table, const char *name,
+                              const int *cols, int ncols, int unique);
 /** Add a secondary index over the named columns of table (names unique in the store).
  *  @return 0, IDB_ENOTFOUND (table or column), IDB_EEXIST (name), IDB_ESCHEMA or IDB_ENOMEM */
 int idb_schema_add_index(idb_schema *s, const char *table, const char *name,

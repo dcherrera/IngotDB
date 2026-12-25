@@ -1,0 +1,61 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (C) 2026 David (Corey) Herrera */
+/**
+ * @file table.h
+ * @brief SQL tables on v1 storage (spec v2 §23.5, §22.6): CREATE TABLE and CREATE INDEX inside a
+ *        write transaction (the implicit PRIMARY KEY / UNIQUE indexes with SQLite's names, the
+ *        statement text kept verbatim), new rowids, the schema cookie and the sqlite_schema rows.
+ *
+ * @status Complete for rowid tables with plain-column indexes. Refused with "unsupported: ...":
+ *         TEMP, attached schemas, WITHOUT ROWID, STRICT, CREATE TABLE ... AS SELECT, generated
+ *         columns, non-BINARY collations, DESC, expression and partial indexes.
+ * @issues None
+ * @todo None
+ *
+ * Storage layout of a SQL table (docs/format.md, "SQL tables"): a v1 table with IDB_TABLE_SQL;
+ * column 0 = the rowid (INT NOT NULL, the key, named "rowid"); declared column j = storage
+ * column j + 1, type 0 (any storage class). An INTEGER PRIMARY KEY column aliases the rowid:
+ * its storage column holds NULL, and indexes on it use column 0. AUTOINCREMENT = IDB_KEY_AUTO
+ * (its counter is SQLite's sqlite_sequence, kept in the manifest, moved by every put above it).
+ * NOT NULL, DEFAULT, CHECK, REFERENCES live in the CREATE text; the VM enforces them.
+ *
+ * Each call runs inside its own implicit savepoint: a failure changes nothing. Errors return an
+ * IDB_E* code and SQLite's message in msg (snprintf rules; msg may be NULL).
+ */
+#ifndef IDB_SQL_TABLE_H
+#define IDB_SQL_TABLE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "ingotdb.h"
+
+/** Run one CREATE TABLE statement in write transaction t. IF NOT EXISTS on an existing table is
+ *  0 and changes nothing. @return 0, IDB_EEXIST ("table x already exists"), IDB_ESCHEMA (a bad
+ *  definition, "unsupported: ..."), IDB_EARG, IDB_EREADONLY or IDB_ENOMEM */
+int idb_sql_table_create(idb_txn *t, const char *sql, char *msg, size_t cap);
+
+/** Run one CREATE [UNIQUE] INDEX statement in t: the definition and an entry per row. A unique
+ *  index over duplicate rows is IDB_EEXIST ("UNIQUE constraint failed: t.a"). @return as above,
+ *  and IDB_ENOTFOUND ("no such table: main.x", "no such column: x") */
+int idb_sql_index_create(idb_txn *t, const char *sql, char *msg, size_t cap);
+
+/** The rowid an INSERT without one takes (spec §22.6): max(rowid) + 1 (1 on an empty table); an
+ *  AUTOINCREMENT table: max(counter, max(rowid)) + 1. Nothing changes until the row is put.
+ *  @return 0, IDB_EFULL (the largest is INT64_MAX), IDB_ENOTFOUND, IDB_EARG (not a SQL table) */
+int idb_sql_rowid_new(idb_txn *t, const char *table, int64_t *rowid);
+
+/** The schema cookie t sees: changes whenever the schema t sees changes (a commit by anyone, a
+ *  DDL or a rollback in t), so a prepared statement re-prepares when it differs. */
+uint64_t idb_sql_schema_cookie(const idb_txn *t);
+
+/** The table with this name, compared as SQLite does (ASCII case-insensitive), or NULL. */
+const char *idb_sql_table_name(const idb_txn *t, const char *name);
+
+/** One sqlite_schema row: type "table" or "index", name, tbl_name, sql (NULL for an implicit
+ *  index). Rows come in creation order (rootpage is always 0). A non-zero return stops. */
+typedef int (*idb_sql_schema_cb)(void *arg, const char *type, const char *name,
+                                 const char *tbl_name, const char *sql);
+int idb_sql_schema_rows(const idb_txn *t, idb_sql_schema_cb cb, void *arg);
+
+#endif /* IDB_SQL_TABLE_H */
