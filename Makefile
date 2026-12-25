@@ -127,13 +127,13 @@ SQL_CORPUS := $(sort $(wildcard tests/sql/corpus/*.sql))
 $(ORACLE_DIR)/sqlite3.c:
 	sh tests/sql/fetch_oracle.sh build >/dev/null
 
-$(B)/oracle/sqlite3.o: $(ORACLE_DIR)/sqlite3.c
+$(B)/oracle/sqlite3_parser.o: $(ORACLE_DIR)/sqlite3.c
 	@mkdir -p $(dir $@)
 	$(CC) -O1 -w -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_FTS5 -DSQLITE_OMIT_LOAD_EXTENSION -c -o $@ $<
 
-$(ORACLE_BIN): tests/sql/sql_oracle.c $(B)/oracle/sqlite3.o $(LIB_IDB)
+$(ORACLE_BIN): tests/sql/sql_oracle.c $(B)/oracle/sqlite3_parser.o $(LIB_IDB)
 	@mkdir -p $(dir $@)
-	$(CC) $(BASE_CFLAGS) $(ITS_WARN) $(CPPFLAGS_ALL) -I$(ORACLE_DIR) -o $@ $< $(B)/oracle/sqlite3.o \
+	$(CC) $(BASE_CFLAGS) $(ITS_WARN) $(CPPFLAGS_ALL) -I$(ORACLE_DIR) -o $@ $< $(B)/oracle/sqlite3_parser.o \
 	    $(LIB_IDB) $(LDFLAGS) $(LDLIBS)
 
 sql-oracle: $(ORACLE_BIN)
