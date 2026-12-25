@@ -11,8 +11,5 @@ SELECT row_number() OVER ()
 SELECT group_concat(1 ORDER BY 1)
 SELECT EXISTS (SELECT 1)
 SELECT 1 IN (SELECT 1)
-SELECT printf('%d', 1)
-SELECT date('now')
-SELECT CURRENT_DATE
 SELECT json('1')
 SELECT sqrt(4)

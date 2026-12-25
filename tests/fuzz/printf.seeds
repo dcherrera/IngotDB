@@ -1,0 +1,12 @@
+%.1f	r6
+%.2f	r4.375
+%d|%5d|%-5d|%05d|%+d|% d|%,d	i-42	i42	i42	i42	i42	i42	i1234567
+%x|%X|%o|%#x|%p|%r	i255	i255	i8	i255	i255	i22
+%f|%e|%E|%g|%G|%!.17g|%#g|%,.2f	r1234.5678	r1e999	r-0.0	r1e-5	r0.1	r0.1	r1.5	r1234567.891
+%s|%5s|%-5s|%.2s|%!.2s|%!5s	abc	abc	abc	abc	Äöü	Äö
+%c|%.3c|%!5c|%5.3c	abc	x	Ä	ab
+%q|%Q|%w|%#q|%#Q	it's	n	a"b	a\b	x
+%j|%J|%10J|%!.2J	a"b\c	n	ab	Äöü
+%*d|%-*d|%.*f|%*.*s	i5	i1	i-5	i2	i3	r3.14159	i8	i2	abcdef
+%n%T%S%k%	i1
+%lld %ld %lf %.36d %.40d	i1	i2	r1.5	i7	i7

@@ -21,6 +21,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 #include "sql/func.h"
 #include "sql/value.h"
@@ -58,6 +59,30 @@ void er_table_free(er_table *t);
 int er_table_load(er_table *t, const char *sql, char *err, size_t errcap);
 /** Append one row of values (copied, column affinity applied). */
 int er_table_add_row(er_table *t, const idb_sql_value *vals);
+
+/* ---- time (spec §26.2): both sides read the same clock and the same zone ---- */
+
+/** The pinned 'now': 2026-12-25 15:04:05.678 UTC, as julian day * 86400000. */
+#define ER_NOW_JDMS INT64_C(212664971045678)
+/** The bench's TZ: a POSIX rule string, so no time zone database is read (same on every libc). */
+#define ER_TZ "IDB6IDT,M3.2.0,M11.1.0"
+
+/** setenv TZ=ER_TZ and tzset (each bench main calls it first). */
+void er_pin_time(void);
+/** 1 (the default): local time on both sides is er_localtime; 0: the C library under ER_TZ. */
+extern int er_fake_zone;
+/** The fake zone: UTC-5:30, and UTC-4:30 from day 69 to day 306 of the UTC year; it fails
+ *  ('local time unavailable') for any time in December 2037 UTC. SQLite's xAltLocaltime shape
+ *  is (t, tm); this one takes the env's user pointer first. */
+int er_localtime(void *user, const time_t *t, struct tm *out);
+/** SQLITE_LIMIT_LENGTH the runner gives its statements (0 = the default); the oracle's
+ *  printf-small stream lowers it on both sides to reach the limit with small strings. */
+extern int64_t er_max_length;
+/** The lowered SQLITE_LIMIT_LENGTH of the limit stream. */
+#define ER_SMALL_LIMIT INT64_C(4096)
+/** The bench clock (ER_NOW_JDMS) and the number of times it has been read. */
+int64_t er_clock(void *user);
+extern long er_clock_reads;
 
 /** Run one SELECT (no FROM, or FROM t) on IngotDB; the canonical result goes into out. */
 void er_run_ingot(const char *sql, const er_table *t, const idb_sql_value *params, int nparams,
@@ -107,6 +132,14 @@ void er_fuzz_init(er_fuzz *f);
 void er_fuzz_free(er_fuzz *f);
 /** Statement i of the stream: every 40th starts a new table (reported to sink). */
 void er_fuzz_next(er_fuzz *f, er_rng *r, long i, const er_table_sink *sink);
+
+/** A random date/time call (Phase 12b): "SELECT f(...)" over SQLite 3.54.0's whole date surface
+ *  (time values, modifiers, strftime formats, timediff), arguments as literals and parameters
+ *  (params[0..*nparams), at most 6, overwritten). */
+void er_gen_date(er_rng *r, er_buf *sql, idb_sql_value *params, int *nparams);
+/** A random printf()/format() call: random conversions, flags, widths and precisions (literal
+ *  and '*'), and random arguments as parameters. Never asks for more than a few MB. */
+void er_gen_printf(er_rng *r, er_buf *sql, idb_sql_value *params, int *nparams);
 
 /** A random double for the real -> text test: random bits, decimals, powers of 2 and 10 and
  *  their neighbours, subnormals, round-trip edges. Never NaN. */
