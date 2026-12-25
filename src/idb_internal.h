@@ -75,7 +75,8 @@ struct idb_txn {
     int mode;
     uint64_t snap;               /* the snapshot seq */
     const idb_schema *schema;    /* the schema at the snapshot */
-    idb_arena scratch;           /* values handed back; reset per call */
+    idb_arena scratch;           /* values handed back by idb_get; reset per get */
+    idb_arena work;              /* temporaries of the write calls; reset per call */
     /* write transactions */
     idb_mem *overlay;            /* pending versions, all with seq snap + 1 */
     uint64_t nwrites;

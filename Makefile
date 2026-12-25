@@ -53,7 +53,7 @@ IDB_SRC := src/idb_error.c src/idb_io.c src/idb_stub.c src/idb_buf.c src/idb_has
            src/idb_mem.c src/idb_db.c src/idb_txn.c
 IDB_OBJ := $(addprefix $(B)/,$(IDB_SRC:.c=.o))
 
-TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_idb_row test_idb_log test_idb_mem test_idb_txn test_idb_recover test_idb_diff
+TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_idb_row test_idb_log test_idb_mem test_idb_txn test_idb_recover test_idb_diff test_idb_threads
 TEST_BINS := $(addprefix $(B)/tests/,$(TESTS))
 TEST_TMP := build/test-tmp
 

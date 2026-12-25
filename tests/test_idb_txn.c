@@ -148,6 +148,37 @@ static void row_calls(void)
     idb_close(db);
 }
 
+/* Values from a get stay valid through write calls; a long transaction's temporaries do not
+ * pile up. */
+static void value_lifetimes(void)
+{
+    idb *db = open_db(DIR, 0, NULL, 0);
+    idb_txn *t;
+    idb_val key = TXT("a"), row[3], copy = TXT("copy");
+    int cols[1] = {1};
+    size_t work_after_first = 0;
+
+    CHECK(db != NULL);
+    if (!db)
+        return;
+    CHECK_EQ_INT(idb_begin(db, IDB_WRITE, &t), 0);
+    CHECK_EQ_INT(idb_get(t, "kv", &key, row, 3), 0);
+    row[0] = copy;
+    CHECK_EQ_INT(idb_put(t, "kv", row, 3), 0);
+    CHECK_EQ_INT(idb_update(t, "kv", &copy, cols, &row[1], 1), 0); /* row[1] from the get */
+    CHECK(text_is(&row[1], "ONE+"));
+    for (int i = 0; i < 20000; i++) {
+        CHECK_EQ_INT(idb_update(t, "kv", &copy, cols, &row[1], 1), 0);
+        if (i == 0)
+            work_after_first = t->work.bytes;
+    }
+    CHECK(t->work.bytes == work_after_first && t->scratch.bytes <= 16384);
+    CHECK_EQ_INT(idb_get(t, "kv", &copy, row, 3), 0);
+    CHECK(text_is(&row[1], "ONE+"));
+    idb_rollback(t);
+    idb_close(db);
+}
+
 static void snapshots_and_appends(void)
 {
     idb *db = open_db(DIR, 0, NULL, 0);
@@ -449,6 +480,7 @@ IDB_TEST_MAIN("test_idb_txn")
     snprintf(DIR, sizeof DIR, "%s/store.idb", idb_test_dir("test_idb_txn"));
     opening();
     row_calls();
+    value_lifetimes();
     snapshots_and_appends();
     next_ids();
     column_defaults();

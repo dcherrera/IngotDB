@@ -99,6 +99,9 @@ m no_snapshot src/idb_txn.c test_idb_diff \
 m no_snapshot_txn src/idb_txn.c test_idb_txn \
 	's/rc = gather(t, &it, key, klen, t->snap, &base, 0);/rc = gather(t, \&it, key, klen, UINT64_MAX, \&base, 0);/' \
 	's/idb_mem_seek(t->db->mem, &it, key, klen, t->snap);/idb_mem_seek(t->db->mem, \&it, key, klen, UINT64_MAX);/'
+m no_snapshot_threads src/idb_txn.c test_idb_threads \
+	's/rc = gather(t, &it, key, klen, t->snap, &base, 0);/rc = gather(t, \&it, key, klen, UINT64_MAX, \&base, 0);/' \
+	's/idb_mem_seek(t->db->mem, &it, key, klen, t->snap);/idb_mem_seek(t->db->mem, \&it, key, klen, UINT64_MAX);/'
 m append_order src/idb_txn.c test_idb_diff \
 	's/recs\[i\] = t->apps\[t->napps - 1 - i\]->val;/recs[i] = t->apps[i]->val;/' \
 	's/lens\[i\] = t->apps\[t->napps - 1 - i\]->vlen;/lens[i] = t->apps[i]->vlen;/'
@@ -106,6 +109,8 @@ m put_new_no_check src/idb_txn.c test_idb_diff \
 	's/    if (must_new) {/    if (must_new \&\& 0) {/'
 m tombstone_ignored src/idb_txn.c test_idb_diff \
 	's/        \*base = r->kind == IDB_VK_PUT ? r : NULL;/        if (r->kind == IDB_VK_TOMB) continue; *base = r;/'
+m write_temps_pile_up src/idb_txn.c test_idb_txn \
+	's/idb_arena_reset(&t->work);/;/'
 m auto_key_no_bump src/idb_txn.c test_idb_txn \
 	's/key->i <= counter_now(t, tab))/1)/'
 
