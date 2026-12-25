@@ -5,6 +5,7 @@ name: ci
 #   linux-clang-v2    clang, -march=x86-64-v2
 #   linux-sanitizers  clang, AddressSanitizer + UndefinedBehaviorSanitizer
 #   macos             Apple clang (arm64)
+#   fts-tables        src/fts/tok_unicode61_tables.c regenerated from Unicode 6.1.0 must match
 # Every build uses -Werror: a new warning fails the job.
 
 on:
@@ -62,3 +63,12 @@ jobs:
         run: |
           clang --version | head -1
           make -j3 CC=clang test
+
+  fts-tables:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - name: unicode61 tables match their generator (Unicode 6.1.0, fetched)
+        run: make CC=gcc fts-tables-check
