@@ -310,9 +310,9 @@ static void create_tables(idb *db)
         {.name = "blob", .type = IDB_BLOB}};
     static const idb_col_def B[] = {{.name = "id", .type = IDB_INT}, {.name = "body", .type = IDB_TEXT}};
     /* small inline limits: many values (indexed text, appended text) live in blob extents */
-    idb_table_def a = {.name = "a", .cols = A, .ncols = 6, .nkey = 2, .blob_inline_max = 16};
+    idb_table_def a = {.name = "a", .cols = A, .ncols = 6, .nkey = 2, .blob_inline_max = 4};
     idb_table_def b = {.name = "b", .cols = B, .ncols = 2, .nkey = 1, .flags = IDB_KEY_AUTO,
-                       .blob_inline_max = 24};
+                       .blob_inline_max = 8};
 
     EXPECT(idb_table_create(db, &a), 0, "create a");
     EXPECT(idb_table_create(db, &b), 0, "create b");

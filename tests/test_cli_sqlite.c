@@ -107,8 +107,8 @@ IDB_TEST_MAIN("test_cli_sqlite")
     const char *ver[] = {"ingotdb", "verify-against-sqlite", DB, STORE};
 
     snprintf(BASE, sizeof BASE, "%s", idb_test_dir("test_cli_sqlite"));
-    snprintf(DB, sizeof DB, "%s/src.db", BASE);
-    snprintf(STORE, sizeof STORE, "%s/store.idb", BASE);
+    snprintf(DB, sizeof DB, "%.500s/src.db", BASE);
+    snprintf(STORE, sizeof STORE, "%.500s/store.idb", BASE);
     make_db();
     CHECK_EQ_INT(run(4, imp), 0);
     CHECK(strstr(OUT, "imported msgs: 300 rows") != NULL);
@@ -138,7 +138,7 @@ IDB_TEST_MAIN("test_cli_sqlite")
         const char *imp2[] = {"ingotdb", "import-sqlite", DB, store2, "bad"};
 
         change("CREATE TABLE bad (x INTEGER); INSERT INTO bad VALUES (1), ('two')");
-        snprintf(store2, sizeof store2, "%s/store2.idb", BASE);
+        snprintf(store2, sizeof store2, "%.500s/store2.idb", BASE);
         CHECK_EQ_INT(run(5, imp2), 1);
         CHECK(strstr(OUT, "bad row 2 column x: a text value in a int column") != NULL);
     }

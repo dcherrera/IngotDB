@@ -7,7 +7,8 @@
  *        segment, checks its directory, and finds records through the bloom filter, the
  *        directory's first keys and the row blocks' offsets.
  *
- * @status Complete for level-0 segments (sealing); compaction output (Phase 5) uses the same.
+ * @status Complete: level 0 (seals: 16 KiB blocks, level 1) and level 1 (compaction: 64 KiB
+ *         blocks, level 2, an optional table dictionary).
  * @issues None
  * @todo None
  *

@@ -36,6 +36,7 @@
 
 #define IDB_BLOB_FRAME (1u << 20)          /* frame size (D-M4) */
 #define IDB_BLOB_INLINE_DEFAULT (64u << 10) /* idb_table_def.blob_inline_max 0 */
+#define IDB_BLOB_THREADS 4                 /* decoder threads for one big extent, at most */
 
 enum { IDB_XF_NONE = 0, IDB_XF_SHUF2 = 2, IDB_XF_SHUF4 = 4 };
 
@@ -96,7 +97,9 @@ void idb_blobshard_ref(idb_blobshard *s);
 void idb_blobshard_unref(idb_blobshard *s);
 
 /** Decode extent e of shard s into dst (e->len bytes): every frame's checksum, the sizes, the
- *  transform undone, then the value's xxh64. @return 0, IDB_ECORRUPT or IDB_ENOMEM */
+ *  transform undone, then the value's xxh64. An extent of 16+ frames decodes on up to
+ *  IDB_BLOB_THREADS threads (one per 8 frames, no more than the CPUs). @return 0,
+ *  IDB_ECORRUPT or IDB_ENOMEM */
 int idb_blobshard_read(const idb_blobshard *s, const idb_extent *e, void *dst);
 
 /** Copy extent e of s into w frame by frame (no re-encode); *out = the new ref. */

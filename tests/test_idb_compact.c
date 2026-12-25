@@ -354,6 +354,39 @@ static void dicts(void)
     CHECK_EQ_INT(idb_compact_step(db, 1), 1); /* the same rows: the old one stays */
     CHECK_EQ_INT(db->clast.dicts_new, 0);
     CHECK_EQ_INT(db->man.ndicts, 1);
+    {
+        static const char *other[] = {"kv cache layer ", "decode step ", "token 41 ", "die 7 ",
+                                      "bank class ", "tensor q8_0 ", "shard seal ", "frame "};
+        uint8_t first[32];
+
+        memcpy(first, db->man.dicts[0].sha256, 32);
+        for (int k = 0; k < 600; k++) { /* a new vocabulary: a new dictionary wins by > 5% */
+            idb_val row[2] = {{.type = IDB_INT, .i = k}, {.type = IDB_TEXT, .p = text}};
+            size_t n = 0;
+
+            while (n < 300) {
+                const char *w = other[rng_below(&r, 8)];
+
+                memcpy(text + n, w, strlen(w));
+                n += strlen(w);
+            }
+            row[1].len = n;
+            CHECK_EQ_INT(idb_begin(db, IDB_WRITE, &t), 0);
+            CHECK_EQ_INT(idb_put(t, "txt", row, 2), 0);
+            CHECK_EQ_INT(idb_commit(t, NULL), 0);
+        }
+        seal(db);
+        CHECK_EQ_INT(idb_compact_step(db, 1), 1);
+        CHECK_EQ_INT(db->clast.dicts_new, 1);
+        CHECK_EQ_INT(db->man.ndicts, 1);
+        CHECK(memcmp(first, db->man.dicts[0].sha256, 32) != 0);
+        {
+            struct stat st;
+
+            CHECK(stat(sha_path, &st) != 0); /* the old file went with its segments */
+        }
+        idb_dict_path(sha_path, sizeof sha_path, SDIR, db->man.dicts[0].sha256);
+    }
     idb_close(db);
     CHECK(check_ok());
     db = open_db(NULL);

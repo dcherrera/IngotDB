@@ -5,13 +5,13 @@
  * @brief IngotDB public C API (v1): open a store, define tables and indexes, run read and write
  *        transactions, scan key ranges, copy and check a store.
  *
- * @status Built: open/close, idb_table_create, idb_column_add, idb_index_create, transactions,
- *         the row calls (get, put, put_new, update, append, delete, next_id), scans and
- *         idb_count, over the logs, the memtable and sealed segments; many processes per store
- *         (LOCK per write transaction, refresh at every idb_begin, background sealing,
- *         docs/concurrency.md); savepoints and atomic row calls (undo log). Not built yet
- *         (IDB_ENOTIMPL): idb_snapshot_copy, idb_check.
- *         Until blob extents (Phase 5), a row value is at most ~15 MiB (IDB_EARG past it).
+ * @status Built: every call below. Open/close, idb_table_create, idb_column_add,
+ *         idb_index_create, transactions, the row calls (get, put, put_new, update, append,
+ *         delete, next_id), scans and idb_count, over the logs, the memtable and the segments
+ *         (levels 0 and 1); text/blob values over the table's blob_inline_max in blob extents;
+ *         many processes per store (LOCK per write transaction, refresh at every idb_begin,
+ *         background sealing and compaction, docs/concurrency.md, docs/compaction.md);
+ *         savepoints and atomic row calls (undo log); idb_snapshot_copy and idb_check.
  * @issues None
  * @todo None
  *
@@ -232,12 +232,17 @@ void idb_iter_free(idb_iter *it);
 int idb_count(idb_txn *t, const idb_range *r, uint64_t *n);
 
 /* ---- whole store ---- */
-/** Consistent copy of the store into dst_dir (which must not exist). */
+/** Consistent copy of the store into dst_dir (which must not exist): the store as of the last
+ *  transaction this handle has read, while writers go on. No transaction of db may be open.
+ *  @return 0, IDB_EEXIST (dst_dir exists), IDB_EBUSY, IDB_EARG or IDB_EIO / ENOSPC */
 int idb_snapshot_copy(idb *db, const char *dst_dir);
 
 enum { IDB_CHECK_DEEP = 1u << 0 }; /* decode every block (default: hashes and structure) */
 
-/** Check every hash, block and the schema of the store in dir; report is a NUL-terminated text. */
+/** Check the store in dir (opened read-only): the manifest, every named file's hash, every row
+ *  block; IDB_CHECK_DEEP also every row, index entry and blob extent and the blob live bytes.
+ *  report (may be NULL) gets lines ending "result: ok" or "result: <IDB_E name>: <what>".
+ *  @return 0, or the first failure's code (IDB_ECORRUPT, IDB_ENOTFOUND, IDB_EARG, ...) */
 int idb_check(const char *dir, int flags, char *report, size_t cap);
 
 /** "IDB_OK", an IDB_E* name ("IDB_EBUSY"), IngotTS's text for an ITS code, or "IDB_UNKNOWN".

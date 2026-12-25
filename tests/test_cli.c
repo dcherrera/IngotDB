@@ -83,8 +83,8 @@ IDB_TEST_MAIN("test_cli")
     char copy[700];
 
     snprintf(BASE, sizeof BASE, "%s", idb_test_dir("test_cli"));
-    snprintf(SDIR, sizeof SDIR, "%s/store.idb", BASE);
-    snprintf(copy, sizeof copy, "%s/copy.idb", BASE);
+    snprintf(SDIR, sizeof SDIR, "%.500s/store.idb", BASE);
+    snprintf(copy, sizeof copy, "%.500s/copy.idb", BASE);
     idb_seal_default = 0;
     idb_compact_default = 0;
     make_store();

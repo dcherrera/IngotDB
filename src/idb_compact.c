@@ -361,17 +361,23 @@ static int choose_dicts(cctx *x)
             rc = idb_dict_new(content.p, content.len, x->cfg->level, &cand);
         if (rc || !cand)
             continue;
-        if (old) {
-            uint64_t with_old = idb_dict_trial(content.p, content.len, old);
-            uint64_t with_new = idb_dict_trial(content.p, content.len, cand);
+        if (old) { /* the view's copy decodes only: load one that encodes, for the trial */
+            idb_dict *enc = NULL;
+            uint64_t with_old = 0, with_new = idb_dict_trial(content.p, content.len, cand);
 
-            if (with_new == 0 || with_old == 0 ||
-                with_new * 100 > with_old * (100 - IDB_DICT_GAIN_PCT)) {
-                idb_dict_unref(cand); /* not 5% better: keep the old one (encode-ready) */
-                cand = NULL;
-                rc = idb_dict_load(db->io, db->dir, old->sha, old->bytes, x->cfg->level,
-                                   &t->dict);
+            rc = idb_dict_load(db->io, db->dir, old->sha, old->bytes, x->cfg->level, &enc);
+            if (rc == 0)
+                with_old = idb_dict_trial(content.p, content.len, enc);
+            if (rc == 0 && (with_new == 0 || with_old == 0 ||
+                            with_new * 100 > with_old * (100 - IDB_DICT_GAIN_PCT))) {
+                idb_dict_unref(cand); /* not 5% better: keep the old one */
+                t->dict = enc;
                 continue;
+            }
+            idb_dict_unref(enc);
+            if (rc) {
+                idb_dict_unref(cand);
+                break;
             }
         }
         rc = idb_dict_write(db->io, db->dir, content.p, content.len, sha); /* before any

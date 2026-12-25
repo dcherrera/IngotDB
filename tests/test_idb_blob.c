@@ -18,6 +18,7 @@
 #include <dirent.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "idb_file.h"
 #include "idb_internal.h"
@@ -172,13 +173,21 @@ static void round_trip(uint32_t shuffle)
         CHECK(row_is(db, i, "s", blobs[i], sizes[i]));
     }
     CHECK_EQ_INT(count_files("blob", "b-"), 3); /* one shard per committing transaction */
+    db->log_limit = 1; /* a freeze swaps the view while the log still names the shards */
+    CHECK_EQ_INT(put_row(db, 99, "f", NULL, 0), 0);
+    db->log_limit = 64u << 20;
+    for (int i = 0; i < 3; i++)
+        CHECK(row_is(db, i, "s", blobs[i], sizes[i]));
+    CHECK_EQ_INT(put_row(db, 3, "t", blobs[0], sizes[0]), 0); /* in the active log */
+    CHECK_EQ_INT(idb_seal_step(db), 1); /* the frozen log only: a new view, row 3 still in a log */
+    CHECK(row_is(db, 3, "t", blobs[0], sizes[0]));
     idb_close(db);
     db = open_db();
     for (int i = 0; db && i < 3; i++)
         CHECK(row_is(db, i, "s", blobs[i], sizes[i]));
     if (db) {
         seal_all(db);
-        CHECK_EQ_INT(db->man.nblobs, 3);
+        CHECK_EQ_INT(db->man.nblobs, 4); /* rows 0-2, and row 3 sealed with the next log */
         for (int i = 0; i < db->man.nblobs; i++)
             CHECK_EQ_INT(db->man.blobs[i].live, db->man.blobs[i].bytes); /* all live */
         for (int i = 0; i < 3; i++)
@@ -372,6 +381,40 @@ static void corrupt(void)
     free(b);
 }
 
+/* A ref whose value hash is wrong reads as IDB_ECORRUPT (frames intact), in a sealed shard and
+ * from the writer's own unsealed one. */
+static void bad_hash(void)
+{
+    uint8_t *b = make_blob(3000000, 5), *out = malloc(3000000);
+    idb_blob_writer *w = NULL;
+    idb_blobshard *s = NULL;
+    idb_extent e;
+
+    new_dir("hash");
+    CHECK_EQ_INT(mkdir(SDIR, 0700), 0);
+    CHECK_EQ_INT(idb_blob_writer_new(idb_io_posix(), SDIR, 7, &w), 0);
+    if (!w || !b || !out)
+        return;
+    CHECK_EQ_INT(idb_blob_writer_put(w, b, 3000000, IDB_XF_SHUF4, &e), 0);
+    CHECK_EQ_INT(idb_blob_writer_read(w, &e, out), 0);
+    CHECK(memcmp(out, b, 3000000) == 0);
+    e.xxh64 ^= 1;
+    CHECK_EQ_INT(idb_blob_writer_read(w, &e, out), IDB_ECORRUPT);
+    e.xxh64 ^= 1;
+    CHECK_EQ_INT(idb_blob_writer_finish(w), 0);
+    CHECK_EQ_INT(idb_blobshard_open(idb_io_posix(), SDIR, 7, &s), 0);
+    if (s) {
+        memset(out, 0, 3000000);
+        CHECK_EQ_INT(idb_blobshard_read(s, &e, out), 0);
+        CHECK(memcmp(out, b, 3000000) == 0);
+        e.xxh64 ^= 1;
+        CHECK_EQ_INT(idb_blobshard_read(s, &e, out), IDB_ECORRUPT);
+        idb_blobshard_unref(s);
+    }
+    free(b);
+    free(out);
+}
+
 static void codec(void)
 {
     idb_extent e = {.shard = 7, .first = 3, .nblocks = 2, .len = (1u << 20) + 1, .stored = 99,
@@ -408,6 +451,7 @@ IDB_TEST_MAIN("test_idb_blob")
     idb_seal_default = 0;
     idb_compact_default = 0;
     codec();
+    bad_hash();
     round_trip(0);
     round_trip(IDB_COL_SHUFFLE2);
     round_trip(IDB_COL_SHUFFLE4);

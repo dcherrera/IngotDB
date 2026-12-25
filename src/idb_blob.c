@@ -13,9 +13,11 @@
 #include "idb_blob.h"
 
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "idb_file.h"
 #include "idb_hash.h"
@@ -368,18 +370,17 @@ void idb_blobshard_unref(idb_blobshard *s)
     free(s);
 }
 
-int idb_blobshard_read(const idb_blobshard *s, const idb_extent *e, void *dst)
+/* Frames first, first + step, ... of extent e into dst. @return 0 or < 0 */
+static int read_frames(const idb_blobshard *s, const idb_extent *e, uint8_t *out, uint32_t first,
+                       uint32_t step)
 {
     idb_its_dctx *d = idb_its_dctx_new();
-    uint8_t *tmp = NULL, *out = dst;
+    uint8_t *tmp = NULL;
     int rc = d ? 0 : IDB_ENOMEM;
 
-    if (rc == 0 && (e->shard != s->number ||
-                    (uint64_t)e->first + e->nblocks > idb_its_nblocks(s->its)))
-        rc = IDB_ECORRUPT;
     if (rc == 0 && e->xf && !(tmp = malloc(IDB_BLOB_FRAME)))
         rc = IDB_ENOMEM;
-    for (uint32_t i = 0; rc == 0 && i < e->nblocks; i++) {
+    for (uint32_t i = first; rc == 0 && i < e->nblocks; i += step) {
         size_t want = e->len - (uint64_t)i * IDB_BLOB_FRAME;
         uint8_t *at = out + (uint64_t)i * IDB_BLOB_FRAME;
 
@@ -393,10 +394,70 @@ int idb_blobshard_read(const idb_blobshard *s, const idb_extent *e, void *dst)
         if (rc == 0 && e->xf)
             untransform(at, tmp, want, e->xf);
     }
-    if (rc == 0 && idb_xxh64(dst, e->len, 0) != e->xxh64)
-        rc = IDB_ECORRUPT;
     free(tmp);
     idb_its_dctx_free(d);
+    return rc;
+}
+
+typedef struct {
+    const idb_blobshard *s;
+    const idb_extent *e;
+    uint8_t *out;
+    uint32_t first, step;
+    int rc;
+} read_job;
+
+static void *read_main(void *arg)
+{
+    read_job *j = arg;
+
+    j->rc = read_frames(j->s, j->e, j->out, j->first, j->step);
+    return NULL;
+}
+
+/* Decoder threads for an extent of n frames: one per 8 frames, at most IDB_BLOB_THREADS and
+ * the online CPUs (a fixed cap; frames decode alone, into disjoint parts of dst). */
+static uint32_t read_threads(uint32_t n)
+{
+    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    uint32_t t = n / 8;
+
+    if (cpus < 1)
+        cpus = 1;
+    if (t > IDB_BLOB_THREADS)
+        t = IDB_BLOB_THREADS;
+    if (t > (uint32_t)cpus)
+        t = (uint32_t)cpus;
+    return t ? t : 1;
+}
+
+int idb_blobshard_read(const idb_blobshard *s, const idb_extent *e, void *dst)
+{
+    read_job jobs[IDB_BLOB_THREADS];
+    pthread_t th[IDB_BLOB_THREADS];
+    int started[IDB_BLOB_THREADS] = {0};
+    uint32_t nt = read_threads(e->nblocks);
+    int rc = 0;
+
+    if (e->shard != s->number || (uint64_t)e->first + e->nblocks > idb_its_nblocks(s->its))
+        return IDB_ECORRUPT;
+    for (uint32_t w = 0; w < nt; w++)
+        jobs[w] = (read_job){s, e, dst, w, nt, 0};
+    for (uint32_t w = 1; w < nt; w++)
+        started[w] = pthread_create(&th[w], NULL, read_main, &jobs[w]) == 0;
+    for (uint32_t w = 1; w < nt; w++) { /* a thread that did not start: its share runs here */
+        if (!started[w])
+            read_main(&jobs[w]);
+    }
+    read_main(&jobs[0]);
+    for (uint32_t w = 0; w < nt; w++) {
+        if (w > 0 && started[w])
+            pthread_join(th[w], NULL);
+        if (rc == 0)
+            rc = jobs[w].rc;
+    }
+    if (rc == 0 && idb_xxh64(dst, e->len, 0) != e->xxh64)
+        rc = IDB_ECORRUPT;
     return rc == IDB_EARG ? IDB_ECORRUPT : rc;
 }
 

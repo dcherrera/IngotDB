@@ -70,8 +70,17 @@ A transaction reads a **view**: one memtable (the logs' versions, seq ≥ the ch
 below it), reference counted and pinned at `idb_begin`. A manifest that adds segments or moves the checkpoint builds a new
 view: the segments it names (already-open ones shared), and a new memtable holding only the old one's versions at or above
 the new checkpoint. Transactions that began earlier keep their old view, whose segments stay mapped even after the files are
-unlinked, so a seal or (Phase 5) a compaction never disturbs a reader. Commits are applied to the current view only. Segment
+unlinked, so a seal or a compaction never disturbs a reader. Commits are applied to the current view only. Segment
 blocks are decoded once into the handle's block cache (8 MiB default, `cache_bytes`) and pinned while a read uses them.
+
+A view also maps every **blob shard** a version in it may name (the manifest's, and the commit shards its memtable names: a
+transaction's frames are scanned and its shards opened before it is applied, so a missing shard changes nothing) and every
+**dictionary** its segments use. A compaction that unlinks a rewritten shard therefore never reaches a transaction that could
+still read it.
+
+A handle that read `CURRENT` just before a seal or compaction installed can find a file its manifest names already unlinked
+(a sealed log, a compacted segment, a dead blob shard). The refresh then sees `CURRENT` moved since it was read and loads the
+newer manifest, up to 8 times; with `CURRENT` unchanged the `IDB_ECORRUPT` stands.
 
 ## Logs, freezes and the manifest
 
@@ -103,10 +112,27 @@ It takes `SEAL` with a non-blocking try, so one process seals and the others ski
    checkpoint (`next_seq` = the log's last seq + 1); adopt it; release;
 4. unlink the log.
 
-No `LOCK` is held while encoding. A crash before step 3 leaves the frozen log named (still read) and an unnamed segment file
+A value that appends grew past the table's inline limit goes to the seal's blob shard (`blob/s-<log number>`, sealed and
+synced before step 3). Step 3 also names the blob shards the log's commits wrote, with the live bytes the segment keeps; a shard
+none of whose extents survive is unlinked after it. No `LOCK` is held while encoding. A crash before step 3 leaves the frozen
+log named (still read) and an unnamed segment file
 (replaced by the next seal of that log); after it, the segment. A handle that had not finished reading the sealed log adopts
 the checkpoint instead; a manifest that drops a log whose rows the handle read without naming a new segment for them is
 `IDB_ECORRUPT`. A seal that fails (an I/O error, a corrupt frozen log) changes nothing and is tried again at the next commit.
+
+## Compaction
+
+Each writable handle has a background compaction thread too, woken when a seal leaves level 0 over its trigger. It takes
+`COMPACT` with a non-blocking try (one compactor per store), merges without `LOCK`, and takes the writer slot and `LOCK` only
+to check its inputs and install. The details are in [compaction.md](compaction.md).
+
+## Snapshots
+
+`idb_snapshot_copy` holds `SEAL` and `COMPACT` (and the handle's own sealer and compactor mutexes) for the copy, so no named
+file is unlinked or replaced meanwhile, while writers keep appending to the active log. It copies the manifest this handle
+loaded, every file it names, the frozen logs, the active log up to the end of the last transaction the handle read, and the
+commit blob shards those logs name; `CURRENT` last. The copy is the store as of that transaction. No transaction of the
+calling handle may be open (a compaction would wait for its writer slot).
 
 ## Threads and fork
 
@@ -123,7 +149,9 @@ open handle is not supported; a child process opens its own.
 | `test_idb_multiproc` | spec §14.2 suite 5: 4 processes, bank-transfer + counter invariants in every snapshot, no lost increments, freezes and seals during the run |
 | `test_idb_seal` | sealing: logs leave the manifest and the disk; appends over sealed rows; schema and ids folded (reopen, next_id); held snapshots across seals; a handle behind the checkpoint; leftovers; empty logs; the 1 h trigger; the install order; corrupt frozen logs; the background thread |
 | `test_idb_threads` | 3 reader threads across view swaps while the handle's seal thread seals under them |
+| `test_idb_compact` | compaction, blob shard rewrites, dictionaries, leftovers, install checks, the reader that reloads, snapshots (see compaction.md) |
 
-`test_idb_multiproc` follows spec §14.1: a fixed cap of 4 children, each an exec of the test binary that runs only with
+Suite 5 (`test_idb_multiproc`) also compacts during the run (each child's compaction thread) and replaces 70 KiB blob rows,
+which readers check whole, then runs `idb_check --deep` on the result. `test_idb_multiproc` follows spec §14.1: a fixed cap of 4 children, each an exec of the test binary that runs only with
 `--idb-child` and `IDB_TEST_CHILD` = its parent's pid, signals only to pids in the test's own table, a bounded wait, and a
 process limit (`tests/run_capped.sh`). `make redproof` breaks each of these steps and checks a test fails.

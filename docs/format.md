@@ -1,7 +1,8 @@
 # IngotDB on-disk format
 
-Status: keys, rows, the schema record, the logs, the manifest and segments are on disk (below). Blob shards and dictionaries
-are planned (Phase 5); their sections say so. How processes share these files is in [concurrency.md](concurrency.md).
+Status: keys, rows, the schema record, the logs, the manifest, segments (levels 0 and 1), blob shards and dictionaries are on
+disk (below). How processes share these files is in [concurrency.md](concurrency.md); how compaction rewrites them is in
+[compaction.md](compaction.md).
 
 All fixed-width integers outside sort keys are little-endian. `uvarint` is unsigned LEB128, at most 10 bytes, with no overlong
 forms (a reader refuses them). Every checksum is XXH64 with seed 0.
@@ -12,26 +13,39 @@ forms (a reader refuses them). Every checksum is XXH64 with seed 0.
 mydb.idb/
   STORE            store id, format version, created (written once)
   LOCK             flock: held by the process with a write transaction open
-  SEAL COMPACT     flock files: the sealer, the compactor (taken from Phases 4-5 on)
+  SEAL COMPACT     flock files: the sealer, the compactor
   CURRENT          "MANIFEST-<gen>\n": the live manifest, replaced by temp + fsync + rename + dir fsync
   MANIFEST-<gen>   checkpoint (schema, ids, next seq), logs, segments, blob shards, dictionaries; the last 4 are kept
   log/<n>.log      write-ahead logs: frozen ones, then the active one (n from 000001, 6+ digits)
-  seg/s-<n>.its    sealed segment: an IngotTS v2 shard of sorted row blocks + a directory block (n = the log it sealed)
-```
-
-Planned (Phase 5):
-
-```
-  blob/b-<n>.its   blob shard: large values as 1 MiB frames
-  dict/<sha256>.dict  raw-content dictionaries
+  seg/s-<n>.its    level-0 segment: an IngotTS v2 shard of sorted row blocks + a directory block (n = the log it sealed)
+  seg/c-<g>-<i>.its   level-1 segment, output i of a compaction (Files below)
+  blob/b-<n>.its   blob shard of the commit with seq n: its big values as 1 MiB frames
+  blob/s-<n>.its   blob shard of the seal of log n (values that appends grew past the limit)
+  blob/c-<g>-<i>.its  blob shard a compaction rewrote live extents into
+  dict/<sha256 hex>.dict  raw-content table dictionaries
 ```
 
 A new store is made under `LOCK` in this order: `log/000001.log` (header, first seq 1), `MANIFEST-000001` + `CURRENT`, then
-`STORE`. `STORE` present = the store exists. Files in `log/` or `seg/` not named by the manifest are leftovers of a crashed
-freeze or seal; the next freeze or seal of that number replaces them.
+`STORE`. `STORE` present = the store exists. Files in `log/`, `seg/`, `blob/` or `dict/` not named by the manifest are leftovers of a
+crashed freeze, commit, seal or compaction; the writer of that name replaces them, and the compactor deletes the ones nothing can
+name again ([compaction.md](compaction.md), "Leftovers").
 
-Directories 0700, files 0600. Every file but `CURRENT`, the active log and the open blob shard is immutable once named; a file is
-named only after its contents and its directory are fsynced.
+Directories 0700, files 0600. Every file but `CURRENT` and the active log is immutable once named (blob shards are sealed before
+anything names them); a file is named only after its contents and its directory are fsynced.
+
+### Files
+
+Segment and blob shard numbers are u64s whose top two bits say who made the file, so writers never pick one another's names:
+
+| tag (bits 63-62) | segment | blob shard |
+|---|---|---|
+| 0 | `seg/s-<n>`: the seal of log n | `blob/b-<n>`: the commit with seq n |
+| 1 | — | `blob/s-<n>`: the seal of log n |
+| 2 | `seg/c-<g>-<i>`: compaction output i | `blob/c-<g>-<i>` |
+
+`n` prints as at least 6 digits. A compaction's number is `(g << 20) \| i` under tag 2, `g` = the manifest gen when it started
++ 1 and `i` < 2^20: an installed compaction leaves the gen above every `g` it used, and one that never installed left only files
+no manifest names (its successor unlinks them before writing).
 
 ### STORE
 
@@ -86,7 +100,7 @@ tag 1  int        zigzag uvarint
 tag 2  real       8 bytes, IEEE-754 bits, little-endian
 tag 3  text       uvarint length ‖ bytes
 tag 4  blob       uvarint length ‖ bytes
-tag 5  extent     reserved (large values in blob shards, planned)
+tag 5  extent     uvarint length ‖ extent ref (Blobs below): a text or blob value kept in a blob shard
 ```
 
 - `table_version` is 1 when the table is created and +1 per `idb_column_add`. Columns added after the row's version are absent
@@ -94,6 +108,9 @@ tag 5  extent     reserved (large values in blob shards, planned)
   `IDB_ECORRUPT`.
 - Writes are checked: a value's type must be its column's type or NULL (any type in a type-0 column, "SQL tables" below);
   NULL in a `IDB_COL_NOT_NULL` column is `IDB_ETYPE`.
+- A text or blob value longer than the table's `blob_inline_max` (0 = 64 KiB) is written to a blob shard and the row holds its
+  extent ref (tag 5, only in declared text and blob columns; a type-0 column keeps its values inline). Reads hand back the
+  value; a write that keeps the column (an update of another column) keeps the ref, so a big value is written once.
 
 **Append record** (the value of an append version and of an append frame): `uvarint npieces ‖ (uvarint column ‖ uvarint length ‖
 bytes)*`, pieces in write order. Each piece goes on the end of its column (a non-key text or blob column; a NULL value becomes the
@@ -107,7 +124,8 @@ The whole schema, written after every change (the `schema` frame's payload; late
 u32 format (1) ‖ uvarint gen ‖ uvarint next_obj_id ‖ uvarint ntables ‖ table*
 table  = uvarint id ‖ str name ‖ u32 flags (IDB_KEY_AUTO | IDB_TABLE_SQL) ‖ uvarint nkey ‖ uvarint version ‖
          uvarint blob_inline_max ‖ uvarint ncols ‖ column* ‖ uvarint nindexes ‖ index* ‖ [sql]
-column = str name ‖ u8 type ‖ u32 flags (IDB_COL_NOT_NULL) ‖ uvarint added_at_version ‖ default (tag ‖ payload, as in rows)
+column = str name ‖ u8 type ‖ u32 flags (IDB_COL_NOT_NULL, IDB_COL_SHUFFLE2 / IDB_COL_SHUFFLE4: text or blob only, one of
+         them) ‖ uvarint added_at_version ‖ default (tag ‖ payload, as in rows; never an extent)
 index  = uvarint id ‖ str name ‖ u8 unique ‖ uvarint ncols ‖ uvarint column*
 sql    = str table_text ‖ str index_text*     only when flags has IDB_TABLE_SQL; one index_text per index, "" = none
 str    = uvarint length ‖ bytes (names: 1-255 bytes, no NUL)
@@ -201,8 +219,14 @@ replica = origin store_id[16] ‖ u64 epoch      all zero until replication exis
   into a segment, `next_seq` = the log's last seq + 1.
 - **Rules (else `IDB_ECORRUPT`):** the hash, version and flags; no bytes left over; `gen` ≥ 1; at least one log, exactly one
   active and it is the last; log numbers increase, `first_seq` never goes back, the first log starts at `next_seq`; table ids
-  increase. Segments are listed in install order; on open each one's `seq_hi` is below `next_seq` and their seq ranges do not
-  overlap. A manifest naming blob shards or dictionaries is `IDB_ENOTIMPL` until Phase 5 reads them.
+  increase. Segments are listed in install order. On open (the view's rules): every `seq_hi` is below `next_seq`; level-0 seq
+  ranges do not overlap; level-1 key ranges do not overlap; every level-1 version is older than every level-0 one; no level
+  above 1. Every named segment, blob shard and dictionary must exist and check (a missing one is `IDB_ECORRUPT`).
+- **Blob shards:** `bytes` = the stored bytes of every frame the shard holds, `live_bytes` = those of the extents segment
+  versions name (distinct: versions of one key may share a ref). 0 < live ≤ bytes; a shard whose live bytes reach 0 leaves the
+  manifest and is unlinked. A commit's shard joins at the seal of its log; until then the log names it. `ingotdb check --deep`
+  recounts `live_bytes` from the segments.
+- **Dictionaries:** exactly those a segment's directory names, with their sizes.
 - **CURRENT** is exactly `MANIFEST-` + the gen as at least 6 digits (`%06llu`) + `\n`. A missing or bad CURRENT, a missing
   manifest, or one whose `gen` is not its name's is `IDB_ECORRUPT`; there is no silent fallback to an older manifest.
 - **Install** (holding `LOCK`): `MANIFEST-<gen>.tmp` → fsync → rename → fsync dir → `CURRENT.tmp` → fsync → rename → fsync dir →
@@ -214,17 +238,18 @@ follows and an epoch that changes when it is re-seeded.
 
 ## Segments
 
-A segment is a sealed IngotTS v2 shard (no separator, no dictionary, `ingotts`'s own tools verify and decode it): row blocks
-0 .. N−2 and the directory as block N−1. New segments use 16 KiB blocks at level 1 (D-M2). A block holds at least one record
-and a record never crosses a block, so one record may make a block bigger (a record is at most 15 MiB − 64: rows that grow past
-that are refused until Phase 5's blob extents).
+A segment is a sealed IngotTS v2 shard (no separator, at most one raw dictionary; `ingotts`'s own tools verify and decode it):
+row blocks 0 .. N−2 and the directory as block N−1. Level-0 segments (seals) use 16 KiB blocks at level 1, no dictionary;
+level-1 segments (compaction) use 64 KiB blocks at level 2 and their table's dictionary when it has one (D-M2). A block holds at
+least one record and a record never crosses a block, so one record may make a block bigger (a record is at most 15 MiB − 64;
+big values are blob extents, so rows stay far below that).
 
 ```
 record    = uvarint klen ‖ key ‖ u64 BIG-endian ~seq ‖ u8 kind (1 put, 2 tombstone) ‖ uvarint vlen ‖ value
 row block = "IDBRB1" ‖ u16 flags (0) ‖ u32 nrec ‖ u32 offset[nrec] ‖ records
 directory = "IDBSD1" ‖ u32 version (1) ‖ u64 seq_lo ‖ u64 seq_hi ‖ u64 nrec ‖ uvarint len ‖ last key ‖
             u32 nblocks ‖ (uvarint len ‖ first key ‖ u32 nrec)* ‖
-            u32 bloom_bits ‖ u8 k (7) ‖ bloom[bloom_bits / 8] ‖ u32 nstats (0) ‖ u8 dict (0) ‖ sha256[32] (0) ‖
+            u32 bloom_bits ‖ u8 k (7) ‖ bloom[bloom_bits / 8] ‖ u32 nstats (0) ‖ u8 dict ‖ sha256[32] ‖
             u64 xxh64 of everything before it
 ```
 
@@ -237,7 +262,9 @@ directory = "IDBSD1" ‖ u32 version (1) ‖ u64 seq_lo ‖ u64 seq_hi ‖ u64 n
   in an older segment under appends in the log) is written as the resolved row, at the checkpoint's table version.
 - **Open (every rule, else `IDB_ECORRUPT`):** the file's size and xxh64 are the manifest's; IngotTS checks its header, index,
   footer and frame headers; the directory's hash, magic, version, `nblocks` = shard blocks − 1, block counts adding up to `nrec`,
-  first keys non-decreasing, the last first key ≤ the last key, k = 7, no stats, no dictionary, no bytes left over; the seq range
+  first keys non-decreasing, the last first key ≤ the last key, k = 7, no stats, `dict` 1 with the shard's dictionary's sha256
+  (or 0 and zeros for a shard without one; the directory block itself is encoded with the shard's dictionary), no bytes left
+  over; the seq range
   and first/last keys equal the manifest's. **Each row block when it is first decoded:** IngotTS's frame checks and content
   checksum, then magic, flags, `nrec` as the directory says, offsets, every record whole, kinds, seqs within the segment's range,
   order inside the block, its first key as the directory says, its last key ≤ the next block's first key (the last block's =
@@ -245,12 +272,38 @@ directory = "IDBSD1" ‖ u32 version (1) ‖ u64 seq_lo ‖ u64 seq_hi ‖ u64 n
 
 ## Blobs
 
-Planned (Phase 5, spec §7.6).
+A blob shard is a sealed IngotTS v2 shard (no separator, no dictionary) of 1 MiB frames at level 1. A value over the table's
+inline limit takes `ceil(len / 1 MiB)` consecutive frames; the row holds its extent ref:
+
+```
+extent ref = uvarint shard ‖ uvarint first block ‖ uvarint nblocks ‖ uvarint len ‖ uvarint stored ‖ u8 transform ‖
+             u64 xxh64 of the value
+transform  0 none, 2 / 4: byte shuffle of 2- / 4-byte elements (IDB_COL_SHUFFLE2 / 4), inside each frame
+```
+
+- **Shuffle:** in each frame of `n` bytes, the first `n / k × k` bytes become k planes (byte j of every element, then j + 1); the
+  last `n mod k` bytes stay as they are. Every frame decodes alone.
+- **Who writes a shard:** a write transaction that stores a big value writes `blob/b-<its commit seq>` while it holds `LOCK`,
+  and seals it (IngotTS fsyncs it, then `blob/` is synced) before the commit frame is written. A seal that resolves appends into
+  a value over the limit writes `blob/s-<log>`; a compaction that rewrites a shard writes `blob/c-<g>-0` (frames copied as they
+  are). A shard is never appended to after it is sealed, so no process needs another's writer state.
+- **Reads** check the frame's IngotTS checksum, every frame's size, undo the transform, then the value's xxh64 (else
+  `IDB_ECORRUPT`). An extent of 16 or more frames decodes on up to 4 threads.
+- **Dead bytes:** a version that is dropped (by a seal, among a log's versions, or by compaction) takes its extents' stored
+  bytes off their shards' `live_bytes`, unless the version that stays names the same extent. A seal adds the live extents of the
+  shards its log's commits wrote. Compaction rewrites a shard more than half dead ([compaction.md](compaction.md)).
+
+## Dictionaries
+
+`dict/<sha256 of the content, lowercase hex>.dict` holds a raw-content IngotTS dictionary (spec D-M6): the newest records (key ‖
+value) of one table or index, by seq, whole records only, oldest first, up to 1 MiB. It is written as `.tmp` → fsync → rename →
+fsync `dict/` before any segment names it, never changed, and checked against its name's sha256 whenever it is loaded.
 
 ## I/O seam
 
 Every file, directory, lock and map call IngotDB makes goes through `struct idb_io` (`src/idb_io.h`), so tests can swap in
 recording and fault-injecting backends. The exception is inside IngotTS: its shard calls open, write, sync and map segment files
-themselves. All of them are in one file, `src/idb_ingotts.c`; the IngotTS I/O hook that routes them through `idb_io` comes with
-the Ingot repository split. IngotDB's own segment I/O does go through `idb_io`: the size and hash check at open, the hash after
-writing, `mkdir seg/`, the `seg/` fsync and the unlinks.
+themselves (segments and blob shards). All of them are in one file, `src/idb_ingotts.c`; the IngotTS I/O hook that routes them
+through `idb_io` comes with the Ingot repository split. IngotDB's own I/O does go through `idb_io`: the segment size and hash
+check at open, the hash after writing, `mkdir seg/ blob/ dict/`, their fsyncs, dictionary files, blob read-back of an unsealed
+shard, snapshot copies and the unlinks.

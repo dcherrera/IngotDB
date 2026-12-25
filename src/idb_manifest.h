@@ -5,8 +5,8 @@
  * @brief The binary manifest (spec §7.3): encode, decode, install (temp + fsync + rename +
  *        CURRENT + dir fsync, spec §11) and load through CURRENT.
  *
- * @status Complete. Segments, blob shards and dictionaries are carried in the format; a store
- *         naming any of them does not open until Phases 4-5 read them (IDB_ENOTIMPL).
+ * @status Complete: logs, segments (levels 0-1), blob shards (bytes, live bytes) and
+ *         dictionaries.
  * @issues None
  * @todo None
  *
@@ -24,8 +24,7 @@
  *
  * Meaning: the schema, ids and next_seq are the store's *checkpoint*, the state after commit
  * next_seq - 1 as held by segments. The logs carry every commit from next_seq on, replayed over
- * the checkpoint. Until sealing exists (Phase 4) the checkpoint is the empty store (next_seq 1)
- * and every log is kept, so a manifest changes only when a log is frozen and a new one starts.
+ * the checkpoint. A seal moves the checkpoint past a frozen log; a compaction replaces segments.
  */
 #ifndef IDB_MANIFEST_H
 #define IDB_MANIFEST_H
