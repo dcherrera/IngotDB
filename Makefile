@@ -357,9 +357,22 @@ $(B)/difftest/%.o: tests/diff/%.c $(ORACLE_DIR)/sqlite3.c
 $(DIFF_BIN): $(DIFF_OBJ) $(B)/oracle/sqlite3.o
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-difftest: $(DIFF_BIN)
-	@mkdir -p $(DIFF_WORK)
+# Phase 14a's storage (key order, DDL, rowids, unique indexes, savepoints) against the same
+# oracle, linked with libingotdb (tests/oracle/test_sql_table_oracle.c).
+TABLE_ORACLE := $(B)/oracle/test_sql_table_oracle
+
+$(B)/oracle/test_sql_table_oracle.o: tests/oracle/test_sql_table_oracle.c $(ORACLE_DIR)/sqlite3.c | submodule-check
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) $(IDB_WARN) $(CPPFLAGS_ALL) -Itests -Itests/oracle -isystem $(ORACLE_DIR) \
+	    -DIDB_TEST_TMPDIR='"$(TEST_TMP)"' -c -o $@ $<
+
+$(TABLE_ORACLE): $(B)/oracle/test_sql_table_oracle.o $(B)/oracle/sqlite3.o $(LIB_IDB) $(LIB_ITS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+difftest: $(DIFF_BIN) $(TABLE_ORACLE)
+	@mkdir -p $(DIFF_WORK) $(TEST_TMP)
 	$(RUN) $(DIFF_BIN) --work $(DIFF_WORK) --expect green tests/diff/corpus/*.sqlrec
 	sh tests/diff/redproof.sh $(DIFF_BIN) $(DIFF_WORK) "$(RUN)"
+	$(RUN) $(TABLE_ORACLE)
 
--include $(DIFF_OBJ:.o=.d)
+-include $(DIFF_OBJ:.o=.d) $(B)/oracle/test_sql_table_oracle.d

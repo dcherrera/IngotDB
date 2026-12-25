@@ -92,7 +92,8 @@ tag 5  extent     reserved (large values in blob shards, planned)
 - `table_version` is 1 when the table is created and +1 per `idb_column_add`. Columns added after the row's version are absent
   and read as their default. A version above the table's, a tag that does not match its column, or bytes left over is
   `IDB_ECORRUPT`.
-- Writes are checked: a value's type must be its column's type or NULL; NULL in a `IDB_COL_NOT_NULL` column is `IDB_ETYPE`.
+- Writes are checked: a value's type must be its column's type or NULL (any type in a type-0 column, "SQL tables" below);
+  NULL in a `IDB_COL_NOT_NULL` column is `IDB_ETYPE`.
 
 **Append record** (the value of an append version and of an append frame): `uvarint npieces ‖ (uvarint column ‖ uvarint length ‖
 bytes)*`, pieces in write order. Each piece goes on the end of its column (a non-key text or blob column; a NULL value becomes the
@@ -104,16 +105,45 @@ The whole schema, written after every change (the `schema` frame's payload; late
 
 ```
 u32 format (1) ‖ uvarint gen ‖ uvarint next_obj_id ‖ uvarint ntables ‖ table*
-table  = uvarint id ‖ str name ‖ u32 flags (IDB_KEY_AUTO) ‖ uvarint nkey ‖ uvarint version ‖ uvarint blob_inline_max ‖
-         uvarint ncols ‖ column* ‖ uvarint nindexes ‖ index*
+table  = uvarint id ‖ str name ‖ u32 flags (IDB_KEY_AUTO | IDB_TABLE_SQL) ‖ uvarint nkey ‖ uvarint version ‖
+         uvarint blob_inline_max ‖ uvarint ncols ‖ column* ‖ uvarint nindexes ‖ index* ‖ [sql]
 column = str name ‖ u8 type ‖ u32 flags (IDB_COL_NOT_NULL) ‖ uvarint added_at_version ‖ default (tag ‖ payload, as in rows)
 index  = uvarint id ‖ str name ‖ u8 unique ‖ uvarint ncols ‖ uvarint column*
+sql    = str table_text ‖ str index_text*     only when flags has IDB_TABLE_SQL; one index_text per index, "" = none
 str    = uvarint length ‖ bytes (names: 1-255 bytes, no NUL)
 ```
 
 `gen` is +1 per change; table and index ids share one id space from `next_obj_id` (id 0 is never used). Key columns come first and
 are added at version 1; `added_at_version` never decreases along the columns. A replayed schema record must have `gen` one above
-the current one. No index is created yet; the field is carried so the format does not change when indexes land.
+the current one. A write transaction writes at most one schema record, whatever number of changes it made (its `gen` is the
+snapshot's + 1).
+
+## SQL tables
+
+A SQL table (spec v2 §23.5) is a table with flag `IDB_TABLE_SQL` (2):
+
+- **Columns:** column 0 is the rowid (`int`, `IDB_COL_NOT_NULL`, the one key column, named `rowid`); declared column j is
+  column j + 1, with type 0 = any storage class (dynamic typing: each value keeps its row tag). An `INTEGER PRIMARY KEY`
+  column aliases the rowid and holds NULL. Column names are not checked for duplicates (the CREATE text is the truth).
+  `AUTOINCREMENT` sets `IDB_KEY_AUTO`: its counter (SQLite's `sqlite_sequence`) is the manifest's id of the table.
+- **Texts:** the `sql` part of the table record keeps the CREATE TABLE text and each index's CREATE INDEX text as SQLite
+  stores them (`CREATE TABLE ` / `CREATE [UNIQUE] INDEX ` + the statement from the object name to its last token); an
+  implicit `PRIMARY KEY` / `UNIQUE` index (`sqlite_autoindex_<table>_<n>`) has none.
+- **Index entries:** `index id ‖ mixed col* ‖ rowid col`, where the rowid is the v1 int column (`0x01` + 8 bytes) and each
+  indexed column uses the mixed-type encoding, whatever its storage class:
+
+```
+mixed = 0x05                              NULL (and a NaN REAL)
+      | 0x15 ‖ d (8 bytes) ‖ tie (u16 BE)  INTEGER or REAL
+      | 0x25 ‖ escaped bytes ‖ 0x00 0x00   TEXT
+      | 0x35 ‖ escaped bytes ‖ 0x00 0x00   BLOB
+d   = the largest double <= the value, as the v1 real key encoding (an INTEGER is rounded toward -inf; -0.0 as 0.0)
+tie = the INTEGER minus (int64)d (< 2^11), 0 for a REAL
+```
+
+  memcmp order is SQLite's value order (NULL < numbers < TEXT < BLOB, INTEGER and REAL compared exactly), and 1 and 1.0
+  encode the same, so a unique index treats them as one value, as SQLite does. NULLs never conflict. Example: INTEGER 1 and
+  REAL 1.0 = `15 BF F0 00 00 00 00 00 00 00 00`.
 
 ## Log
 

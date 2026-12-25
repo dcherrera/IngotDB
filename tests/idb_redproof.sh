@@ -12,6 +12,8 @@
 #   CC=gcc-15 tests/idb_redproof.sh    any compiler make accepts
 #
 # Patterns are plain sed s/// expressions on one line (BSD and GNU sed both run them).
+# TEST is a tests/ binary, or a path under build/<cc>/ (oracle/test_sql_table_oracle: needs the
+# oracle fetched once, make oracle).
 
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 2
@@ -46,7 +48,10 @@ m() {
 		return
 	fi
 	mv "$dir/$file.new" "$dir/$file"
-	if ! make -C "$dir" -s CC="$CC" "build/$(basename "$CC")/tests/$test" >"$dir/build.log" 2>&1; then
+	bin=build/$(basename "$CC")/tests/$test
+	case $test in */*) bin=build/$(basename "$CC")/$test ;; esac
+	if ! make -C "$dir" -s CC="$CC" ORACLE_DIR="$PWD/build/oracle/sqlite-amalgamation-3540000" \
+		"$bin" >"$dir/build.log" 2>&1; then
 		echo "BROKEN  $name: the mutant does not build, so it proves nothing (see $dir/build.log)"
 		stale=$((stale + 1))
 		return
@@ -54,7 +59,7 @@ m() {
 	mkdir -p "$dir/build/test-tmp"
 	launch=""
 	case $test in *multiproc) launch=tests/run_capped.sh ;; esac
-	if (cd "$dir" && $launch "build/$(basename "$CC")/tests/$test" >test.log 2>&1); then
+	if (cd "$dir" && $launch "$bin" >test.log 2>&1); then
 		echo "MISSED  $name: $test passed with the mutant"
 		missed=$((missed + 1))
 	else
@@ -224,6 +229,62 @@ m index_build_nothing src/idb_index.c test_idb_index \
 	's/    while ((rc = idb_iter_next(it, row, tab->ncols)) == 1) {/    while ((rc = idb_iter_next(it, row, tab->ncols)) == 2) {/'
 m index_append_not_reindexed src/idb_txn.c test_idb_index \
 	's/                return 1;/                return 0;/'
+# undo log, savepoints, atomic calls, overlay cap (spec v2 §23.6)
+m undo_skips_overlay src/idb_undo.c test_idb_undo \
+	's/            idb_mem_undo(t->overlay, \&e->mem);/            (void)0;/'
+m undo_skips_overlay_diff src/idb_undo.c test_idb_diff \
+	's/            idb_mem_undo(t->overlay, \&e->mem);/            (void)0;/'
+m undo_counter_value src/idb_undo.c test_idb_undo \
+	's/                idb_counter_set(\&t->counters, e->table_id, e->last); \/\* present: cannot fail \*\//                (void)0;/'
+m undo_counter_entry_diff src/idb_undo.c test_idb_diff \
+	's/                counter_remove(\&t->counters, e->table_id);/                counter_remove(\&t->counters, 0);/'
+m undo_skips_schema src/idb_undo.c test_idb_undo \
+	's/            t->schema = e->schema ? e->schema : t->snap_schema;/            (void)0;/'
+m mem_undo_no_unlink src/idb_mem.c test_idb_undo \
+	's/            prev\[lvl\]->next\[lvl\] = x->next\[lvl\]; \/\* x keeps its links: cursors on it move on \*\//            (void)0;/'
+m call_not_atomic src/idb_undo.c test_idb_undo \
+	's/^    if (rc < 0)$/    if (0)/'
+m no_overlay_cap src/idb_undo.c test_idb_undo \
+	's/    if (idb_mem_bytes(t->overlay) + klen + vlen + 256 > idb_overlay_cap)/    if (0)/'
+m savepoint_rollback_closes src/idb_undo.c test_idb_undo \
+	's/    t->undo.nmarks = sp; \/\* sp stays open; the ones inside it are gone \*\//    t->undo.nmarks = sp - 1;/'
+m savepoint_rollback_closes_diff src/idb_undo.c test_idb_diff \
+	's/    t->undo.nmarks = sp; \/\* sp stays open; the ones inside it are gone \*\//    t->undo.nmarks = sp - 1;/'
+m savepoint_release_keeps src/idb_undo.c test_idb_undo \
+	's/^    t->undo.nmarks = sp - 1;$/    t->undo.nmarks = sp;/'
+m commit_after_full_rollback src/idb_txn.c test_idb_undo \
+	's/    if (t->mode == IDB_WRITE \&\& (idb_mem_count(t->overlay) || /    if (t->mode == IDB_WRITE \&\& (1 || /'
+# mixed-type keys and SQL tables (spec v2 §23.5, §22.6)
+m keyenc_no_tie src/sql/keyenc.c test_sql_keyenc \
+	's/    idb_buf_put_u8(b, (uint8_t)tie);/    idb_buf_put_u8(b, 0);/'
+m keyenc_no_tie_oracle src/sql/keyenc.c oracle/test_sql_table_oracle \
+	's/    idb_buf_put_u8(b, (uint8_t)tie);/    idb_buf_put_u8(b, 0);/'
+m keyenc_int_nearest src/sql/keyenc.c test_sql_keyenc \
+	's/        x = nextafter(x, -INFINITY);/        x = nextafter(x, INFINITY);/'
+m keyenc_negative_zero src/sql/keyenc.c test_sql_keyenc \
+	's/        d = 0.0; \/\* -0.0 \*\//        (void)0;/'
+m sql_index_v1_keys src/idb_index.c test_sql_table \
+	's/        rc = sql ? idb_sql_key_put(b, v) : idb_key_put_val(b, v);/        rc = idb_key_put_val(b, v);/'
+m sql_index_nulls_conflict src/idb_index.c test_sql_table \
+	's/        \*has_null |= v->type == IDB_NULL || /        *has_null |= 0 \&\& /'
+m rowid_ignores_counter src/sql/table.c test_sql_table \
+	's/^        if (ctr \&\& \*ctr > top)$/        if (0)/'
+m rowid_off_by_one src/sql/table.c test_sql_table \
+	's/    \*rowid = rc == 1 || (tab->flags \& IDB_KEY_AUTO) ? top + 1 : 1;/    *rowid = rc == 1 || (tab->flags \& IDB_KEY_AUTO) ? top + 2 : 1;/'
+m rowid_off_by_one_oracle src/sql/table.c oracle/test_sql_table_oracle \
+	's/    \*rowid = rc == 1 || (tab->flags \& IDB_KEY_AUTO) ? top + 1 : 1;/    *rowid = rc == 1 || (tab->flags \& IDB_KEY_AUTO) ? top + 2 : 1;/'
+m autoindex_no_dedup src/sql/table.c test_sql_table \
+	's/            return 0; \/\* the same columns as an earlier one \*\//            ;/'
+m autoindex_no_dedup_oracle src/sql/table.c oracle/test_sql_table_oracle \
+	's/            return 0; \/\* the same columns as an earlier one \*\//            ;/'
+m ipk_desc_quirk_lost src/sql/table.c test_sql_table \
+	's/        if (pk \&\& is_integer(ct, col) \&\& sort != IDB_SQL_SORT_DESC) {/        if (pk \&\& is_integer(ct, col) \&\& sort != -1) {/'
+m stored_text_keeps_schema src/sql/table.c test_sql_table \
+	's/    if (i + 2 < ntok \&\& type\[i + 1\] == TK_DOT)/    if (0)/'
+m schema_sql_not_saved src/idb_schema.c test_sql_table \
+	's/        if (t->flags \& IDB_TABLE_SQL) { \/\* the CREATE texts ("" = none) \*\//        if (0) {/'
+m undo_skips_overlay_oracle src/idb_undo.c oracle/test_sql_table_oracle \
+	's/            idb_mem_undo(t->overlay, \&e->mem);/            (void)0;/'
 
 echo "redproof: $caught caught, $missed missed, $stale stale or broken"
 [ "$missed" -eq 0 ] && [ "$stale" -eq 0 ]
