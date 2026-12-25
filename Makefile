@@ -162,7 +162,7 @@ fts-oracle: $(FTS_ORACLE)
 #
 #   make difftest   oracle vs oracle green on the public corpora, every red-proof perturbation
 #                   caught (docs/difftest.md)
-ORACLE_DIR ?= build/oracle/sqlite-amalgamation-3540000
+# ORACLE_DIR is set above (the fts-oracle block).
 ORACLE_FLAGS := -DSQLITE_ENABLE_FTS3 -DSQLITE_ENABLE_FTS3_PARENTHESIS -DSQLITE_ENABLE_FTS4 \
   -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_GEOPOLY -DSQLITE_ENABLE_MATH_FUNCTIONS \
   -DSQLITE_ENABLE_PERCENTILE -DSQLITE_ENABLE_DBSTAT_VTAB -DSQLITE_ENABLE_DBPAGE_VTAB \
