@@ -52,20 +52,32 @@ IDB_SRC := src/idb_error.c src/idb_io.c src/idb_stub.c src/idb_buf.c src/idb_has
            src/idb_arena.c src/idb_key.c src/idb_row.c src/idb_schema.c src/idb_log.c \
            src/idb_mem.c src/idb_db.c src/idb_txn.c \
            src/fts/tok_unicode61.c src/fts/tok_unicode61_tables.c
+
+# SQL front end (spec v2 §23.1): tokenizer, parser, printer, dump.
+SQL_SRC := src/sql/arena.c src/sql/tok.c src/sql/keyword.c src/sql/parse_core.c \
+           src/sql/parse_expr.c src/sql/parse_select.c src/sql/parse_dml.c src/sql/parse_ddl.c \
+           src/sql/parse_misc.c src/sql/ast_print.c src/sql/ast_print_stmt.c src/sql/ast_dump.c \
+           src/sql/features.c
+IDB_SRC += $(SQL_SRC)
 IDB_OBJ := $(addprefix $(B)/,$(IDB_SRC:.c=.o))
 
-TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_idb_row test_idb_log test_idb_mem test_idb_txn test_idb_recover test_idb_diff test_idb_threads test_fts_unicode61
+TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_idb_row test_idb_log test_idb_mem test_idb_txn test_idb_recover test_idb_diff test_idb_threads test_fts_unicode61 \
+         test_sql_tok test_sql_parse test_sql_features test_sql_golden
 TEST_BINS := $(addprefix $(B)/tests/,$(TESTS))
+# Test tools: built with the tests, not run by make test.
+TOOLS := sql/sqlparse
+TOOL_BINS := $(addprefix $(B)/tests/,$(TOOLS))
 TEST_TMP := build/test-tmp
 
 LIB_IDB := $(B)/libingotdb.a
 LIB_ITS := $(B)/libingotts.a
 
-.PHONY: all lib test redproof clean submodule-check fts-tables fts-tables-check fts-oracle
-.SECONDARY: $(TEST_BINS:=.o)
+.PHONY: all lib test redproof clean submodule-check fts-tables fts-tables-check fts-oracle \
+        sql-oracle sql-golden sql-golden-ast sql-diff sql-redproof fuzz-sql fuzz-sql-driver
+.SECONDARY: $(TEST_BINS:=.o) $(TOOL_BINS:=.o)
 .DEFAULT_GOAL := all
 
-all: lib $(TEST_BINS)
+all: lib $(TEST_BINS) $(TOOL_BINS)
 lib: $(LIB_IDB) $(LIB_ITS)
 
 submodule-check:
@@ -105,6 +117,90 @@ test: all
 # Every mutant in tests/idb_redproof.sh must make its test fail (slow: one rebuild per mutant).
 redproof:
 	CC="$(CC)" tests/idb_redproof.sh
+
+# SQL parser oracle (test-only): SQLite 3.54.0 fetched into build/oracle/ by
+# tests/sql/fetch_oracle.sh, linked with the parser into one differential tool.
+ORACLE_DIR := build/oracle/sqlite-amalgamation-3540000
+ORACLE_BIN := $(B)/tests/sql/sql_oracle
+SQL_CORPUS := $(sort $(wildcard tests/sql/corpus/*.sql))
+
+$(ORACLE_DIR)/sqlite3.c:
+	sh tests/sql/fetch_oracle.sh build >/dev/null
+
+$(B)/oracle/sqlite3_parser.o: $(ORACLE_DIR)/sqlite3.c
+	@mkdir -p $(dir $@)
+	$(CC) -O1 -w -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_FTS5 -DSQLITE_OMIT_LOAD_EXTENSION -c -o $@ $<
+
+$(ORACLE_BIN): tests/sql/sql_oracle.c $(B)/oracle/sqlite3_parser.o $(LIB_IDB)
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) $(ITS_WARN) $(CPPFLAGS_ALL) -I$(ORACLE_DIR) -o $@ $< $(B)/oracle/sqlite3_parser.o \
+	    $(LIB_IDB) $(LDFLAGS) $(LDLIBS)
+
+sql-oracle: $(ORACLE_BIN)
+
+# Regenerate the golden verdicts from SQLite (review the diff before committing).
+sql-golden: $(ORACLE_BIN)
+	@set -e; for f in $(SQL_CORPUS); do \
+	    $(ORACLE_BIN) golden tests/sql/fixture.sql $$f > tests/sql/golden/$$(basename $$f .sql).expect; \
+	done; echo "sql-golden: $(words $(SQL_CORPUS)) files"
+
+# Regenerate the golden trees from IngotDB's parser (review the diff: these are the AST contract).
+sql-golden-ast: $(B)/tests/sql/sqlparse
+	@set -e; for f in tests/sql/golden/*.expect; do \
+	    $(B)/tests/sql/sqlparse ast $$f > $${f%.expect}.ast; \
+	done; echo "sql-golden-ast: done"
+
+# Prove the SQL tests can fail (tests/sql/redproof.sh breaks the code on purpose, then restores it).
+sql-redproof:
+	CFG=$(B) sh tests/sql/redproof.sh
+
+sql-diff: $(ORACLE_BIN)
+	$(ORACLE_BIN) diff tests/sql/fixture.sql $(SQL_CORPUS)
+
+# libFuzzer target for the SQL parser (ASan + UBSan). Needs a clang with libFuzzer (Linux clang;
+# on macOS the Homebrew llvm clang). make fuzz-sql FUZZ_SECONDS=1800 runs it for 30 minutes.
+FUZZ_CC ?= $(firstword $(wildcard /opt/homebrew/opt/llvm/bin/clang) clang)
+FUZZ_SECONDS ?= 60
+FUZZ_DIR := build/fuzz
+FUZZ_FLAGS := -std=c11 -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
+              -D_DARWIN_C_SOURCE -D_DEFAULT_SOURCE -Iinclude -Isrc
+FUZZ_SDK := $(shell xcrun --show-sdk-path 2>/dev/null)
+FUZZ_FLAGS += $(if $(FUZZ_SDK),-isysroot $(FUZZ_SDK))
+# Homebrew clang's objects need Homebrew's linker on macOS (Apple ld rejects them)
+FUZZ_LLD := $(firstword $(wildcard $(dir $(FUZZ_CC))ld64.lld /opt/homebrew/opt/lld/bin/ld64.lld))
+FUZZ_FLAGS += $(if $(FUZZ_LLD),--ld-path=$(FUZZ_LLD))
+
+$(FUZZ_DIR)/fuzz_sql_parse: tests/fuzz/fuzz_sql_parse.c $(SQL_SRC) $(wildcard src/sql/*.h src/sql/*.def)
+	@mkdir -p $(dir $@)/tmp
+	TMPDIR=$(abspath $(dir $@)tmp) $(FUZZ_CC) $(FUZZ_FLAGS) -o $@ tests/fuzz/fuzz_sql_parse.c $(SQL_SRC)
+
+# Seeds: one file per corpus statement.
+$(FUZZ_DIR)/seeds/.done: $(SQL_CORPUS)
+	@rm -rf $(dir $@) && mkdir -p $(dir $@)
+	@cat $(SQL_CORPUS) | grep -v '^--' | grep -v '^$$' | split -l 1 - $(dir $@)s
+	@touch $@
+
+fuzz-sql: $(FUZZ_DIR)/fuzz_sql_parse $(FUZZ_DIR)/seeds/.done
+	@mkdir -p $(FUZZ_DIR)/corpus
+	ASAN_OPTIONS=detect_leaks=1:allocator_may_return_null=1 \
+	LSAN_OPTIONS=suppressions=$(abspath tests/fuzz/lsan.supp) $(FUZZ_DIR)/fuzz_sql_parse \
+	    -max_total_time=$(FUZZ_SECONDS) -dict=tests/fuzz/sql.dict -max_len=4096 \
+	    -print_final_stats=1 $(FUZZ_DIR)/corpus $(FUZZ_DIR)/seeds
+
+# The same target without libFuzzer (gcc boxes): fuzz_driver.c mutates the seeds, ASan + UBSan
+# (LeakSanitizer is on by default with Linux ASan; Apple's ASan has none).
+DRIVER_BIN := $(FUZZ_DIR)/fuzz_sql_driver-$(CONFIG)
+FUZZ_SEED ?= 1
+
+$(DRIVER_BIN): tests/fuzz/fuzz_sql_parse.c tests/fuzz/fuzz_driver.c $(SQL_SRC) $(wildcard src/sql/*.h src/sql/*.def)
+	@mkdir -p $(dir $@)
+	$(CC) -std=c11 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+	    -D_DARWIN_C_SOURCE -D_DEFAULT_SOURCE -Iinclude -Isrc -o $@ tests/fuzz/fuzz_driver.c \
+	    tests/fuzz/fuzz_sql_parse.c $(SQL_SRC)
+
+fuzz-sql-driver: $(DRIVER_BIN) $(FUZZ_DIR)/seeds/.done
+	$(DRIVER_BIN) $(FUZZ_SEED) $(FUZZ_SECONDS) tests/fuzz/sql.dict \
+	    $(FUZZ_DIR)/seeds/s*
 
 clean:
 	rm -rf build
@@ -154,4 +250,4 @@ $(FTS_ORACLE): $(B)/oracle/test_fts_unicode61_oracle.o $(B)/oracle/fts_oracle_sh
 fts-oracle: $(FTS_ORACLE)
 	$(RUN) $(FTS_ORACLE)
 
--include $(IDB_OBJ:.o=.d) $(ITS_OBJ:.o=.d) $(TEST_BINS:=.d)
+-include $(IDB_OBJ:.o=.d) $(ITS_OBJ:.o=.d) $(TEST_BINS:=.d) $(TOOL_BINS:=.d)

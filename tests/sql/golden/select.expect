@@ -1,0 +1,73 @@
+ok tail=8	SELECT 1
+ok tail=67	SELECT 1, 'a', x'00ff', NULL, 1.5, .5, 1e10, 0x1F, 1_000, 1_000.5_5
+ok tail=15	SELECT * FROM t
+ok tail=17	SELECT t.* FROM t
+ok tail=27	SELECT t.*, t1.a FROM t, t1
+ok tail=42	SELECT a AS x, b y, c 'z', d AS "w" FROM t
+ok tail=19	SELECT ALL a FROM t
+ok tail=27	SELECT DISTINCT a, b FROM t
+ok tail=46	SELECT a FROM t WHERE a > 1 AND b < 2 OR c = 3
+ok tail=56	SELECT a, count(*) FROM t GROUP BY a HAVING count(*) > 1
+ok tail=41	SELECT a FROM t ORDER BY a DESC, b ASC, c
+ok tail=57	SELECT a FROM t ORDER BY a NULLS FIRST, b DESC NULLS LAST
+ok tail=24	SELECT a FROM t LIMIT 10
+ok tail=33	SELECT a FROM t LIMIT 10 OFFSET 5
+ok tail=27	SELECT a FROM t LIMIT 5, 10
+ok tail=23	SELECT a FROM t LIMIT ?
+ok tail=37	SELECT * FROM t JOIN t1 ON t.a = t1.a
+ok tail=43	SELECT * FROM t INNER JOIN t1 ON t.a = t1.a
+ok tail=42	SELECT * FROM t LEFT JOIN t1 ON t.a = t1.a
+ok tail=44	SELECT * FROM t LEFT OUTER JOIN t1 USING (a)
+ok tail=29	SELECT * FROM t CROSS JOIN t1
+ok tail=31	SELECT * FROM t NATURAL JOIN t1
+ok tail=43	SELECT * FROM t RIGHT JOIN t1 ON t.a = t1.a
+ok tail=48	SELECT * FROM t FULL OUTER JOIN t1 ON t.a = t1.a
+ok tail=42	SELECT * FROM t NATURAL LEFT OUTER JOIN t1
+ok tail=56	SELECT * FROM t, t1, t2 WHERE t.a = t1.a AND t1.b = t2.b
+ok tail=36	SELECT * FROM (SELECT a FROM t) AS s
+ok tail=55	SELECT * FROM (SELECT a FROM t) s JOIN t1 ON s.a = t1.a
+ok tail=39	SELECT * FROM (t JOIN t1 ON t.a = t1.a)
+semantic msg=ambiguous column name: a	SELECT * FROM (t JOIN t1 ON t.a = t1.a) AS j
+ok tail=20	SELECT * FROM main.t
+ok tail=46	SELECT * FROM t AS x INDEXED BY i1 WHERE a = 1
+ok tail=27	SELECT * FROM t NOT INDEXED
+ok tail=32	SELECT * FROM json_each('[1,2]')
+ok tail=42	SELECT * FROM pragma_table_info('t') AS pt
+ok tail=38	SELECT a FROM t UNION SELECT a FROM t1
+ok tail=84	SELECT a FROM t UNION ALL SELECT a FROM t1 UNION SELECT b FROM t2 ORDER BY 1 LIMIT 3
+ok tail=42	SELECT a FROM t INTERSECT SELECT a FROM t1
+ok tail=39	SELECT a FROM t EXCEPT SELECT a FROM t1
+ok tail=21	VALUES (1, 2), (3, 4)
+ok tail=10	VALUES (1)
+ok tail=37	SELECT * FROM (VALUES (1, 2), (3, 4))
+ok tail=32	SELECT a FROM t UNION VALUES (5)
+ok tail=43	WITH c AS (SELECT a FROM t) SELECT * FROM c
+ok tail=70	WITH c(x) AS (SELECT a FROM t), d AS (SELECT * FROM c) SELECT * FROM d
+ok tail=92	WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 10) SELECT n FROM r
+ok tail=49	WITH c AS MATERIALIZED (SELECT 1) SELECT * FROM c
+ok tail=53	WITH c AS NOT MATERIALIZED (SELECT 1) SELECT * FROM c
+ok tail=54	SELECT (SELECT max(a) FROM t1 WHERE t1.b = t.b) FROM t
+ok tail=64	SELECT a FROM t WHERE EXISTS (SELECT 1 FROM t1 WHERE t1.a = t.a)
+ok tail=51	SELECT a FROM t WHERE NOT EXISTS (SELECT 1 FROM t1)
+ok tail=45	SELECT a FROM t WHERE a IN (SELECT a FROM t1)
+ok tail=40	SELECT a FROM t WHERE a NOT IN (1, 2, 3)
+ok tail=29	SELECT a FROM t WHERE a IN ()
+semantic msg=sub-select returns 10 columns - expected 1	SELECT a FROM t WHERE a IN t1
+ok tail=53	SELECT a FROM t WHERE (a, b) IN (SELECT a, b FROM t1)
+ok tail=37	SELECT a FROM t WHERE (a, b) = (1, 2)
+ok tail=47	SELECT a, row_number() OVER (ORDER BY a) FROM t
+ok tail=105	SELECT a, sum(b) OVER (PARTITION BY c ORDER BY a ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM t
+ok tail=59	SELECT a, sum(b) OVER w FROM t WINDOW w AS (PARTITION BY c)
+ok tail=72	SELECT a, sum(b) OVER (w ORDER BY a) FROM t WINDOW w AS (PARTITION BY c)
+ok tail=112	SELECT a, sum(b) OVER win1, avg(b) OVER win2 FROM t WINDOW win1 AS (ORDER BY a), win2 AS (win1 ROWS 2 PRECEDING)
+ok tail=93	SELECT sum(b) OVER (ORDER BY a RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE TIES) FROM t
+ok tail=107	SELECT sum(b) OVER (ORDER BY a GROUPS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING EXCLUDE NO OTHERS) FROM t
+ok tail=64	SELECT sum(b) OVER (ROWS 3 PRECEDING EXCLUDE CURRENT ROW) FROM t
+ok tail=82	SELECT sum(b) OVER (ROWS BETWEEN 1 FOLLOWING AND 3 FOLLOWING EXCLUDE GROUP) FROM t
+ok tail=43	SELECT count(*) FILTER (WHERE a > 1) FROM t
+ok tail=65	SELECT count(*) FILTER (WHERE a > 1) OVER (PARTITION BY b) FROM t
+ok tail=50	SELECT group_concat(a, ',' ORDER BY b DESC) FROM t
+ok tail=31	SELECT count(DISTINCT a) FROM t
+ok tail=37	SELECT max(a, b), min(a, b, c) FROM t
+ok tail=112	SELECT a FROM t WHERE a = 1 GROUP BY a, b HAVING sum(c) > 0 WINDOW w AS (ORDER BY a) ORDER BY a LIMIT 1 OFFSET 1
+ok tail=64	SELECT * FROM t WHERE a = ?1 AND b = :name AND c = @x AND d = $y

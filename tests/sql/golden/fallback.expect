@@ -1,0 +1,34 @@
+error offset=69 msg=near "nothing": syntax error	SELECT key, replace, "order", offset, end, current, first, last, do, nothing FROM kw
+ok tail=55	SELECT kw.key, kw.end FROM kw WHERE key = 1 AND end = 2
+ok tail=19	SELECT a key FROM t
+ok tail=19	SELECT a end FROM t
+ok tail=22	SELECT a offset FROM t
+ok tail=27	SELECT a asc, b desc FROM t
+ok tail=22	SELECT a window FROM t
+ok tail=20	SELECT a over FROM t
+ok tail=22	SELECT a filter FROM t
+ok tail=21	SELECT a nulls FROM t
+ok tail=19	SELECT * FROM t key
+ok tail=22	SELECT * FROM t AS end
+semantic msg=no such function: key	SELECT replace('a', 'b', 'c'), like('a', 'b'), match('a', 'b'), key(1)
+ok tail=18	SELECT if(1, 2, 3)
+ok tail=19	SELECT current_date
+semantic msg=RAISE() may only be used within a trigger-program	SELECT raise(ignore)
+ok tail=572	CREATE TABLE n6(key TEXT PRIMARY KEY, replace INT, abort, action, after, analyze, asc, attach, before, by, cascade, cast, conflict, database, desc, detach, each, fail, for, ignore, immediate, initially, instead, no, of, pragma, raise, recursive, restrict, row, rows, trigger, vacuum, view, virtual, with, without, nulls, first, last, current, following, partition, preceding, range, unbounded, exclude, groups, others, ties, generated, always, materialized, reindex, rename, if, temp, begin, deferred, exclusive, rollback, savepoint, release, explain, query, plan, column)
+ok tail=96	CREATE TABLE n6(a INT KEY, b INT GENERATED ALWAYS AS (1), c GENERATED ALWAYS AS (2), d TEXT ASC)
+semantic msg=must have at least one non-generated column	CREATE TABLE n6(a INT AS (1) VIRTUAL, b INT AS (1) STORED)
+error offset=15 msg=near "(": syntax error	CREATE TABLE if(a)
+ok tail=32	CREATE TABLE IF NOT EXISTS if(a)
+semantic msg=missing datatype for n6.a	CREATE TABLE n6(a) strict
+ok tail=59	CREATE TRIGGER before AFTER INSERT ON t BEGIN SELECT 1; END
+error offset=15 msg=near "AS": syntax error	WITH recursive AS (SELECT 1) SELECT * FROM recursive
+ok tail=45	SELECT * FROM t WINDOW window AS (ORDER BY a)
+ok tail=27	SELECT count(*) over FROM t
+semantic msg=no such table: key	SELECT 1 FROM t WHERE a IN key
+ok tail=18	PRAGMA key = value
+ok tail=10	PRAGMA end
+error offset=-1 msg=incomplete input	ROLLBACK TO savepoint
+ok tail=19	SAVEPOINT savepoint
+ok tail=15	RELEASE release
+ok tail=26	BEGIN TRANSACTION deferred
+semantic msg=unknown database key	VACUUM key

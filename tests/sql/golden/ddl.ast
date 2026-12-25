@@ -1,0 +1,419 @@
+== CREATE TABLE n1(a, b, c)
+stmt kind=5
+  create_table name="n1"
+    column name="a" type=""
+    column name="b" type=""
+    column name="c" type=""
+== CREATE TABLE n1(a INTEGER PRIMARY KEY AUTOINCREMENT, b TEXT NOT NULL, c REAL DEFAULT 0.0, d BLOB)
+stmt kind=5
+  create_table name="n1"
+    column name="a" type="INTEGER"
+      cons kind=4 autoinc=1
+    column name="b" type="TEXT"
+      cons kind=3
+    column name="c" type="REAL"
+      cons kind=7 text="0.0"
+        float text="0.0"
+    column name="d" type="BLOB"
+== CREATE TEMP TABLE n1(a)
+stmt kind=5
+  create_table temp=1 name="n1"
+    column name="a" type=""
+== CREATE TEMPORARY TABLE IF NOT EXISTS n1(a)
+stmt kind=5
+  create_table temp=1 if_not_exists=1 name="n1"
+    column name="a" type=""
+== CREATE TABLE main.n1(a)
+stmt kind=5
+  create_table schema="main" name="n1"
+    column name="a" type=""
+== CREATE TABLE n1(a VARCHAR(10), b DECIMAL(10, 2), c DOUBLE PRECISION, d UNSIGNED BIG INT, e "my type", f 'text', g INT(+5), h NUMERIC(-1, 2.5))
+stmt kind=5
+  create_table name="n1"
+    column name="a" type="VARCHAR(10)"
+    column name="b" type="DECIMAL(10, 2)"
+    column name="c" type="DOUBLE PRECISION"
+    column name="d" type="UNSIGNED BIG INT"
+    column name="e" type="my type"
+    column name="f" type="TEXT"
+    column name="g" type="INT(+5)"
+    column name="h" type="NUMERIC(-1, 2.5)"
+== CREATE TABLE n1(a DEFAULT 1, b DEFAULT -1, c DEFAULT +1, d DEFAULT 'x', e DEFAULT NULL, f DEFAULT (1 + 2), g DEFAULT CURRENT_TIMESTAMP, h DEFAULT true, i DEFAULT x'00', j DEFAULT abc)
+stmt kind=5
+  create_table name="n1"
+    column name="a" type=""
+      cons kind=7 text="1"
+        integer text="1"
+    column name="b" type=""
+      cons kind=7 text="-1"
+        unary op=NEG
+          left:integer text="1"
+    column name="c" type=""
+      cons kind=7 text="+1"
+        integer text="1"
+    column name="d" type=""
+      cons kind=7 text="'x'"
+        string text="x"
+    column name="e" type=""
+      cons kind=7 text="NULL"
+        null
+    column name="f" type=""
+      cons kind=7 text="1 + 2"
+        binary op=ADD
+          left:integer text="1"
+          right:integer text="2"
+    column name="g" type=""
+      cons kind=7 text="CURRENT_TIMESTAMP"
+        function name="CURRENT_TIMESTAMP" flags=8
+    column name="h" type=""
+      cons kind=7 text="true"
+        id name="true"
+    column name="i" type=""
+      cons kind=7 text="x'00'"
+        blob text="00"
+    column name="j" type=""
+      cons kind=7 text="abc"
+        id name="abc"
+== CREATE TABLE n1(a CONSTRAINT pk PRIMARY KEY DESC ON CONFLICT REPLACE, b UNIQUE ON CONFLICT IGNORE, c NOT NULL ON CONFLICT FAIL, d NULL, e CHECK (e > 0), f COLLATE nocase)
+stmt kind=5
+  create_table name="n1"
+    column name="a" type=""
+      cons kind=1 name="pk"
+      cons kind=4 conflict=5 sort=2
+    column name="b" type=""
+      cons kind=5 conflict=4
+    column name="c" type=""
+      cons kind=3 conflict=3
+    column name="d" type=""
+      cons kind=2
+    column name="e" type=""
+      cons kind=6 text="e > 0"
+        binary op=GT
+          left:id name="e"
+          right:integer text="0"
+    column name="f" type=""
+      cons kind=8 name="nocase"
+== CREATE TABLE n1(a REFERENCES p(id) ON DELETE CASCADE ON UPDATE SET NULL, b REFERENCES p ON DELETE SET DEFAULT ON UPDATE RESTRICT MATCH SIMPLE, c REFERENCES p(id) ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED, d REFERENCES p NOT DEFERRABLE INITIALLY IMMEDIATE)
+stmt kind=5
+  create_table name="n1"
+    column name="a" type=""
+      cons kind=9
+        references table="p" on_delete=3 on_update=1
+          columns ="id"
+          arg kind=3 action=3
+          arg kind=4 action=1
+    column name="b" type=""
+      cons kind=9
+        references table="p" on_delete=2 on_update=4
+          arg kind=3 action=2
+          arg kind=4 action=4
+          arg kind=1 name="SIMPLE"
+    column name="c" type=""
+      cons kind=9
+        references table="p" on_delete=5
+          columns ="id"
+          arg kind=3 action=5
+      cons kind=10 defer=2 initially=1
+    column name="d" type=""
+      cons kind=9
+        references table="p"
+      cons kind=10 defer=1 initially=2
+== CREATE TABLE n1(a, b, c, PRIMARY KEY (a, b DESC), UNIQUE (b, c) ON CONFLICT ABORT, CHECK (a <> b), FOREIGN KEY (c) REFERENCES p(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED)
+stmt kind=5
+  create_table name="n1"
+    column name="a" type=""
+    column name="b" type=""
+    column name="c" type=""
+    table_cons kind=2
+      columns n=2
+        item
+          id name="a"
+        item sort=2
+          id name="b"
+    table_cons kind=3 conflict=2
+      columns n=2
+        item
+          id name="b"
+        item
+          id name="c"
+    table_cons kind=4 text="a <> b"
+      binary op=NE
+        left:id name="a"
+        right:id name="b"
+    table_cons kind=5
+      columns n=1
+        item name="c"
+      references table="p" on_delete=3 defer=2 initially=1
+        columns ="id"
+        arg kind=3 action=3
+== CREATE TABLE n1(a, b, CONSTRAINT u UNIQUE (a) CONSTRAINT c CHECK (b > 0))
+stmt kind=5
+  create_table name="n1"
+    column name="a" type=""
+    column name="b" type=""
+    table_cons kind=1 name="u"
+    table_cons kind=3
+      columns n=1
+        item
+          id name="a"
+    table_cons kind=1 name="c"
+    table_cons kind=4 text="b > 0"
+      binary op=GT
+        left:id name="b"
+        right:integer text="0"
+== CREATE TABLE n1(a, CONSTRAINT x)
+stmt kind=5
+  create_table name="n1"
+    column name="a" type=""
+    table_cons kind=1 name="x"
+== CREATE TABLE n1(a INTEGER, b AS (a * 2), c GENERATED ALWAYS AS (a + 1) STORED, d INT GENERATED ALWAYS AS (a) VIRTUAL)
+stmt kind=5
+  create_table name="n1"
+    column name="a" type="INTEGER"
+    column name="b" type=""
+      cons kind=11 text="a * 2"
+        binary op=MUL
+          left:id name="a"
+          right:integer text="2"
+    column name="c" type=""
+      cons kind=11 gen_type="STORED" text="a + 1"
+        binary op=ADD
+          left:id name="a"
+          right:integer text="1"
+    column name="d" type="INT"
+      cons kind=11 gen_type="VIRTUAL" text="a"
+        id name="a"
+== CREATE TABLE n1(a INTEGER PRIMARY KEY, b TEXT) WITHOUT ROWID
+stmt kind=5
+  create_table name="n1" options=1
+    option without=1 name="ROWID"
+    column name="a" type="INTEGER"
+      cons kind=4
+    column name="b" type="TEXT"
+== CREATE TABLE n1(a INTEGER PRIMARY KEY, b TEXT) STRICT
+stmt kind=5
+  create_table name="n1" options=2
+    option without=0 name="STRICT"
+    column name="a" type="INTEGER"
+      cons kind=4
+    column name="b" type="TEXT"
+== CREATE TABLE n1(a INTEGER PRIMARY KEY, b TEXT) STRICT, WITHOUT ROWID
+stmt kind=5
+  create_table name="n1" options=3
+    option without=0 name="STRICT"
+    option without=1 name="ROWID"
+    column name="a" type="INTEGER"
+      cons kind=4
+    column name="b" type="TEXT"
+== CREATE TABLE n1(a INTEGER PRIMARY KEY, b TEXT), STRICT
+stmt kind=5
+  create_table name="n1" options=2
+    option without=0 name="STRICT"
+    column name="a" type="INTEGER"
+      cons kind=4
+    column name="b" type="TEXT"
+== CREATE TABLE n1(a INTEGER PRIMARY KEY, b TEXT), WITHOUT ROWID, STRICT
+stmt kind=5
+  create_table name="n1" options=3
+    option without=1 name="ROWID"
+    option without=0 name="STRICT"
+    column name="a" type="INTEGER"
+      cons kind=4
+    column name="b" type="TEXT"
+== CREATE TABLE n1 AS SELECT a, b FROM t
+stmt kind=5
+  create_table name="n1"
+    as:select terms=1
+      core
+        result n=2
+          item span="a"
+            id name="a"
+          item span="b "
+            id name="b"
+        from n=1
+          table name="t"
+== CREATE TABLE n1(a "my $a type", b "x 1y", c CHAR$ VARYING)
+stmt kind=5
+  create_table name="n1"
+    column name="a" type="my $a type"
+    column name="b" type="x 1y"
+    column name="c" type="CHAR$ VARYING"
+== CREATE TABLE n1(a INT KEY, b INT GENERATED ALWAYS (1) GENERATED ALWAYS AS (2), c "x" GENERATED ALWAYS AS (3))
+stmt kind=5
+  create_table name="n1"
+    column name="a" type="INT KEY"
+    column name="b" type="INT GENERATED ALWAYS (1)"
+      cons kind=11 text="2"
+        integer text="2"
+    column name="c" type="x"
+      cons kind=11 text="3"
+        integer text="3"
+== CREATE TABLE n1(key TEXT PRIMARY KEY, value, replace, offset, end, if, do)
+stmt kind=5
+  create_table name="n1"
+    column name="key" type="TEXT"
+      cons kind=4
+    column name="value" type=""
+    column name="replace" type=""
+    column name="offset" type=""
+    column name="end" type=""
+    column name="if" type=""
+    column name="do" type=""
+== CREATE INDEX n2 ON t(a)
+stmt kind=6
+  create_index name="n2" table="t"
+    columns n=1
+      item
+        id name="a"
+== CREATE INDEX IF NOT EXISTS main.n2 ON t(a COLLATE nocase DESC, b ASC)
+stmt kind=6
+  create_index if_not_exists=1 schema="main" name="n2" table="t"
+    columns n=2
+      item sort=2
+        collate name="nocase"
+          left:id name="a"
+      item sort=1
+        id name="b"
+== CREATE UNIQUE INDEX n2 ON t(a, b) WHERE c IS NOT NULL
+stmt kind=6
+  create_index unique=1 name="n2" table="t"
+    columns n=2
+      item
+        id name="a"
+      item
+        id name="b"
+    where:binary op=ISNOT
+      left:id name="c"
+      right:null
+== CREATE INDEX n2 ON t(a + b, lower(name))
+stmt kind=6
+  create_index name="n2" table="t"
+    columns n=2
+      item
+        binary op=ADD
+          left:id name="a"
+          right:id name="b"
+      item
+        function name="lower"
+          list n=1
+            item
+              id name="name"
+== CREATE VIEW n3 AS SELECT a FROM t
+stmt kind=7
+  create_view name="n3"
+    select terms=1
+      core
+        result n=1
+          item span="a "
+            id name="a"
+        from n=1
+          table name="t"
+== CREATE VIEW IF NOT EXISTS n3(x, y) AS SELECT a, b FROM t
+stmt kind=7
+  create_view if_not_exists=1 name="n3"
+    columns ="x" ="y"
+    select terms=1
+      core
+        result n=2
+          item span="a"
+            id name="a"
+          item span="b "
+            id name="b"
+        from n=1
+          table name="t"
+== CREATE TEMP VIEW n3 AS SELECT 1
+stmt kind=7
+  create_view temp=1 name="n3"
+    select terms=1
+      core
+        result n=1
+          item span="1"
+            integer text="1"
+== CREATE VIRTUAL TABLE n4 USING fts5(a, b)
+stmt kind=9
+  create_vtab name="n4" module="fts5" args=1
+    arg text="a"
+    arg text="b"
+== CREATE VIRTUAL TABLE n4 USING fts5(text, tokenize = 'unicode61 remove_diacritics 2', prefix='2 3')
+stmt kind=9
+  create_vtab name="n4" module="fts5" args=1
+    arg text="text"
+    arg text="tokenize = 'unicode61 remove_diacritics 2'"
+    arg text="prefix='2 3'"
+== CREATE VIRTUAL TABLE n4 USING rtree(id, minx, maxx)
+stmt kind=9
+  create_vtab name="n4" module="rtree" args=1
+    arg text="id"
+    arg text="minx"
+    arg text="maxx"
+== DROP TABLE t1
+stmt kind=10
+  drop what=1 name="t1"
+== DROP TABLE IF EXISTS main.t1
+stmt kind=10
+  drop what=1 if_exists=1 schema="main" name="t1"
+== DROP INDEX i1
+stmt kind=10
+  drop what=2 name="i1"
+== DROP INDEX IF EXISTS i1
+stmt kind=10
+  drop what=2 if_exists=1 name="i1"
+== DROP VIEW v
+stmt kind=10
+  drop what=3 name="v"
+== DROP VIEW IF EXISTS v
+stmt kind=10
+  drop what=3 if_exists=1 name="v"
+== DROP TRIGGER IF EXISTS nosuchtrigger
+stmt kind=10
+  drop what=4 if_exists=1 name="nosuchtrigger"
+== ALTER TABLE t RENAME TO t9
+stmt kind=11
+  alter action=1 table="t" new_name="t9"
+== ALTER TABLE main.t RENAME TO t9
+stmt kind=11
+  alter action=1 schema="main" table="t" new_name="t9"
+== ALTER TABLE t RENAME COLUMN a TO aa
+stmt kind=11
+  alter action=2 table="t" name="a" new_name="aa"
+== ALTER TABLE t RENAME b TO bb
+stmt kind=11
+  alter action=2 table="t" name="b" new_name="bb"
+== ALTER TABLE t ADD COLUMN e TEXT DEFAULT 'x' NOT NULL
+stmt kind=11
+  alter action=3 table="t" def="e TEXT DEFAULT 'x' NOT NULL"
+    column name="e" type="TEXT"
+      cons kind=7 text="'x'"
+        string text="x"
+      cons kind=3
+== ALTER TABLE t ADD f INTEGER REFERENCES p(id)
+stmt kind=11
+  alter action=3 table="t" def="f INTEGER REFERENCES p(id)"
+    column name="f" type="INTEGER"
+      cons kind=9
+        references table="p"
+          columns ="id"
+== ALTER TABLE t DROP COLUMN c
+stmt kind=11
+  alter action=4 table="t" name="c"
+== ALTER TABLE t DROP d
+stmt kind=11
+  alter action=4 table="t" name="d"
+== REINDEX
+stmt kind=20
+  reindex
+== REINDEX i1
+stmt kind=20
+  reindex name="i1"
+== REINDEX main.t
+stmt kind=20
+  reindex schema="main" name="t"
+== ANALYZE
+stmt kind=19
+  analyze
+== ANALYZE t
+stmt kind=19
+  analyze name="t"
+== ANALYZE main.t
+stmt kind=19
+  analyze schema="main" name="t"

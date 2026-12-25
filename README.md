@@ -28,10 +28,12 @@ On macOS with Homebrew gcc, pass the SDK: `SDKROOT=$(xcrun --show-sdk-path) make
 | `include/ingotdb.h` | public C API and error codes |
 | `src/` | the library: keys, rows, schema, log, memtable, transactions; `idb_io.*` is the vtable every file call goes through |
 | `src/fts/` | text index: tokenizers (`unicode61`, generated tables) |
+| `src/sql/` | SQL front end: tokenizer, parser, printer (`docs/sql.md`) |
 | `tools/` | table generators (`gen_unicode61.c`) and data fetch scripts |
 | `tests/` | test suites (`make test`) |
 | `docs/format.md` | on-disk format |
 | `docs/fts.md` | full-text index and tokenizers |
+| `docs/sql.md` | SQL: parser, errors, limits, tests |
 | `third_party/ingotts` | IngotTS (submodule) |
 
 ## Contributing
