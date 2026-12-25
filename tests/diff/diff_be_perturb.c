@@ -29,6 +29,7 @@ typedef struct {
 typedef struct {
     diff_conn base;
     diff_conn *in;
+    int nstmt, closed; /* as the oracle: freed when closed and its last statement is gone */
 } pw_conn;
 
 typedef struct {
@@ -58,11 +59,16 @@ static int pw_open(diff_backend *be, const char *path, int flags, diff_conn **ou
     return rc;
 }
 
-static int pw_close(diff_conn *dc)
+static int pw_close(diff_conn *dc, int v2)
 {
     pw_conn *c = (pw_conn *)dc;
-    int rc = inner_of(dc)->close(c->in);
-    free(c);
+    int rc = inner_of(dc)->close(c->in, v2);
+
+    if (rc == DRC_OK) {
+        c->closed = 1;
+        if (c->nstmt == 0)
+            free(c);
+    }
     return rc;
 }
 
@@ -90,6 +96,7 @@ static int pw_prepare(diff_conn *dc, const char *sql, size_t n, diff_stmt **out,
         return DRC_ERROR;
     s->base.conn = dc;
     s->in = in;
+    c->nstmt++;
     s->sql = malloc(*used + 1);
     if (s->sql) {
         memcpy(s->sql, sql, *used);
@@ -209,10 +216,14 @@ static int pw_clear(diff_stmt *ds)
 static int pw_finalize(diff_stmt *ds)
 {
     pw_stmt *s = (pw_stmt *)ds;
+    pw_conn *c = (pw_conn *)ds->conn;
     int rc = inner_of(ds->conn)->finalize(s->in);
+
     drop_buffer(s);
     free(s->sql);
     free(s);
+    if (--c->nstmt == 0 && c->closed)
+        free(c);
     return rc;
 }
 

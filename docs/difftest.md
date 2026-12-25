@@ -70,7 +70,7 @@ databases.
 |---|---|---|
 | `meta` | key, value | `store`, `source`, `platform` (`darwin`/`linux`), `sqlite` (library version), `now` (unix ms) |
 | `open` | conn, file, flags, rc | `sqlite3_open_v2` (`sqlite3_open` = flags 6) |
-| `close` | conn, rc | `sqlite3_close`/`_v2` |
+| `close` | conn, rc[, `v2`] | `sqlite3_close`, or `sqlite3_close_v2` when marked `v2` (its close completes after the last finalize; a plain close with live statements fails BUSY and the connection stays open) |
 | `prep` | conn, stmt, site, rc, sql | `sqlite3_prepare_v2`; `site` is `file:line` of the call; `sql` is the text the statement consumed |
 | `bind` | stmt, index, value, rc | `sqlite3_bind_*` |
 | `pidx` | stmt, name, result | `sqlite3_bind_parameter_index` |

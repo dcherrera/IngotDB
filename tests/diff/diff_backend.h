@@ -46,7 +46,10 @@ struct diff_backend {
     void *ctx;  /* backend-private (a perturbation keeps its inner backend here) */
 
     int (*open)(diff_backend *be, const char *path, int flags, diff_conn **out);
-    int (*close)(diff_conn *c);
+    /* v2 = 0: SQLite's close() (BUSY while statements are live; the connection stays open);
+     * v2 = 1: close_v2() (the close completes when the last statement is finalized). A closed
+     * connection's memory stays valid until then. */
+    int (*close)(diff_conn *c, int v2);
     /* Prepare the first statement of sql[0..n); *used = bytes consumed (the tail starts there). */
     int (*prepare)(diff_conn *c, const char *sql, size_t n, diff_stmt **out, size_t *used);
     int (*bind)(diff_stmt *s, int idx, const diff_value *v);

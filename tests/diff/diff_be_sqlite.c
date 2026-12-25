@@ -30,6 +30,7 @@ typedef struct {
     sqlite3 *db;
     char *path;
     int sync_explicit; /* the corpus set synchronous itself: the platform default is not applied */
+    int nstmt, closed; /* live statements; closed: free when the last one is finalized */
 } sq_conn;
 
 typedef struct {
@@ -189,12 +190,22 @@ static int sq_open(diff_backend *be, const char *path, int flags, diff_conn **ou
     return rc;
 }
 
-static int sq_close(diff_conn *dc)
+static void sq_conn_free(sq_conn *c)
 {
-    sq_conn *c = (sq_conn *)dc;
-    int rc = sqlite3_close_v2(c->db);
     free(c->path);
     free(c);
+}
+
+static int sq_close(diff_conn *dc, int v2)
+{
+    sq_conn *c = (sq_conn *)dc;
+    int rc = v2 ? sqlite3_close_v2(c->db) : sqlite3_close(c->db);
+
+    if (rc == SQLITE_OK) {
+        c->closed = 1;
+        if (c->nstmt == 0)
+            sq_conn_free(c);
+    }
     return rc;
 }
 
@@ -232,6 +243,7 @@ static int sq_prepare(diff_conn *dc, const char *sql, size_t n, diff_stmt **out,
     }
     s->base.conn = dc;
     s->st = st;
+    c->nstmt++;
     *out = &s->base;
     return rc;
 }
@@ -269,8 +281,12 @@ static int sq_clear(diff_stmt *ds) { return sqlite3_clear_bindings(((sq_stmt *)d
 static int sq_finalize(diff_stmt *ds)
 {
     sq_stmt *s = (sq_stmt *)ds;
+    sq_conn *c = (sq_conn *)ds->conn;
     int rc = sqlite3_finalize(s->st);
+
     free(s);
+    if (--c->nstmt == 0 && c->closed)
+        sq_conn_free(c);
     return rc;
 }
 

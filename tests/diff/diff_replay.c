@@ -55,6 +55,8 @@ typedef struct {
     diff_backend *be[2];
     char dir[2][1024];
     diff_map conns, stmts, seeds, files, orderdep;
+    rconn **closed; /* closed connections (their statements may outlive them, as close_v2 allows) */
+    size_t nclosed, capclosed;
     long printed;
 } replay;
 
@@ -275,7 +277,7 @@ static void apply_seed(replay *rp, const char *file, const char *sql)
         if (rp->be[i]->open(rp->be[i], p, 6, &c) == DRC_OK && rp->be[i]->exec(c, sql) != DRC_OK)
             MISMATCH(rp, "seed of %s fails on %s: %s", file, rp->be[i]->name, rp->be[i]->errmsg(c));
         if (c)
-            rp->be[i]->close(c);
+            rp->be[i]->close(c, 0);
     }
 }
 
@@ -327,17 +329,19 @@ static void ev_open(replay *rp)
     diff_map_put(&rp->conns, id, c);
 }
 
-static void close_conn(replay *rp, rconn *c, int *rc)
+static void close_conn(replay *rp, rconn *c, int v2, int *rc)
 {
     if (rp->o->dump != DIFF_DUMP_NONE && (c->dirty || rp->o->dump == DIFF_DUMP_END))
         dump_cmp(rp, c);
     for (int i = 0; i < 2; i++) {
-        rc[i] = c->c[i] ? rp->be[i]->close(c->c[i]) : 0;
-        c->c[i] = NULL;
+        rc[i] = c->c[i] ? rp->be[i]->close(c->c[i], v2) : 0;
+        if (rc[i] == DRC_OK)
+            c->c[i] = NULL;
     }
-    if (c->file)
+    if (c->file && !c->c[0] && !c->c[1]) {
         c->file->open--;
-    c->file = NULL;
+        c->file = NULL;
+    }
 }
 
 static void ev_close(replay *rp)
@@ -348,11 +352,21 @@ static void ev_close(replay *rp)
 
     if (!c)
         return;
-    close_conn(rp, c, rc);
-    cmp_rc(rp, "close", rc[0], rc[1], NULL);
+    size_t vn;
+    const char *v = diff_corpus_field(&rp->cp, 3, &vn);
+    close_conn(rp, c, v && strcmp(v, "v2") == 0, rc);
+    cmp_rc(rp, "close", rc[0], rc[1], c);
     fid_rc(rp, 2, rc[0], "close");
+    if (c->c[0] || c->c[1])
+        return; /* a close that failed (BUSY) leaves the connection open, as in SQLite */
     diff_map_put(&rp->conns, diff_corpus_field(&rp->cp, 1, &n), NULL);
-    free(c);
+    if (rp->nclosed == rp->capclosed) {
+        rp->capclosed = rp->capclosed ? rp->capclosed * 2 : 64;
+        rp->closed = realloc(rp->closed, rp->capclosed * sizeof *rp->closed);
+        if (!rp->closed)
+            exit(2);
+    }
+    rp->closed[rp->nclosed++] = c;
 }
 
 static void ev_prep(replay *rp)
@@ -665,7 +679,7 @@ static void replay_end(replay *rp)
         int rc[2];
         if (!rp->conns.key[i] || !c)
             continue;
-        close_conn(rp, c, rc);
+        close_conn(rp, c, 1, rc);
         free(c);
         rp->conns.val[i] = NULL;
     }
@@ -714,6 +728,9 @@ int diff_replay_file(const char *path, const diff_opts *o, diff_stats *st, FILE 
     for (int i = 0; i < 2; i++)
         if (rp.be[i])
             rp.be[i]->destroy(rp.be[i]);
+    for (size_t i = 0; i < rp.nclosed; i++)
+        free(rp.closed[i]);
+    free(rp.closed);
     diff_map_free(&rp.conns);
     diff_map_free(&rp.stmts);
     for (size_t i = 0; i < rp.seeds.cap; i++)
