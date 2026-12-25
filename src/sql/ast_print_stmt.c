@@ -260,7 +260,8 @@ static void p_col_constraint(idb_sql_sbuf *b, const idb_sql_col_constraint *c)
     case IDB_SQL_CC_REFERENCES: p_fk(b, &c->fk); return;
     case IDB_SQL_CC_DEFER: p_defer(b, c->defer, c->initially); return;
     case IDB_SQL_CC_GENERATED:
-        sb_puts(b, c->gen_always ? " GENERATED ALWAYS AS (" : " AS (");
+        /* always the AS form: after a type, GENERATED ALWAYS would be read as more type words */
+        sb_puts(b, " AS (");
         p_expr(b, c->expr);
         sb_putc(b, ')');
         if (c->gen_type) {

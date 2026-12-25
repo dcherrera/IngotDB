@@ -232,6 +232,16 @@ stmt kind=5
             id name="b"
         from n=1
           table name="t"
+== CREATE TABLE n1(a INT KEY, b INT GENERATED ALWAYS (1) GENERATED ALWAYS AS (2), c "x" GENERATED ALWAYS AS (3))
+stmt kind=5
+  create_table name="n1"
+    column name="a" type="INT KEY"
+    column name="b" type="INT GENERATED ALWAYS (1)"
+      cons kind=11 text="2"
+        integer text="2"
+    column name="c" type="x"
+      cons kind=11 text="3"
+        integer text="3"
 == CREATE TABLE n1(key TEXT PRIMARY KEY, value, replace, offset, end, if, do)
 stmt kind=5
   create_table name="n1"

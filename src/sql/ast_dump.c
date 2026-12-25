@@ -335,7 +335,6 @@ static void d_column(dumper *d, const idb_sql_column *c)
         attr_int(d, "autoinc", k->autoincrement);
         attr_int(d, "defer", k->defer);
         attr_int(d, "initially", k->initially);
-        attr_int(d, "always", k->gen_always);
         attr_str(d, "gen_type", k->gen_type);
         if (k->text.len)
             attr_span(d, "text", k->text);

@@ -350,7 +350,7 @@ typedef struct {
     idb_sql_span text;         /* CHECK (...) / DEFAULT text / generated expr text */
     idb_sql_fk fk;
     int defer, initially;      /* CC_DEFER */
-    int gen_always;            /* GENERATED ALWAYS AS */
+    int gen_always;            /* written GENERATED ALWAYS AS (same meaning as AS; not dumped) */
     const char *gen_type;      /* AS (...) STORED|VIRTUAL|other ID; NULL = none */
 } idb_sql_col_constraint;
 
