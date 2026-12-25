@@ -1,0 +1,106 @@
+error offset=-1 msg=incomplete input	SELECT
+error offset=-1 msg=incomplete input	SELECT 1 +
+error offset=-1 msg=incomplete input	SELECT * FROM
+error offset=-1 msg=incomplete input	SELECT a FROM t WHERE
+error offset=11 msg=near "c": syntax error	SELECT a b c FROM t
+error offset=9 msg=near "2": syntax error	SELECT 1 2
+error offset=26 msg=near "=": syntax error	SELECT * FROM t WHERE a = = 1
+error offset=-1 msg=incomplete input	SELECT (1
+error offset=8 msg=near ")": syntax error	SELECT 1)
+error offset=7 msg=unrecognized token: "'unterminated"	SELECT 'unterminated
+error offset=7 msg=unrecognized token: ""unterminated"	SELECT "unterminated
+error offset=7 msg=unrecognized token: "[unterminated"	SELECT [unterminated
+error offset=9 msg=unrecognized token: "!"	SELECT 1 ! 2
+error offset=7 msg=unrecognized token: "1x"	SELECT 1x
+error offset=7 msg=unrecognized token: "1e"	SELECT 1e
+error offset=7 msg=unrecognized token: "x'0'"	SELECT x'0'
+error offset=7 msg=unrecognized token: "x'zz'"	SELECT x'zz'
+error offset=-1 msg=unrecognized token: "1__0"	SELECT 1__0
+error offset=-1 msg=unrecognized token: "1_"	SELECT 1_
+error offset=7 msg=unrecognized token: "0x_1"	SELECT 0x_1
+error offset=7 msg=variable number must be between ?1 and ?32766	SELECT ?0
+error offset=7 msg=variable number must be between ?1 and ?32766	SELECT ?32767
+ok tail=10	SELECT ?1a
+error offset=7 msg=near "#1": syntax error	SELECT #1
+error offset=7 msg=unrecognized token: "$"	SELECT $
+error offset=7 msg=unrecognized token: "@"	SELECT @
+error offset=-1 msg=ORDER BY clause should come after UNION not before	SELECT 1 UNION SELECT 2 ORDER BY 1 UNION SELECT 3
+error offset=-1 msg=LIMIT clause should come after UNION not before	SELECT 1 LIMIT 1 UNION SELECT 2
+error offset=-1 msg=ORDER BY clause should come after UNION ALL not before	SELECT 1 ORDER BY 1 UNION ALL SELECT 2
+error offset=-1 msg=ORDER BY clause should come after INTERSECT not before	SELECT 1 ORDER BY 1 INTERSECT SELECT 2
+error offset=-1 msg=a JOIN clause is required before ON	SELECT * FROM t ON 1
+error offset=-1 msg=a JOIN clause is required before USING	SELECT * FROM t USING (a)
+error offset=21 msg=near "2": syntax error	SELECT * FROM t ON 1 2
+error offset=16 msg=unknown join type: LEFT INNER	SELECT * FROM t LEFT INNER JOIN t1
+error offset=16 msg=unknown join type: OUTER	SELECT * FROM t OUTER JOIN t1
+error offset=16 msg=unknown join type: LEFT foo	SELECT * FROM t LEFT foo JOIN t1
+error offset=16 msg=unknown join type: LEFT bar baz	SELECT * FROM t LEFT bar baz JOIN t1
+error offset=40 msg=near "NATURAL": syntax error	SELECT * FROM t NATURAL NATURAL NATURAL NATURAL JOIN t1
+error offset=-1 msg=DISTINCT is not supported for window functions	SELECT count(DISTINCT a) OVER () FROM t
+error offset=-1 msg=unsupported frame specification	SELECT sum(a) OVER (ROWS BETWEEN CURRENT ROW AND 1 PRECEDING) FROM t
+error offset=-1 msg=unsupported frame specification	SELECT sum(a) OVER (ROWS 1 FOLLOWING) FROM t
+error offset=-1 msg=unsupported frame specification	SELECT sum(a) OVER (ROWS BETWEEN 1 FOLLOWING AND CURRENT ROW) FROM t
+error offset=35 msg=near "FOLLOWING": syntax error	SELECT sum(a) OVER (ROWS UNBOUNDED FOLLOWING) FROM t
+error offset=-1 msg=cannot override PARTITION clause of window: w1	SELECT sum(a) OVER w2 FROM t WINDOW w1 AS (ORDER BY a), w2 AS (w1 PARTITION BY b)
+error offset=-1 msg=cannot override ORDER BY clause of window: w1	SELECT sum(a) OVER w2 FROM t WINDOW w1 AS (ORDER BY a), w2 AS (w1 ORDER BY b)
+error offset=-1 msg=cannot override frame specification of window: w1	SELECT sum(a) OVER w2 FROM t WINDOW w1 AS (ROWS 1 PRECEDING), w2 AS (w1)
+error offset=-1 msg=no such window: nosuch	SELECT sum(a) OVER w2 FROM t WINDOW w1 AS (ORDER BY a), w2 AS (nosuch)
+error offset=-1 msg=duplicate WITH table name: C	WITH c AS (SELECT 1), C AS (SELECT 2) SELECT * FROM c
+error offset=-1 msg=2 columns assigned 3 values	UPDATE t SET (a, b) = (1, 2, 3)
+error offset=-1 msg=3 columns assigned 1 values	UPDATE t SET (a, b, c) = 1
+error offset=-1 msg=IN(...) element has 1 term - expected 2	SELECT a FROM t WHERE (a, b) IN (1, 2)
+error offset=-1 msg=IN(...) element has 3 terms - expected 2	SELECT a FROM t WHERE (a, b) IN ((1, 2), (3, 4, 5))
+error offset=-1 msg=unknown table option: foo	CREATE TABLE n7(a) foo
+error offset=-1 msg=unknown table option: foo	CREATE TABLE n7(a) WITHOUT foo
+error offset=-1 msg=unknown table option: "rowid"	CREATE TABLE n7(a) WITHOUT "rowid"
+error offset=-1 msg=unknown table option: "strict"	CREATE TABLE n7(a) "strict"
+error offset=23 msg=near "bar": syntax error	CREATE TABLE n7(a) foo bar
+error offset=-1 msg=syntax error after column name "a"	CREATE VIEW n7(a COLLATE nocase) AS SELECT 1
+error offset=-1 msg=syntax error after column name "a"	CREATE VIEW n7(a DESC) AS SELECT 1
+error offset=-1 msg=syntax error after column name "x"	WITH c(x ASC) AS (SELECT 1) SELECT * FROM c
+error offset=-1 msg=syntax error after column name "a"	CREATE TABLE n7(a, FOREIGN KEY (a COLLATE x) REFERENCES p)
+error offset=-1 msg=the INDEXED BY clause is not allowed on UPDATE or DELETE statements within triggers	CREATE TRIGGER n7 AFTER INSERT ON t BEGIN UPDATE t1 INDEXED BY i2 SET a = 1; END
+error offset=-1 msg=the NOT INDEXED clause is not allowed on UPDATE or DELETE statements within triggers	CREATE TRIGGER n7 AFTER INSERT ON t BEGIN DELETE FROM t1 NOT INDEXED; END
+error offset=-1 msg=cannot use RETURNING in a trigger	CREATE TRIGGER n7 AFTER INSERT ON t BEGIN INSERT INTO t1 (a) VALUES (1) RETURNING *; END
+error offset=62 msg=near "RETURNING": syntax error	CREATE TRIGGER n7 AFTER INSERT ON t BEGIN UPDATE t1 SET a = 1 RETURNING *; END
+error offset=-1 msg=incomplete input	CREATE TRIGGER n7 AFTER INSERT ON t BEGIN SELECT 1 END
+error offset=42 msg=near "END": syntax error	CREATE TRIGGER n7 AFTER INSERT ON t BEGIN END
+error offset=-1 msg=incomplete input	CREATE TRIGGER n7 AFTER INSERT ON t BEGIN SELECT 1;
+error offset=12 msg=near "INDEX": syntax error	CREATE TEMP INDEX n7 ON t(a)
+error offset=12 msg=near "VIRTUAL": syntax error	CREATE TEMP VIRTUAL TABLE n7 USING fts5(a)
+error offset=-1 msg=incomplete input	CREATE VIRTUAL TABLE n7 USING fts5(a, (b, c)
+error offset=28 msg=near "+": syntax error	CREATE TABLE n7(a DEFAULT 1 + 2)
+error offset=27 msg=near "b": syntax error	CREATE TABLE n7(a DEFAULT -b)
+error offset=22 msg=near "FOREIGN": syntax error	CREATE TABLE n7(a INT FOREIGN KEY (a) REFERENCES p)
+error offset=18 msg=near ")": syntax error	CREATE TABLE n7(a,)
+error offset=16 msg=near ")": syntax error	CREATE TABLE n7()
+error offset=35 msg=near ")": syntax error	CREATE TABLE n7(a, PRIMARY KEY (a),)
+error offset=14 msg=near "ORDER": syntax error	DELETE FROM t ORDER BY a LIMIT 1
+error offset=19 msg=near "ORDER": syntax error	UPDATE t SET a = 1 ORDER BY a LIMIT 1
+error offset=43 msg=near "DO": syntax error	INSERT INTO t SELECT * FROM t1 ON CONFLICT DO NOTHING
+error offset=52 msg=near "ON": syntax error	INSERT INTO t (a) VALUES (1) ON CONFLICT DO NOTHING ON CONFLICT DO NOTHING
+error offset=-1 msg=incomplete input	INSERT INTO t VALUES
+error offset=-1 msg=incomplete input	ALTER TABLE t ADD
+error offset=-1 msg=incomplete input	ALTER TABLE t RENAME
+error offset=6 msg=near "foo": syntax error	BEGIN foo
+error offset=-1 msg=incomplete input	ROLLBACK TO
+error offset=13 msg=near "'a'": syntax error	PRAGMA x = - 'a'
+error offset=11 msg=near "1_0": syntax error	PRAGMA x = 1_0
+error offset=14 msg=near "SELECT": syntax error	EXPLAIN QUERY SELECT 1
+error offset=-1 msg=incomplete input	SELECT 5 BETWEEN 1 OR 0 AND 9
+error offset=25 msg=near "ESCAPE": syntax error	SELECT 1 LIKE 2 ESCAPE 3 ESCAPE 4
+error offset=13 msg=near "ESCAPE": syntax error	SELECT a = b ESCAPE c FROM t
+error offset=21 msg=near "b": syntax error	SELECT a IS DISTINCT b FROM t
+error offset=13 msg=near "b": syntax error	SELECT a NOT b FROM t
+error offset=13 msg=near ")": syntax error	SELECT CAST(a) FROM t
+error offset=-1 msg=incomplete input	SELECT CASE END
+error offset=14 msg=near "END": syntax error	SELECT CASE a END FROM t
+error offset=18 msg=near "*": syntax error	SELECT f(DISTINCT *) FROM t
+error offset=19 msg=near "(": syntax error	SELECT current_date()
+error offset=10 msg=near "(": syntax error	SELECT 'a'(1)
+error offset=11 msg=near "+": syntax error	SELECT t.* + 1 FROM t
+error offset=25 msg=near "INDEXED": syntax error	SELECT * FROM (SELECT 1) INDEXED BY i1
+error offset=-1 msg=incomplete input	SELECT * FROM t AS
+error offset=24 msg=near "a": syntax error	SELECT count(*) FILTER (a > 1) FROM t
+error offset=22 msg=near "a": syntax error	SELECT a FROM t GROUP a
+error offset=29 msg=near "GROUP": syntax error	SELECT a FROM t HAVING a > 1 GROUP BY a

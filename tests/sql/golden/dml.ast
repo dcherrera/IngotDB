@@ -1,0 +1,476 @@
+== INSERT INTO t VALUES (1, 2, 3, 4, 5, 6, 7, 8, 'n', 'v', 0, 0)
+stmt kind=2
+  insert
+    target name="t"
+    select terms=1
+      values
+        row n=12
+          item
+            integer text="1"
+          item
+            integer text="2"
+          item
+            integer text="3"
+          item
+            integer text="4"
+          item
+            integer text="5"
+          item
+            integer text="6"
+          item
+            integer text="7"
+          item
+            integer text="8"
+          item
+            string text="n"
+          item
+            string text="v"
+          item
+            integer text="0"
+          item
+            integer text="0"
+== INSERT INTO t (a, b) VALUES (1, 2), (3, 4), (5, 6)
+stmt kind=2
+  insert
+    target name="t"
+    columns ="a" ="b"
+    select terms=1
+      values
+        row n=2
+          item
+            integer text="1"
+          item
+            integer text="2"
+        row n=2
+          item
+            integer text="3"
+          item
+            integer text="4"
+        row n=2
+          item
+            integer text="5"
+          item
+            integer text="6"
+== INSERT INTO t (a) SELECT a FROM t1
+stmt kind=2
+  insert
+    target name="t"
+    columns ="a"
+    select terms=1
+      core
+        result n=1
+          item span="a "
+            id name="a"
+        from n=1
+          table name="t1"
+== INSERT INTO t (a) SELECT a FROM t1 WHERE true ON CONFLICT DO NOTHING
+stmt kind=2
+  insert
+    target name="t"
+    columns ="a"
+    select terms=1
+      core
+        result n=1
+          item span="a "
+            id name="a"
+        from n=1
+          table name="t1"
+        where:id name="true"
+    upsert do_nothing=1
+== INSERT INTO t DEFAULT VALUES
+stmt kind=2
+  insert default_values=1
+    target name="t"
+== INSERT INTO t DEFAULT VALUES RETURNING id
+stmt kind=2
+  insert default_values=1
+    target name="t"
+    returning n=1
+      item span="id"
+        id name="id"
+== INSERT INTO main.t AS x (a) VALUES (1)
+stmt kind=2
+  insert
+    target schema="main" name="t" alias="x"
+    columns ="a"
+    select terms=1
+      values
+        row n=1
+          item
+            integer text="1"
+== INSERT OR ROLLBACK INTO t (a) VALUES (1)
+stmt kind=2
+  insert conflict=1
+    target name="t"
+    columns ="a"
+    select terms=1
+      values
+        row n=1
+          item
+            integer text="1"
+== INSERT OR ABORT INTO t (a) VALUES (1)
+stmt kind=2
+  insert conflict=2
+    target name="t"
+    columns ="a"
+    select terms=1
+      values
+        row n=1
+          item
+            integer text="1"
+== INSERT OR FAIL INTO t (a) VALUES (1)
+stmt kind=2
+  insert conflict=3
+    target name="t"
+    columns ="a"
+    select terms=1
+      values
+        row n=1
+          item
+            integer text="1"
+== INSERT OR IGNORE INTO t (a) VALUES (1)
+stmt kind=2
+  insert conflict=4
+    target name="t"
+    columns ="a"
+    select terms=1
+      values
+        row n=1
+          item
+            integer text="1"
+== INSERT OR REPLACE INTO t (a) VALUES (1)
+stmt kind=2
+  insert conflict=5
+    target name="t"
+    columns ="a"
+    select terms=1
+      values
+        row n=1
+          item
+            integer text="1"
+== INSERT INTO t (id, a) VALUES (1, 2) ON CONFLICT (id) DO UPDATE SET a = excluded.a WHERE a <> excluded.a
+stmt kind=2
+  insert
+    target name="t"
+    columns ="id" ="a"
+    select terms=1
+      values
+        row n=2
+          item
+            integer text="1"
+          item
+            integer text="2"
+    upsert
+      target n=1
+        item
+          id name="id"
+      set n=1
+        item name="a"
+          id name="excluded" name="a"
+      where:binary op=NE
+        left:id name="a"
+        right:id name="excluded" name="a"
+== INSERT INTO t (id, a) VALUES (1, 2) ON CONFLICT (id) WHERE a > 0 DO NOTHING
+stmt kind=2
+  insert
+    target name="t"
+    columns ="id" ="a"
+    select terms=1
+      values
+        row n=2
+          item
+            integer text="1"
+          item
+            integer text="2"
+    upsert do_nothing=1
+      target n=1
+        item
+          id name="id"
+      target_where:binary op=GT
+        left:id name="a"
+        right:integer text="0"
+== INSERT INTO t (id, a) VALUES (1, 2) ON CONFLICT (id) DO NOTHING ON CONFLICT DO UPDATE SET a = 1
+stmt kind=2
+  insert
+    target name="t"
+    columns ="id" ="a"
+    select terms=1
+      values
+        row n=2
+          item
+            integer text="1"
+          item
+            integer text="2"
+    upsert do_nothing=1
+      target n=1
+        item
+          id name="id"
+    upsert
+      set n=1
+        item name="a"
+          integer text="1"
+== INSERT INTO t (id, a) VALUES (1, 2) ON CONFLICT (id) DO UPDATE SET (a, b) = (excluded.a, excluded.b) RETURNING *
+stmt kind=2
+  insert
+    target name="t"
+    columns ="id" ="a"
+    select terms=1
+      values
+        row n=2
+          item
+            integer text="1"
+          item
+            integer text="2"
+    upsert
+      target n=1
+        item
+          id name="id"
+      set n=1
+        item
+          set ="a" ="b"
+          vector
+            list n=2
+              item
+                id name="excluded" name="a"
+              item
+                id name="excluded" name="b"
+    returning n=1
+      item
+        star
+== INSERT INTO t (a) VALUES (1) RETURNING id, a AS x, *
+stmt kind=2
+  insert
+    target name="t"
+    columns ="a"
+    select terms=1
+      values
+        row n=1
+          item
+            integer text="1"
+    returning n=3
+      item span="id"
+        id name="id"
+      item name="x" span="a "
+        id name="a"
+      item
+        star
+== WITH c AS (SELECT 1 AS v) INSERT INTO t (a) SELECT v FROM c
+stmt kind=2
+  insert
+    with
+      cte name="c"
+        select terms=1
+          core
+            result n=1
+              item name="v" span="1 "
+                integer text="1"
+    target name="t"
+    columns ="a"
+    select terms=1
+      core
+        result n=1
+          item span="v "
+            id name="v"
+        from n=1
+          table name="c"
+== UPDATE t SET a = 1
+stmt kind=3
+  update
+    target name="t"
+    set n=1
+      item name="a"
+        integer text="1"
+== UPDATE t SET a = 1, b = b + 1 WHERE id = ?
+stmt kind=3
+  update
+    target name="t"
+    set n=2
+      item name="a"
+        integer text="1"
+      item name="b"
+        binary op=ADD
+          left:id name="b"
+          right:integer text="1"
+    where:binary op=EQ
+      left:id name="id"
+      right:variable text="?" var=1
+== UPDATE OR IGNORE t SET a = 1
+stmt kind=3
+  update conflict=4
+    target name="t"
+    set n=1
+      item name="a"
+        integer text="1"
+== UPDATE OR REPLACE t SET a = 1 WHERE id = 1
+stmt kind=3
+  update conflict=5
+    target name="t"
+    set n=1
+      item name="a"
+        integer text="1"
+    where:binary op=EQ
+      left:id name="id"
+      right:integer text="1"
+== UPDATE t SET (a, b) = (1, 2) WHERE id = 1
+stmt kind=3
+  update
+    target name="t"
+    set n=1
+      item
+        set ="a" ="b"
+        vector
+          list n=2
+            item
+              integer text="1"
+            item
+              integer text="2"
+    where:binary op=EQ
+      left:id name="id"
+      right:integer text="1"
+== UPDATE t SET (a, b) = (SELECT a, b FROM t1 WHERE t1.id = t.id)
+stmt kind=3
+  update
+    target name="t"
+    set n=1
+      item
+        set ="a" ="b"
+        subquery
+          select:select terms=1
+            core
+              result n=2
+                item span="a"
+                  id name="a"
+                item span="b "
+                  id name="b"
+              from n=1
+                table name="t1"
+              where:binary op=EQ
+                left:id name="t1" name="id"
+                right:id name="t" name="id"
+== UPDATE t SET a = t1.a FROM t1 WHERE t1.id = t.id
+stmt kind=3
+  update
+    target name="t"
+    set n=1
+      item name="a"
+        id name="t1" name="a"
+    from n=1
+      table name="t1"
+    where:binary op=EQ
+      left:id name="t1" name="id"
+      right:id name="t" name="id"
+== UPDATE t SET a = x.a FROM t1 AS x JOIN t2 ON t2.id = x.id WHERE x.id = t.id
+stmt kind=3
+  update
+    target name="t"
+    set n=1
+      item name="a"
+        id name="x" name="a"
+    from n=2
+      table name="t1" alias="x"
+      table join=1 name="t2"
+        on:binary op=EQ
+          left:id name="t2" name="id"
+          right:id name="x" name="id"
+    where:binary op=EQ
+      left:id name="x" name="id"
+      right:id name="t" name="id"
+== UPDATE t INDEXED BY i1 SET a = 1 WHERE a = 2
+stmt kind=3
+  update indexed_by="i1"
+    target name="t"
+    set n=1
+      item name="a"
+        integer text="1"
+    where:binary op=EQ
+      left:id name="a"
+      right:integer text="2"
+== UPDATE t NOT INDEXED SET a = 1
+stmt kind=3
+  update not_indexed=1
+    target name="t"
+    set n=1
+      item name="a"
+        integer text="1"
+== UPDATE t AS q SET a = 1 WHERE q.id = 1 RETURNING q.a
+stmt kind=3
+  update
+    target name="t" alias="q"
+    set n=1
+      item name="a"
+        integer text="1"
+    where:binary op=EQ
+      left:id name="q" name="id"
+      right:integer text="1"
+    returning n=1
+      item span="q.a"
+        id name="q" name="a"
+== WITH c AS (SELECT 1 AS v) UPDATE t SET a = (SELECT v FROM c)
+stmt kind=3
+  update
+    with
+      cte name="c"
+        select terms=1
+          core
+            result n=1
+              item name="v" span="1 "
+                integer text="1"
+    target name="t"
+    set n=1
+      item name="a"
+        subquery
+          select:select terms=1
+            core
+              result n=1
+                item span="v "
+                  id name="v"
+              from n=1
+                table name="c"
+== DELETE FROM t
+stmt kind=4
+  delete
+    target name="t"
+== DELETE FROM t WHERE a = 1
+stmt kind=4
+  delete
+    target name="t"
+    where:binary op=EQ
+      left:id name="a"
+      right:integer text="1"
+== DELETE FROM main.t AS x WHERE x.a = 1 RETURNING *
+stmt kind=4
+  delete
+    target schema="main" name="t" alias="x"
+    where:binary op=EQ
+      left:id name="x" name="a"
+      right:integer text="1"
+    returning n=1
+      item
+        star
+== DELETE FROM t INDEXED BY i1 WHERE a = 1
+stmt kind=4
+  delete indexed_by="i1"
+    target name="t"
+    where:binary op=EQ
+      left:id name="a"
+      right:integer text="1"
+== WITH c AS (SELECT 1 AS v) DELETE FROM t WHERE a IN (SELECT v FROM c)
+stmt kind=4
+  delete
+    with
+      cte name="c"
+        select terms=1
+          core
+            result n=1
+              item name="v" span="1 "
+                integer text="1"
+    target name="t"
+    where:in
+      left:id name="a"
+      select:select terms=1
+        core
+          result n=1
+            item span="v "
+              id name="v"
+          from n=1
+            table name="c"

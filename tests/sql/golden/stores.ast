@@ -1,0 +1,659 @@
+== INSERT INTO sessions (session_key, epoch, title, updated_at) SELECT ?1, (SELECT COALESCE(MAX(epoch),0) FROM entries WHERE session_key=?1), ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM sessions WHERE session_key=?1)
+stmt kind=2
+  insert
+    target name="sessions"
+    columns ="session_key" ="epoch" ="title" ="updated_at"
+    select terms=1
+      core
+        result n=4
+          item span="?1"
+            variable text="?1" var=1
+          item span="(SELECT COALESCE(MAX(epoch),0) FROM entries WHERE session_key=?1)"
+            subquery
+              select:select terms=1
+                core
+                  result n=1
+                    item span="COALESCE(MAX(epoch),0) "
+                      function name="COALESCE"
+                        list n=2
+                          item
+                            function name="MAX"
+                              list n=1
+                                item
+                                  id name="epoch"
+                          item
+                            integer text="0"
+                  from n=1
+                    table name="entries"
+                  where:binary op=EQ
+                    left:id name="session_key"
+                    right:variable text="?1" var=1
+          item span="?2"
+            variable text="?2" var=2
+          item span="?3 "
+            variable text="?3" var=3
+        where:unary op=NOT
+          left:exists
+            select:select terms=1
+              core
+                result n=1
+                  item span="1 "
+                    integer text="1"
+                from n=1
+                  table name="sessions"
+                where:binary op=EQ
+                  left:id name="session_key"
+                  right:variable text="?1" var=1
+== INSERT OR REPLACE INTO session_blobs (session_key, kind, data) VALUES (?1, ?2, ?3)
+stmt kind=2
+  insert conflict=5
+    target name="session_blobs"
+    columns ="session_key" ="kind" ="data"
+    select terms=1
+      values
+        row n=3
+          item
+            variable text="?1" var=1
+          item
+            variable text="?2" var=2
+          item
+            variable text="?3" var=3
+== REPLACE INTO session_blobs VALUES (?, ?, ?)
+stmt kind=2
+  insert conflict=5
+    target name="session_blobs"
+    select terms=1
+      values
+        row n=3
+          item
+            variable text="?" var=1
+          item
+            variable text="?" var=2
+          item
+            variable text="?" var=3
+== INSERT OR IGNORE INTO drains VALUES(?1,?2,?3)
+stmt kind=2
+  insert conflict=4
+    target name="drains"
+    select terms=1
+      values
+        row n=3
+          item
+            variable text="?1" var=1
+          item
+            variable text="?2" var=2
+          item
+            variable text="?3" var=3
+== INSERT INTO entries (session_key, epoch, seq, kind, text, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(session_key,epoch,seq) DO UPDATE SET kind=excluded.kind, text=excluded.text
+stmt kind=2
+  insert
+    target name="entries"
+    columns ="session_key" ="epoch" ="seq" ="kind" ="text" ="created_at"
+    select terms=1
+      values
+        row n=6
+          item
+            variable text="?1" var=1
+          item
+            variable text="?2" var=2
+          item
+            variable text="?3" var=3
+          item
+            variable text="?4" var=4
+          item
+            variable text="?5" var=5
+          item
+            variable text="?6" var=6
+    upsert
+      target n=3
+        item
+          id name="session_key"
+        item
+          id name="epoch"
+        item
+          id name="seq"
+      set n=2
+        item name="kind"
+          id name="excluded" name="kind"
+        item name="text"
+          id name="excluded" name="text"
+== INSERT INTO entries (session_key, epoch, seq, kind) VALUES (?1, (SELECT COALESCE(MAX(epoch),0) FROM entries WHERE session_key=?1), ?2, ?3) ON CONFLICT DO NOTHING
+stmt kind=2
+  insert
+    target name="entries"
+    columns ="session_key" ="epoch" ="seq" ="kind"
+    select terms=1
+      values
+        row n=4
+          item
+            variable text="?1" var=1
+          item
+            subquery
+              select:select terms=1
+                core
+                  result n=1
+                    item span="COALESCE(MAX(epoch),0) "
+                      function name="COALESCE"
+                        list n=2
+                          item
+                            function name="MAX"
+                              list n=1
+                                item
+                                  id name="epoch"
+                          item
+                            integer text="0"
+                  from n=1
+                    table name="entries"
+                  where:binary op=EQ
+                    left:id name="session_key"
+                    right:variable text="?1" var=1
+          item
+            variable text="?2" var=2
+          item
+            variable text="?3" var=3
+    upsert do_nothing=1
+== UPDATE queue SET attempts=attempts+1, next_at=?4+?3 WHERE id=?1
+stmt kind=3
+  update
+    target name="queue"
+    set n=2
+      item name="attempts"
+        binary op=ADD
+          left:id name="attempts"
+          right:integer text="1"
+      item name="next_at"
+        binary op=ADD
+          left:variable text="?4" var=4
+          right:variable text="?3" var=3
+    where:binary op=EQ
+      left:id name="id"
+      right:variable text="?1" var=1
+== UPDATE points SET recency = recency * 0.9
+stmt kind=3
+  update
+    target name="points"
+    set n=1
+      item name="recency"
+        binary op=MUL
+          left:id name="recency"
+          right:float text="0.9"
+== DELETE FROM sessions WHERE session_key = (SELECT session_key FROM sessions ORDER BY updated_at LIMIT 1)
+stmt kind=4
+  delete
+    target name="sessions"
+    where:binary op=EQ
+      left:id name="session_key"
+      right:subquery
+        select:select terms=1
+          core
+            result n=1
+              item span="session_key "
+                id name="session_key"
+            from n=1
+              table name="sessions"
+            order_by n=1
+              item
+                id name="updated_at"
+            limit:integer text="1"
+== DELETE FROM queue WHERE resolved = 1 AND id NOT IN (SELECT id FROM queue WHERE resolved = 1 ORDER BY delivered_at DESC LIMIT ?3)
+stmt kind=4
+  delete
+    target name="queue"
+    where:binary op=AND
+      left:binary op=EQ
+        left:id name="resolved"
+        right:integer text="1"
+      right:in flags=16
+        left:id name="id"
+        select:select terms=1
+          core
+            result n=1
+              item span="id "
+                id name="id"
+            from n=1
+              table name="queue"
+            where:binary op=EQ
+              left:id name="resolved"
+              right:integer text="1"
+            order_by n=1
+              item sort=2
+                id name="delivered_at"
+            limit:variable text="?3" var=3
+== SELECT DISTINCT epoch FROM entries WHERE session_key = ? ORDER BY epoch
+stmt kind=1
+  select terms=1
+    core distinct=2
+      result n=1
+        item span="epoch "
+          id name="epoch"
+      from n=1
+        table name="entries"
+      where:binary op=EQ
+        left:id name="session_key"
+        right:variable text="?" var=1
+      order_by n=1
+        item
+          id name="epoch"
+== SELECT COUNT(*) FROM (SELECT 1 FROM entries GROUP BY session_key)
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="COUNT(*) "
+          function name="COUNT" flags=4
+      from n=1
+        table
+          select terms=1
+            core
+              result n=1
+                item span="1 "
+                  integer text="1"
+              from n=1
+                table name="entries"
+              group_by n=1
+                item
+                  id name="session_key"
+== SELECT *, CASE state WHEN 'pending' THEN 0 ELSE 1 END AS ord FROM queue WHERE recipient LIKE 'main:%' ORDER BY ord, id
+stmt kind=1
+  select terms=1
+    core
+      result n=2
+        item
+          star
+        item name="ord" span="CASE state WHEN 'pending' THEN 0 ELSE 1 END "
+          case
+            left:id name="state"
+            right:integer text="1"
+            list n=2
+              item
+                string text="pending"
+              item
+                integer text="0"
+      from n=1
+        table name="queue"
+      where:like name="LIKE"
+        left:id name="recipient"
+        right:string text="main:%"
+      order_by n=2
+        item
+          id name="ord"
+        item
+          id name="id"
+== SELECT e.seq, v.body FROM entries e LEFT JOIN entry_views v ON v.session_key=? AND v.epoch=e.epoch AND v.seq=e.seq AND v.version=(SELECT MAX(v2.version) FROM entry_views v2 WHERE v2.session_key=e.session_key AND v2.seq=e.seq) WHERE e.session_key=?
+stmt kind=1
+  select terms=1
+    core
+      result n=2
+        item span="e.seq"
+          id name="e" name="seq"
+        item span="v.body "
+          id name="v" name="body"
+      from n=2
+        table name="entries" alias="e"
+        table join=40 name="entry_views" alias="v"
+          on:binary op=AND
+            left:binary op=AND
+              left:binary op=AND
+                left:binary op=EQ
+                  left:id name="v" name="session_key"
+                  right:variable text="?" var=1
+                right:binary op=EQ
+                  left:id name="v" name="epoch"
+                  right:id name="e" name="epoch"
+              right:binary op=EQ
+                left:id name="v" name="seq"
+                right:id name="e" name="seq"
+            right:binary op=EQ
+              left:id name="v" name="version"
+              right:subquery
+                select:select terms=1
+                  core
+                    result n=1
+                      item span="MAX(v2.version) "
+                        function name="MAX"
+                          list n=1
+                            item
+                              id name="v2" name="version"
+                    from n=1
+                      table name="entry_views" alias="v2"
+                    where:binary op=AND
+                      left:binary op=EQ
+                        left:id name="v2" name="session_key"
+                        right:id name="e" name="session_key"
+                      right:binary op=EQ
+                        left:id name="v2" name="seq"
+                        right:id name="e" name="seq"
+      where:binary op=EQ
+        left:id name="e" name="session_key"
+        right:variable text="?" var=2
+== SELECT e.session_key, MAX(e.created_at) AS last_activity FROM entries e GROUP BY e.session_key HAVING last_activity < ?1 OR (last_activity = ?1 AND e.session_key > ?2) ORDER BY last_activity DESC LIMIT ?3
+stmt kind=1
+  select terms=1
+    core
+      result n=2
+        item span="e.session_key"
+          id name="e" name="session_key"
+        item name="last_activity" span="MAX(e.created_at) "
+          function name="MAX"
+            list n=1
+              item
+                id name="e" name="created_at"
+      from n=1
+        table name="entries" alias="e"
+      group_by n=1
+        item
+          id name="e" name="session_key"
+      having:binary op=OR
+        left:binary op=LT
+          left:id name="last_activity"
+          right:variable text="?1" var=1
+        right:binary op=AND
+          left:binary op=EQ
+            left:id name="last_activity"
+            right:variable text="?1" var=1
+          right:binary op=GT
+            left:id name="e" name="session_key"
+            right:variable text="?2" var=2
+      order_by n=1
+        item sort=2
+          id name="last_activity"
+      limit:variable text="?3" var=3
+== SELECT id, text, strength FROM points ORDER BY strength ASC
+stmt kind=1
+  select terms=1
+    core
+      result n=3
+        item span="id"
+          id name="id"
+        item span="text"
+          id name="text"
+        item span="strength "
+          id name="strength"
+      from n=1
+        table name="points"
+      order_by n=1
+        item sort=1
+          id name="strength"
+== SELECT rowid, bm25(points_fts) AS b FROM points_fts WHERE points_fts MATCH ? ORDER BY b
+stmt kind=1
+  select terms=1
+    core
+      result n=2
+        item span="rowid"
+          id name="rowid"
+        item name="b" span="bm25(points_fts) "
+          function name="bm25"
+            list n=1
+              item
+                id name="points_fts"
+      from n=1
+        table name="points_fts"
+      where:like name="MATCH"
+        left:id name="points_fts"
+        right:variable text="?" var=1
+      order_by n=1
+        item
+          id name="b"
+== SELECT name FROM pragma_table_info('entries')
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="name "
+          id name="name"
+      from n=1
+        table name="pragma_table_info" args=1
+          args n=1
+            item
+              string text="entries"
+== SELECT coalesce(max(created_at), 0) FROM entries
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="coalesce(max(created_at), 0) "
+          function name="coalesce"
+            list n=2
+              item
+                function name="max"
+                  list n=1
+                    item
+                      id name="created_at"
+              item
+                integer text="0"
+      from n=1
+        table name="entries"
+== SELECT id, body FROM queue WHERE state = 'pending' UNION ALL SELECT id, body FROM queue WHERE state = 'retry'
+stmt kind=1
+  select terms=2
+    core
+      result n=2
+        item span="id"
+          id name="id"
+        item span="body "
+          id name="body"
+      from n=1
+        table name="queue"
+      where:binary op=EQ
+        left:id name="state"
+        right:string text="pending"
+    core compound=2
+      result n=2
+        item span="id"
+          id name="id"
+        item span="body "
+          id name="body"
+      from n=1
+        table name="queue"
+      where:binary op=EQ
+        left:id name="state"
+        right:string text="retry"
+== INSERT INTO points_fts(points_fts, rowid, text) VALUES('delete', ?1, ?2)
+stmt kind=2
+  insert
+    target name="points_fts"
+    columns ="points_fts" ="rowid" ="text"
+    select terms=1
+      values
+        row n=3
+          item
+            string text="delete"
+          item
+            variable text="?1" var=1
+          item
+            variable text="?2" var=2
+== CREATE TABLE IF NOT EXISTS scopes2(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '')
+stmt kind=5
+  create_table if_not_exists=1 name="scopes2"
+    column name="key" type="TEXT"
+      cons kind=4
+    column name="value" type="TEXT"
+      cons kind=3
+      cons kind=7 text="''"
+        string text=""
+== CREATE TABLE IF NOT EXISTS queue2(id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT NOT NULL, body TEXT, state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')))
+stmt kind=5
+  create_table if_not_exists=1 name="queue2"
+    column name="id" type="INTEGER"
+      cons kind=4 autoinc=1
+    column name="recipient" type="TEXT"
+      cons kind=3
+    column name="body" type="TEXT"
+    column name="state" type="TEXT"
+      cons kind=3
+      cons kind=7 text="'pending'"
+        string text="pending"
+    column name="attempts" type="INTEGER"
+      cons kind=3
+      cons kind=7 text="0"
+        integer text="0"
+    column name="created_at" type="INTEGER"
+      cons kind=3
+      cons kind=7 text="strftime('%s','now')"
+        function name="strftime"
+          list n=2
+            item
+              string text="%s"
+            item
+              string text="now"
+== CREATE TABLE IF NOT EXISTS messages2(id INTEGER PRIMARY KEY, entity_id INTEGER REFERENCES p(id) ON DELETE CASCADE, body TEXT CHECK(length(body) > 0), UNIQUE(entity_id, body), FOREIGN KEY(entity_id) REFERENCES p(id))
+stmt kind=5
+  create_table if_not_exists=1 name="messages2"
+    column name="id" type="INTEGER"
+      cons kind=4
+    column name="entity_id" type="INTEGER"
+      cons kind=9
+        references table="p" on_delete=3
+          columns ="id"
+          arg kind=3 action=3
+    column name="body" type="TEXT"
+      cons kind=6 text="length(body) > 0"
+        binary op=GT
+          left:function name="length"
+            list n=1
+              item
+                id name="body"
+          right:integer text="0"
+    table_cons kind=3
+      columns n=2
+        item
+          id name="entity_id"
+        item
+          id name="body"
+    table_cons kind=5
+      columns n=1
+        item name="entity_id"
+      references table="p"
+        columns ="id"
+== CREATE TABLE IF NOT EXISTS agent_runs2(a INT, b TEXT, PRIMARY KEY(a,b)) WITHOUT ROWID
+stmt kind=5
+  create_table if_not_exists=1 name="agent_runs2" options=1
+    option without=1 name="ROWID"
+    column name="a" type="INT"
+    column name="b" type="TEXT"
+    table_cons kind=2
+      columns n=2
+        item
+          id name="a"
+        item
+          id name="b"
+== CREATE INDEX IF NOT EXISTS entries_kind ON entries(kind, created_at DESC)
+stmt kind=6
+  create_index if_not_exists=1 name="entries_kind" table="entries"
+    columns n=2
+      item
+        id name="kind"
+      item sort=2
+        id name="created_at"
+== CREATE UNIQUE INDEX IF NOT EXISTS q_state ON queue(state, next_at) WHERE resolved = 0
+stmt kind=6
+  create_index unique=1 if_not_exists=1 name="q_state" table="queue"
+    columns n=2
+      item
+        id name="state"
+      item
+        id name="next_at"
+    where:binary op=EQ
+      left:id name="resolved"
+      right:integer text="0"
+== CREATE VIRTUAL TABLE IF NOT EXISTS points_fts2 USING fts5(text, content='points', content_rowid='id')
+stmt kind=9
+  create_vtab if_not_exists=1 name="points_fts2" module="fts5" args=1
+    arg text="text"
+    arg text="content='points'"
+    arg text="content_rowid='id'"
+== CREATE TRIGGER IF NOT EXISTS points_ai AFTER INSERT ON points BEGIN INSERT INTO points_fts(rowid, text) VALUES (new.id, new.text); END
+stmt kind=8
+  create_trigger if_not_exists=1 name="points_ai" time=2 event=2 table="points"
+    stmt kind=2
+      insert
+        target name="points_fts"
+        columns ="rowid" ="text"
+        select terms=1
+          values
+            row n=2
+              item
+                id name="new" name="id"
+              item
+                id name="new" name="text"
+== CREATE TRIGGER IF NOT EXISTS points_ad AFTER DELETE ON points BEGIN INSERT INTO points_fts(points_fts, rowid, text) VALUES('delete', old.id, old.text); END
+stmt kind=8
+  create_trigger if_not_exists=1 name="points_ad" time=2 event=1 table="points"
+    stmt kind=2
+      insert
+        target name="points_fts"
+        columns ="points_fts" ="rowid" ="text"
+        select terms=1
+          values
+            row n=3
+              item
+                string text="delete"
+              item
+                id name="old" name="id"
+              item
+                id name="old" name="text"
+== CREATE VIEW IF NOT EXISTS v2 AS SELECT a, count(*) AS n FROM t GROUP BY a
+stmt kind=7
+  create_view if_not_exists=1 name="v2"
+    select terms=1
+      core
+        result n=2
+          item span="a"
+            id name="a"
+          item name="n" span="count(*) "
+            function name="count" flags=4
+        from n=1
+          table name="t"
+        group_by n=1
+          item
+            id name="a"
+== ALTER TABLE entries ADD COLUMN extra TEXT
+stmt kind=11
+  alter action=3 table="entries" def="extra TEXT"
+    column name="extra" type="TEXT"
+== ALTER TABLE entries ADD COLUMN flags INTEGER NOT NULL DEFAULT 0
+stmt kind=11
+  alter action=3 table="entries" def="flags INTEGER NOT NULL DEFAULT 0"
+    column name="flags" type="INTEGER"
+      cons kind=3
+      cons kind=7 text="0"
+        integer text="0"
+== BEGIN IMMEDIATE
+stmt kind=12
+  begin mode=2
+== BEGIN
+stmt kind=12
+  begin
+== COMMIT
+stmt kind=13
+  commit
+== END
+stmt kind=13
+  commit
+== ROLLBACK
+stmt kind=14
+  rollback
+== PRAGMA journal_mode=WAL
+stmt kind=17
+  pragma name="journal_mode" value="WAL"
+== PRAGMA synchronous=NORMAL
+stmt kind=17
+  pragma name="synchronous" value="NORMAL"
+== PRAGMA foreign_keys=ON
+stmt kind=17
+  pragma name="foreign_keys" value="ON"
+== PRAGMA user_version
+stmt kind=17
+  pragma name="user_version"
+== PRAGMA user_version = 3
+stmt kind=17
+  pragma name="user_version" value="3"
+== PRAGMA busy_timeout = 5000
+stmt kind=17
+  pragma name="busy_timeout" value="5000"
+== PRAGMA table_info(entries)
+stmt kind=17
+  pragma name="table_info" value="entries"
+== VACUUM
+stmt kind=18
+  vacuum

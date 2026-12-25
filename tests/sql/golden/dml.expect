@@ -1,0 +1,35 @@
+ok tail=61	INSERT INTO t VALUES (1, 2, 3, 4, 5, 6, 7, 8, 'n', 'v', 0, 0)
+ok tail=50	INSERT INTO t (a, b) VALUES (1, 2), (3, 4), (5, 6)
+ok tail=34	INSERT INTO t (a) SELECT a FROM t1
+ok tail=68	INSERT INTO t (a) SELECT a FROM t1 WHERE true ON CONFLICT DO NOTHING
+ok tail=28	INSERT INTO t DEFAULT VALUES
+ok tail=41	INSERT INTO t DEFAULT VALUES RETURNING id
+ok tail=38	INSERT INTO main.t AS x (a) VALUES (1)
+ok tail=40	INSERT OR ROLLBACK INTO t (a) VALUES (1)
+ok tail=37	INSERT OR ABORT INTO t (a) VALUES (1)
+ok tail=36	INSERT OR FAIL INTO t (a) VALUES (1)
+ok tail=38	INSERT OR IGNORE INTO t (a) VALUES (1)
+ok tail=39	INSERT OR REPLACE INTO t (a) VALUES (1)
+ok tail=103	INSERT INTO t (id, a) VALUES (1, 2) ON CONFLICT (id) DO UPDATE SET a = excluded.a WHERE a <> excluded.a
+ok tail=75	INSERT INTO t (id, a) VALUES (1, 2) ON CONFLICT (id) WHERE a > 0 DO NOTHING
+ok tail=95	INSERT INTO t (id, a) VALUES (1, 2) ON CONFLICT (id) DO NOTHING ON CONFLICT DO UPDATE SET a = 1
+ok tail=112	INSERT INTO t (id, a) VALUES (1, 2) ON CONFLICT (id) DO UPDATE SET (a, b) = (excluded.a, excluded.b) RETURNING *
+ok tail=52	INSERT INTO t (a) VALUES (1) RETURNING id, a AS x, *
+ok tail=59	WITH c AS (SELECT 1 AS v) INSERT INTO t (a) SELECT v FROM c
+ok tail=18	UPDATE t SET a = 1
+ok tail=42	UPDATE t SET a = 1, b = b + 1 WHERE id = ?
+ok tail=28	UPDATE OR IGNORE t SET a = 1
+ok tail=42	UPDATE OR REPLACE t SET a = 1 WHERE id = 1
+ok tail=41	UPDATE t SET (a, b) = (1, 2) WHERE id = 1
+ok tail=62	UPDATE t SET (a, b) = (SELECT a, b FROM t1 WHERE t1.id = t.id)
+ok tail=48	UPDATE t SET a = t1.a FROM t1 WHERE t1.id = t.id
+ok tail=75	UPDATE t SET a = x.a FROM t1 AS x JOIN t2 ON t2.id = x.id WHERE x.id = t.id
+ok tail=44	UPDATE t INDEXED BY i1 SET a = 1 WHERE a = 2
+ok tail=30	UPDATE t NOT INDEXED SET a = 1
+semantic msg=no such column: q.a	UPDATE t AS q SET a = 1 WHERE q.id = 1 RETURNING q.a
+ok tail=60	WITH c AS (SELECT 1 AS v) UPDATE t SET a = (SELECT v FROM c)
+ok tail=13	DELETE FROM t
+ok tail=25	DELETE FROM t WHERE a = 1
+ok tail=49	DELETE FROM main.t AS x WHERE x.a = 1 RETURNING *
+ok tail=39	DELETE FROM t INDEXED BY i1 WHERE a = 1
+ok tail=68	WITH c AS (SELECT 1 AS v) DELETE FROM t WHERE a IN (SELECT v FROM c)

@@ -1,0 +1,1149 @@
+== SELECT 1
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="1"
+          integer text="1"
+== SELECT 1, 'a', x'00ff', NULL, 1.5, .5, 1e10, 0x1F, 1_000, 1_000.5_5
+stmt kind=1
+  select terms=1
+    core
+      result n=10
+        item span="1"
+          integer text="1"
+        item span="'a'"
+          string text="a"
+        item span="x'00ff'"
+          blob text="00ff"
+        item span="NULL"
+          null
+        item span="1.5"
+          float text="1.5"
+        item span=".5"
+          float text=".5"
+        item span="1e10"
+          float text="1e10"
+        item span="0x1F"
+          integer text="0x1F"
+        item span="1_000"
+          integer text="1000"
+        item span="1_000.5_5"
+          float text="1000.55"
+== SELECT * FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=1
+        table name="t"
+== SELECT t.* FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star name="t"
+      from n=1
+        table name="t"
+== SELECT t.*, t1.a FROM t, t1
+stmt kind=1
+  select terms=1
+    core
+      result n=2
+        item
+          star name="t"
+        item span="t1.a "
+          id name="t1" name="a"
+      from n=2
+        table name="t"
+        table join=1 name="t1"
+== SELECT a AS x, b y, c 'z', d AS "w" FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=4
+        item name="x" span="a "
+          id name="a"
+        item name="y" span="b "
+          id name="b"
+        item name="z" span="c "
+          id name="c"
+        item name="w"/dq span="d "
+          id name="d"
+      from n=1
+        table name="t"
+== SELECT ALL a FROM t
+stmt kind=1
+  select terms=1
+    core distinct=1
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+== SELECT DISTINCT a, b FROM t
+stmt kind=1
+  select terms=1
+    core distinct=2
+      result n=2
+        item span="a"
+          id name="a"
+        item span="b "
+          id name="b"
+      from n=1
+        table name="t"
+== SELECT a FROM t WHERE a > 1 AND b < 2 OR c = 3
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      where:binary op=OR
+        left:binary op=AND
+          left:binary op=GT
+            left:id name="a"
+            right:integer text="1"
+          right:binary op=LT
+            left:id name="b"
+            right:integer text="2"
+        right:binary op=EQ
+          left:id name="c"
+          right:integer text="3"
+== SELECT a, count(*) FROM t GROUP BY a HAVING count(*) > 1
+stmt kind=1
+  select terms=1
+    core
+      result n=2
+        item span="a"
+          id name="a"
+        item span="count(*) "
+          function name="count" flags=4
+      from n=1
+        table name="t"
+      group_by n=1
+        item
+          id name="a"
+      having:binary op=GT
+        left:function name="count" flags=4
+        right:integer text="1"
+== SELECT a FROM t ORDER BY a DESC, b ASC, c
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      order_by n=3
+        item sort=2
+          id name="a"
+        item sort=1
+          id name="b"
+        item
+          id name="c"
+== SELECT a FROM t ORDER BY a NULLS FIRST, b DESC NULLS LAST
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      order_by n=2
+        item nulls=1
+          id name="a"
+        item sort=2 nulls=2
+          id name="b"
+== SELECT a FROM t LIMIT 10
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      limit:integer text="10"
+== SELECT a FROM t LIMIT 10 OFFSET 5
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      limit:integer text="10"
+      offset:integer text="5"
+== SELECT a FROM t LIMIT 5, 10
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      limit:integer text="10"
+      offset:integer text="5"
+== SELECT a FROM t LIMIT ?
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      limit:variable text="?" var=1
+== SELECT * FROM t JOIN t1 ON t.a = t1.a
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=2
+        table name="t"
+        table join=1 name="t1"
+          on:binary op=EQ
+            left:id name="t" name="a"
+            right:id name="t1" name="a"
+== SELECT * FROM t INNER JOIN t1 ON t.a = t1.a
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=2
+        table name="t"
+        table join=1 name="t1"
+          on:binary op=EQ
+            left:id name="t" name="a"
+            right:id name="t1" name="a"
+== SELECT * FROM t LEFT JOIN t1 ON t.a = t1.a
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=2
+        table name="t"
+        table join=40 name="t1"
+          on:binary op=EQ
+            left:id name="t" name="a"
+            right:id name="t1" name="a"
+== SELECT * FROM t LEFT OUTER JOIN t1 USING (a)
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=2
+        table name="t"
+        table join=40 name="t1"
+          using ="a"
+== SELECT * FROM t CROSS JOIN t1
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=2
+        table name="t"
+        table join=3 name="t1"
+== SELECT * FROM t NATURAL JOIN t1
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=2
+        table name="t"
+        table join=4 name="t1"
+== SELECT * FROM t RIGHT JOIN t1 ON t.a = t1.a
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=2
+        table name="t"
+        table join=48 name="t1"
+          on:binary op=EQ
+            left:id name="t" name="a"
+            right:id name="t1" name="a"
+== SELECT * FROM t FULL OUTER JOIN t1 ON t.a = t1.a
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=2
+        table name="t"
+        table join=56 name="t1"
+          on:binary op=EQ
+            left:id name="t" name="a"
+            right:id name="t1" name="a"
+== SELECT * FROM t NATURAL LEFT OUTER JOIN t1
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=2
+        table name="t"
+        table join=44 name="t1"
+== SELECT * FROM t, t1, t2 WHERE t.a = t1.a AND t1.b = t2.b
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=3
+        table name="t"
+        table join=1 name="t1"
+        table join=1 name="t2"
+      where:binary op=AND
+        left:binary op=EQ
+          left:id name="t" name="a"
+          right:id name="t1" name="a"
+        right:binary op=EQ
+          left:id name="t1" name="b"
+          right:id name="t2" name="b"
+== SELECT * FROM (SELECT a FROM t) AS s
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=1
+        table alias="s"
+          select terms=1
+            core
+              result n=1
+                item span="a "
+                  id name="a"
+              from n=1
+                table name="t"
+== SELECT * FROM (SELECT a FROM t) s JOIN t1 ON s.a = t1.a
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=2
+        table alias="s"
+          select terms=1
+            core
+              result n=1
+                item span="a "
+                  id name="a"
+              from n=1
+                table name="t"
+        table join=1 name="t1"
+          on:binary op=EQ
+            left:id name="s" name="a"
+            right:id name="t1" name="a"
+== SELECT * FROM (t JOIN t1 ON t.a = t1.a)
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=1
+        table
+          from n=2
+            table name="t"
+            table join=1 name="t1"
+              on:binary op=EQ
+                left:id name="t" name="a"
+                right:id name="t1" name="a"
+== SELECT * FROM (t JOIN t1 ON t.a = t1.a) AS j
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=1
+        table alias="j"
+          from n=2
+            table name="t"
+            table join=1 name="t1"
+              on:binary op=EQ
+                left:id name="t" name="a"
+                right:id name="t1" name="a"
+== SELECT * FROM main.t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=1
+        table schema="main" name="t"
+== SELECT * FROM t AS x INDEXED BY i1 WHERE a = 1
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=1
+        table name="t" alias="x" indexed_by="i1"
+      where:binary op=EQ
+        left:id name="a"
+        right:integer text="1"
+== SELECT * FROM t NOT INDEXED
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=1
+        table name="t" not_indexed=1
+== SELECT * FROM json_each('[1,2]')
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=1
+        table name="json_each" args=1
+          args n=1
+            item
+              string text="[1,2]"
+== SELECT * FROM pragma_table_info('t') AS pt
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=1
+        table name="pragma_table_info" alias="pt" args=1
+          args n=1
+            item
+              string text="t"
+== SELECT a FROM t UNION SELECT a FROM t1
+stmt kind=1
+  select terms=2
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+    core compound=1
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t1"
+== SELECT a FROM t UNION ALL SELECT a FROM t1 UNION SELECT b FROM t2 ORDER BY 1 LIMIT 3
+stmt kind=1
+  select terms=3
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+    core compound=2
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t1"
+    core compound=1
+      result n=1
+        item span="b "
+          id name="b"
+      from n=1
+        table name="t2"
+      order_by n=1
+        item
+          integer text="1"
+      limit:integer text="3"
+== SELECT a FROM t INTERSECT SELECT a FROM t1
+stmt kind=1
+  select terms=2
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+    core compound=3
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t1"
+== SELECT a FROM t EXCEPT SELECT a FROM t1
+stmt kind=1
+  select terms=2
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+    core compound=4
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t1"
+== VALUES (1, 2), (3, 4)
+stmt kind=1
+  select terms=1
+    values
+      row n=2
+        item
+          integer text="1"
+        item
+          integer text="2"
+      row n=2
+        item
+          integer text="3"
+        item
+          integer text="4"
+== VALUES (1)
+stmt kind=1
+  select terms=1
+    values
+      row n=1
+        item
+          integer text="1"
+== SELECT * FROM (VALUES (1, 2), (3, 4))
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=1
+        table
+          select terms=1
+            values
+              row n=2
+                item
+                  integer text="1"
+                item
+                  integer text="2"
+              row n=2
+                item
+                  integer text="3"
+                item
+                  integer text="4"
+== SELECT a FROM t UNION VALUES (5)
+stmt kind=1
+  select terms=2
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+    values compound=1
+      row n=1
+        item
+          integer text="5"
+== WITH c AS (SELECT a FROM t) SELECT * FROM c
+stmt kind=1
+  select terms=1
+    with
+      cte name="c"
+        select terms=1
+          core
+            result n=1
+              item span="a "
+                id name="a"
+            from n=1
+              table name="t"
+    core
+      result n=1
+        item
+          star
+      from n=1
+        table name="c"
+== WITH c(x) AS (SELECT a FROM t), d AS (SELECT * FROM c) SELECT * FROM d
+stmt kind=1
+  select terms=1
+    with
+      cte name="c"
+        columns ="x"
+        select terms=1
+          core
+            result n=1
+              item span="a "
+                id name="a"
+            from n=1
+              table name="t"
+      cte name="d"
+        select terms=1
+          core
+            result n=1
+              item
+                star
+            from n=1
+              table name="c"
+    core
+      result n=1
+        item
+          star
+      from n=1
+        table name="d"
+== WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 10) SELECT n FROM r
+stmt kind=1
+  select terms=1
+    with recursive=1
+      cte name="r"
+        columns ="n"
+        select terms=2
+          core
+            result n=1
+              item span="1 "
+                integer text="1"
+          core compound=2
+            result n=1
+              item span="n + 1 "
+                binary op=ADD
+                  left:id name="n"
+                  right:integer text="1"
+            from n=1
+              table name="r"
+            where:binary op=LT
+              left:id name="n"
+              right:integer text="10"
+    core
+      result n=1
+        item span="n "
+          id name="n"
+      from n=1
+        table name="r"
+== WITH c AS MATERIALIZED (SELECT 1) SELECT * FROM c
+stmt kind=1
+  select terms=1
+    with
+      cte name="c" materialized=1
+        select terms=1
+          core
+            result n=1
+              item span="1"
+                integer text="1"
+    core
+      result n=1
+        item
+          star
+      from n=1
+        table name="c"
+== WITH c AS NOT MATERIALIZED (SELECT 1) SELECT * FROM c
+stmt kind=1
+  select terms=1
+    with
+      cte name="c" materialized=2
+        select terms=1
+          core
+            result n=1
+              item span="1"
+                integer text="1"
+    core
+      result n=1
+        item
+          star
+      from n=1
+        table name="c"
+== SELECT (SELECT max(a) FROM t1 WHERE t1.b = t.b) FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="(SELECT max(a) FROM t1 WHERE t1.b = t.b) "
+          subquery
+            select:select terms=1
+              core
+                result n=1
+                  item span="max(a) "
+                    function name="max"
+                      list n=1
+                        item
+                          id name="a"
+                from n=1
+                  table name="t1"
+                where:binary op=EQ
+                  left:id name="t1" name="b"
+                  right:id name="t" name="b"
+      from n=1
+        table name="t"
+== SELECT a FROM t WHERE EXISTS (SELECT 1 FROM t1 WHERE t1.a = t.a)
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      where:exists
+        select:select terms=1
+          core
+            result n=1
+              item span="1 "
+                integer text="1"
+            from n=1
+              table name="t1"
+            where:binary op=EQ
+              left:id name="t1" name="a"
+              right:id name="t" name="a"
+== SELECT a FROM t WHERE NOT EXISTS (SELECT 1 FROM t1)
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      where:unary op=NOT
+        left:exists
+          select:select terms=1
+            core
+              result n=1
+                item span="1 "
+                  integer text="1"
+              from n=1
+                table name="t1"
+== SELECT a FROM t WHERE a IN (SELECT a FROM t1)
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      where:in
+        left:id name="a"
+        select:select terms=1
+          core
+            result n=1
+              item span="a "
+                id name="a"
+            from n=1
+              table name="t1"
+== SELECT a FROM t WHERE a NOT IN (1, 2, 3)
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      where:in flags=16
+        left:id name="a"
+        list n=3
+          item
+            integer text="1"
+          item
+            integer text="2"
+          item
+            integer text="3"
+== SELECT a FROM t WHERE a IN ()
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      where:in
+        left:id name="a"
+        list n=0
+== SELECT a FROM t WHERE a IN t1
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      where:in name="t1" flags=64
+        left:id name="a"
+== SELECT a FROM t WHERE (a, b) IN (SELECT a, b FROM t1)
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      where:in
+        left:vector
+          list n=2
+            item
+              id name="a"
+            item
+              id name="b"
+        select:select terms=1
+          core
+            result n=2
+              item span="a"
+                id name="a"
+              item span="b "
+                id name="b"
+            from n=1
+              table name="t1"
+== SELECT a FROM t WHERE (a, b) = (1, 2)
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      where:binary op=EQ
+        left:vector
+          list n=2
+            item
+              id name="a"
+            item
+              id name="b"
+        right:vector
+          list n=2
+            item
+              integer text="1"
+            item
+              integer text="2"
+== SELECT a, row_number() OVER (ORDER BY a) FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=2
+        item span="a"
+          id name="a"
+        item span="row_number() OVER (ORDER BY a) "
+          function name="row_number"
+            window
+              order n=1
+                item
+                  id name="a"
+      from n=1
+        table name="t"
+== SELECT a, sum(b) OVER (PARTITION BY c ORDER BY a ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=2
+        item span="a"
+          id name="a"
+        item span="sum(b) OVER (PARTITION BY c ORDER BY a ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) "
+          function name="sum"
+            list n=1
+              item
+                id name="b"
+            window frame=2 between=1 start=1 end=3
+              partition n=1
+                item
+                  id name="c"
+              order n=1
+                item
+                  id name="a"
+      from n=1
+        table name="t"
+== SELECT a, sum(b) OVER w FROM t WINDOW w AS (PARTITION BY c)
+stmt kind=1
+  select terms=1
+    core
+      result n=2
+        item span="a"
+          id name="a"
+        item span="sum(b) OVER w "
+          function name="sum"
+            list n=1
+              item
+                id name="b"
+            window base="w" ref=1
+      from n=1
+        table name="t"
+      def:window name="w"
+        partition n=1
+          item
+            id name="c"
+== SELECT a, sum(b) OVER (w ORDER BY a) FROM t WINDOW w AS (PARTITION BY c)
+stmt kind=1
+  select terms=1
+    core
+      result n=2
+        item span="a"
+          id name="a"
+        item span="sum(b) OVER (w ORDER BY a) "
+          function name="sum"
+            list n=1
+              item
+                id name="b"
+            window base="w"
+              order n=1
+                item
+                  id name="a"
+      from n=1
+        table name="t"
+      def:window name="w"
+        partition n=1
+          item
+            id name="c"
+== SELECT a, sum(b) OVER win1, avg(b) OVER win2 FROM t WINDOW win1 AS (ORDER BY a), win2 AS (win1 ROWS 2 PRECEDING)
+stmt kind=1
+  select terms=1
+    core
+      result n=3
+        item span="a"
+          id name="a"
+        item span="sum(b) OVER win1"
+          function name="sum"
+            list n=1
+              item
+                id name="b"
+            window base="win1" ref=1
+        item span="avg(b) OVER win2 "
+          function name="avg"
+            list n=1
+              item
+                id name="b"
+            window base="win2" ref=1
+      from n=1
+        table name="t"
+      def:window name="win1"
+        order n=1
+          item
+            id name="a"
+      def:window name="win2" base="win1" frame=2 start=2
+        start:integer text="2"
+== SELECT sum(b) OVER (ORDER BY a RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE TIES) FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="sum(b) OVER (ORDER BY a RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE TIES) "
+          function name="sum"
+            list n=1
+              item
+                id name="b"
+            window frame=1 between=1 start=2 end=4 exclude=4
+              order n=1
+                item
+                  id name="a"
+              start:integer text="1"
+              end:integer text="1"
+      from n=1
+        table name="t"
+== SELECT sum(b) OVER (ORDER BY a GROUPS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING EXCLUDE NO OTHERS) FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="sum(b) OVER (ORDER BY a GROUPS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING EXCLUDE NO OTHERS) "
+          function name="sum"
+            list n=1
+              item
+                id name="b"
+            window frame=3 between=1 start=3 end=5 exclude=1
+              order n=1
+                item
+                  id name="a"
+      from n=1
+        table name="t"
+== SELECT sum(b) OVER (ROWS 3 PRECEDING EXCLUDE CURRENT ROW) FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="sum(b) OVER (ROWS 3 PRECEDING EXCLUDE CURRENT ROW) "
+          function name="sum"
+            list n=1
+              item
+                id name="b"
+            window frame=2 start=2 exclude=2
+              start:integer text="3"
+      from n=1
+        table name="t"
+== SELECT sum(b) OVER (ROWS BETWEEN 1 FOLLOWING AND 3 FOLLOWING EXCLUDE GROUP) FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="sum(b) OVER (ROWS BETWEEN 1 FOLLOWING AND 3 FOLLOWING EXCLUDE GROUP) "
+          function name="sum"
+            list n=1
+              item
+                id name="b"
+            window frame=2 between=1 start=4 end=4 exclude=3
+              start:integer text="1"
+              end:integer text="3"
+      from n=1
+        table name="t"
+== SELECT count(*) FILTER (WHERE a > 1) FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="count(*) FILTER (WHERE a > 1) "
+          function name="count" flags=4
+            filter:binary op=GT
+              left:id name="a"
+              right:integer text="1"
+      from n=1
+        table name="t"
+== SELECT count(*) FILTER (WHERE a > 1) OVER (PARTITION BY b) FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="count(*) FILTER (WHERE a > 1) OVER (PARTITION BY b) "
+          function name="count" flags=4
+            filter:binary op=GT
+              left:id name="a"
+              right:integer text="1"
+            window
+              partition n=1
+                item
+                  id name="b"
+      from n=1
+        table name="t"
+== SELECT group_concat(a, ',' ORDER BY b DESC) FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="group_concat(a, ',' ORDER BY b DESC) "
+          function name="group_concat"
+            list n=2
+              item
+                id name="a"
+              item
+                string text=","
+            order_by n=1
+              item sort=2
+                id name="b"
+      from n=1
+        table name="t"
+== SELECT count(DISTINCT a) FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="count(DISTINCT a) "
+          function name="count" flags=1
+            list n=1
+              item
+                id name="a"
+      from n=1
+        table name="t"
+== SELECT max(a, b), min(a, b, c) FROM t
+stmt kind=1
+  select terms=1
+    core
+      result n=2
+        item span="max(a, b)"
+          function name="max"
+            list n=2
+              item
+                id name="a"
+              item
+                id name="b"
+        item span="min(a, b, c) "
+          function name="min"
+            list n=3
+              item
+                id name="a"
+              item
+                id name="b"
+              item
+                id name="c"
+      from n=1
+        table name="t"
+== SELECT a FROM t WHERE a = 1 GROUP BY a, b HAVING sum(c) > 0 WINDOW w AS (ORDER BY a) ORDER BY a LIMIT 1 OFFSET 1
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item span="a "
+          id name="a"
+      from n=1
+        table name="t"
+      where:binary op=EQ
+        left:id name="a"
+        right:integer text="1"
+      group_by n=2
+        item
+          id name="a"
+        item
+          id name="b"
+      having:binary op=GT
+        left:function name="sum"
+          list n=1
+            item
+              id name="c"
+        right:integer text="0"
+      def:window name="w"
+        order n=1
+          item
+            id name="a"
+      order_by n=1
+        item
+          id name="a"
+      limit:integer text="1"
+      offset:integer text="1"
+== SELECT * FROM t WHERE a = ?1 AND b = :name AND c = @x AND d = $y
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item
+          star
+      from n=1
+        table name="t"
+      where:binary op=AND
+        left:binary op=AND
+          left:binary op=AND
+            left:binary op=EQ
+              left:id name="a"
+              right:variable text="?1" var=1
+            right:binary op=EQ
+              left:id name="b"
+              right:variable text=":name" var=2
+          right:binary op=EQ
+            left:id name="c"
+            right:variable text="@x" var=3
+        right:binary op=EQ
+          left:id name="d"
+          right:variable text="$y" var=4

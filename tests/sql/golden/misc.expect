@@ -1,0 +1,39 @@
+ok tail=26	BEGIN DEFERRED TRANSACTION
+ok tail=15	BEGIN EXCLUSIVE
+ok tail=21	BEGIN TRANSACTION tx1
+ok tail=18	COMMIT TRANSACTION
+ok tail=15	END TRANSACTION
+ok tail=20	ROLLBACK TRANSACTION
+ok tail=13	SAVEPOINT sp1
+ok tail=11	RELEASE sp1
+ok tail=21	RELEASE SAVEPOINT sp1
+ok tail=15	ROLLBACK TO sp1
+ok tail=25	ROLLBACK TO SAVEPOINT sp1
+ok tail=37	ROLLBACK TRANSACTION TO SAVEPOINT sp1
+ok tail=24	PRAGMA main.journal_mode
+ok tail=25	PRAGMA cache_size = -2000
+ok tail=25	PRAGMA cache_size = +2000
+ok tail=28	PRAGMA journal_mode = delete
+ok tail=25	PRAGMA foreign_keys = off
+ok tail=25	PRAGMA encoding = 'UTF-8'
+ok tail=22	PRAGMA table_info('t')
+ok tail=20	PRAGMA index_list(t)
+ok tail=15	PRAGMA optimize
+ok tail=27	PRAGMA mmap_size(268435456)
+ok tail=27	PRAGMA temp_store = DEFAULT
+ok tail=14	PRAGMA x = 1.5
+ok tail=16	EXPLAIN SELECT 1
+ok tail=46	EXPLAIN QUERY PLAN SELECT * FROM t WHERE a = 1
+ok tail=36	EXPLAIN INSERT INTO t (a) VALUES (1)
+ok tail=26	ATTACH 'other.db' AS other
+ok tail=41	ATTACH DATABASE ':memory:' AS aux KEY 'k'
+ok tail=10	DETACH aux
+ok tail=19	DETACH DATABASE aux
+ok tail=11	VACUUM main
+ok tail=23	VACUUM INTO 'backup.db'
+ok tail=28	VACUUM main INTO 'backup.db'
+ok tail=1	;
+ok tail=10	;;SELECT 1
+ok tail=9	SELECT 1;
+ok tail=9	SELECT 1; SELECT 2
+ok tail=10	SELECT 1 ; garbage

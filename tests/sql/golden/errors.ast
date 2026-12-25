@@ -1,0 +1,7 @@
+== SELECT ?1a
+stmt kind=1
+  select terms=1
+    core
+      result n=1
+        item name="a" span="?1"
+          variable text="?1" var=1

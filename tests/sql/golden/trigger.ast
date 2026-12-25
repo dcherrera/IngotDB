@@ -1,0 +1,177 @@
+== CREATE TRIGGER n5 AFTER INSERT ON t BEGIN UPDATE t1 SET a = new.a WHERE id = new.id; END
+stmt kind=8
+  create_trigger name="n5" time=2 event=2 table="t"
+    stmt kind=3
+      update
+        target name="t1"
+        set n=1
+          item name="a"
+            id name="new" name="a"
+        where:binary op=EQ
+          left:id name="id"
+          right:id name="new" name="id"
+== CREATE TRIGGER n5 BEFORE DELETE ON t FOR EACH ROW BEGIN DELETE FROM t1 WHERE id = old.id; END
+stmt kind=8
+  create_trigger name="n5" time=1 event=1 table="t" for_each_row=1
+    stmt kind=4
+      delete
+        target name="t1"
+        where:binary op=EQ
+          left:id name="id"
+          right:id name="old" name="id"
+== CREATE TRIGGER n5 AFTER UPDATE OF a, b ON t WHEN new.a <> old.a BEGIN INSERT INTO t1 (a) VALUES (new.a); SELECT 1; END
+stmt kind=8
+  create_trigger name="n5" time=2 event=3 table="t"
+    of ="a" ="b"
+    when:binary op=NE
+      left:id name="new" name="a"
+      right:id name="old" name="a"
+    stmt kind=2
+      insert
+        target name="t1"
+        columns ="a"
+        select terms=1
+          values
+            row n=1
+              item
+                id name="new" name="a"
+    stmt kind=1
+      select terms=1
+        core
+          result n=1
+            item span="1"
+              integer text="1"
+== CREATE TRIGGER IF NOT EXISTS n5 UPDATE ON t BEGIN SELECT RAISE(ABORT, 'no'); END
+stmt kind=8
+  create_trigger if_not_exists=1 name="n5" event=3 table="t"
+    stmt kind=1
+      select terms=1
+        core
+          result n=1
+            item span="RAISE(ABORT, 'no')"
+              raise op=3
+                left:string text="no"
+== CREATE TEMP TRIGGER n5 INSTEAD OF INSERT ON v BEGIN INSERT INTO t (a, b) VALUES (new.a, new.b); END
+stmt kind=8
+  create_trigger temp=1 name="n5" time=3 event=2 table="v"
+    stmt kind=2
+      insert
+        target name="t"
+        columns ="a" ="b"
+        select terms=1
+          values
+            row n=2
+              item
+                id name="new" name="a"
+              item
+                id name="new" name="b"
+== CREATE TRIGGER n5 BEFORE INSERT ON t BEGIN SELECT RAISE(IGNORE) WHERE new.a IS NULL; SELECT RAISE(FAIL, 'x'), RAISE(ROLLBACK, 'y'); END
+stmt kind=8
+  create_trigger name="n5" time=1 event=2 table="t"
+    stmt kind=1
+      select terms=1
+        core
+          result n=1
+            item span="RAISE(IGNORE) "
+              raise op=1
+          where:binary op=IS
+            left:id name="new" name="a"
+            right:null
+    stmt kind=1
+      select terms=1
+        core
+          result n=2
+            item span="RAISE(FAIL, 'x')"
+              raise op=4
+                left:string text="x"
+            item span="RAISE(ROLLBACK, 'y')"
+              raise op=2
+                left:string text="y"
+== CREATE TRIGGER n5 AFTER INSERT ON t BEGIN INSERT OR REPLACE INTO t1 (id, a) SELECT new.id, new.a; REPLACE INTO t2 (id) VALUES (new.id); END
+stmt kind=8
+  create_trigger name="n5" time=2 event=2 table="t"
+    stmt kind=2
+      insert conflict=5
+        target name="t1"
+        columns ="id" ="a"
+        select terms=1
+          core
+            result n=2
+              item span="new.id"
+                id name="new" name="id"
+              item span="new.a"
+                id name="new" name="a"
+    stmt kind=2
+      insert conflict=5
+        target name="t2"
+        columns ="id"
+        select terms=1
+          values
+            row n=1
+              item
+                id name="new" name="id"
+== CREATE TRIGGER n5 AFTER INSERT ON t BEGIN INSERT INTO t1 (id, a) VALUES (new.id, new.a) ON CONFLICT (id) DO UPDATE SET a = excluded.a; END
+stmt kind=8
+  create_trigger name="n5" time=2 event=2 table="t"
+    stmt kind=2
+      insert
+        target name="t1"
+        columns ="id" ="a"
+        select terms=1
+          values
+            row n=2
+              item
+                id name="new" name="id"
+              item
+                id name="new" name="a"
+        upsert
+          target n=1
+            item
+              id name="id"
+          set n=1
+            item name="a"
+              id name="excluded" name="a"
+== CREATE TRIGGER n5 AFTER INSERT ON t BEGIN UPDATE OR IGNORE t1 SET a = 1 FROM t2 WHERE t2.id = t1.id; END
+stmt kind=8
+  create_trigger name="n5" time=2 event=2 table="t"
+    stmt kind=3
+      update conflict=4
+        target name="t1"
+        set n=1
+          item name="a"
+            integer text="1"
+        from n=1
+          table name="t2"
+        where:binary op=EQ
+          left:id name="t2" name="id"
+          right:id name="t1" name="id"
+== CREATE TRIGGER n5 AFTER INSERT ON t BEGIN WITH c AS (SELECT 1) SELECT * FROM c; END
+stmt kind=8
+  create_trigger name="n5" time=2 event=2 table="t"
+    stmt kind=1
+      select terms=1
+        with
+          cte name="c"
+            select terms=1
+              core
+                result n=1
+                  item span="1"
+                    integer text="1"
+        core
+          result n=1
+            item
+              star
+          from n=1
+            table name="c"
+== CREATE TRIGGER main.n5 AFTER INSERT ON t BEGIN SELECT 1; END
+stmt kind=8
+  create_trigger schema="main" name="n5" time=2 event=2 table="t"
+    stmt kind=1
+      select terms=1
+        core
+          result n=1
+            item span="1"
+              integer text="1"
+== DROP TRIGGER n5
+stmt kind=10
+  drop what=4 name="n5"
