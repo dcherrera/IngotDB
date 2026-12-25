@@ -1,0 +1,64 @@
+name: ci
+
+# Build and test on every push and pull request:
+#   linux-gcc15-v2    gcc 15, -march=x86-64-v2, tests run on a no-AVX CPU model (qemu Nehalem)
+#   linux-clang-v2    clang, -march=x86-64-v2
+#   linux-sanitizers  clang, AddressSanitizer + UndefinedBehaviorSanitizer
+#   macos             Apple clang (arm64)
+# Every build uses -Werror: a new warning fails the job.
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  linux-gcc15-v2:
+    runs-on: ubuntu-latest
+    container: gcc:15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - name: Install qemu-user
+        run: apt-get update -q && apt-get install -y -q --no-install-recommends qemu-user
+      - name: Prove the CPU model has no AVX
+        run: scripts/check-no-avx-cpu.sh "qemu-x86_64 -cpu Nehalem" gcc
+      - name: make test (gcc 15, x86-64-v2, no-AVX CPU)
+        run: |
+          gcc --version | head -1
+          make -j2 CC=gcc MARCH=x86-64-v2 RUN="qemu-x86_64 -cpu Nehalem" test
+
+  linux-clang-v2:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - name: make test (clang, x86-64-v2)
+        run: |
+          clang --version | head -1
+          make -j2 CC=clang MARCH=x86-64-v2 test
+
+  linux-sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - name: make test (ASan + UBSan)
+        run: make -j2 CC=clang SAN=1 test
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - name: make test (Apple clang)
+        run: |
+          clang --version | head -1
+          make -j3 CC=clang test
