@@ -53,7 +53,7 @@ IDB_SRC := src/idb_error.c src/idb_io.c src/idb_stub.c src/idb_buf.c src/idb_has
            src/idb_mem.c src/idb_db.c src/idb_txn.c src/idb_lock.c src/idb_manifest.c \
            src/idb_refresh.c src/idb_ingotts.c src/idb_cache.c src/idb_seg_write.c \
            src/idb_seg_read.c src/idb_view.c src/idb_read.c src/idb_iter.c src/idb_seal.c \
-           src/idb_index.c \
+           src/idb_index.c src/idb_undo.c \
            src/fts/tok_unicode61.c src/fts/tok_unicode61_tables.c
 
 # SQL front end (spec v2 §23.1): tokenizer, parser, printer, dump.
@@ -65,14 +65,15 @@ SQL_SRC := src/sql/arena.c src/sql/tok.c src/sql/keyword.c src/sql/parse_core.c 
 SQL_SRC += src/sql/num.c src/sql/fmt_real.c src/sql/value.c src/sql/affinity.c src/sql/compare.c \
            src/sql/value_ops.c src/sql/func.c src/sql/func_core.c src/sql/func_text.c \
            src/sql/func_agg.c src/sql/expr_bind.c src/sql/expr_bind_call.c src/sql/expr_eval.c \
-           src/sql/expr_agg.c
+           src/sql/expr_agg.c src/sql/keyenc.c src/sql/table.c
 IDB_SRC += $(SQL_SRC)
 IDB_OBJ := $(addprefix $(B)/,$(IDB_SRC:.c=.o))
 
 TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_idb_row test_idb_log test_idb_mem test_idb_txn test_idb_recover test_idb_diff test_idb_threads test_fts_unicode61 \
          test_idb_lock test_idb_manifest test_idb_refresh test_idb_multiproc \
-         test_idb_cache test_idb_seg test_idb_seal test_idb_iter test_idb_index \
-         test_sql_tok test_sql_parse test_sql_features test_sql_golden test_sql_expr test_sql_value
+         test_idb_cache test_idb_seg test_idb_seal test_idb_iter test_idb_index test_idb_undo \
+         test_sql_tok test_sql_parse test_sql_features test_sql_golden test_sql_expr test_sql_value \
+         test_sql_keyenc test_sql_table
 TEST_BINS := $(addprefix $(B)/tests/,$(TESTS))
 # Test tools: built with the tests, not run by make test.
 TOOLS := sql/sqlparse
@@ -356,9 +357,22 @@ $(B)/difftest/%.o: tests/diff/%.c $(ORACLE_DIR)/sqlite3.c
 $(DIFF_BIN): $(DIFF_OBJ) $(B)/oracle/sqlite3.o
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-difftest: $(DIFF_BIN)
-	@mkdir -p $(DIFF_WORK)
+# Phase 14a's storage (key order, DDL, rowids, unique indexes, savepoints) against the same
+# oracle, linked with libingotdb (tests/oracle/test_sql_table_oracle.c).
+TABLE_ORACLE := $(B)/oracle/test_sql_table_oracle
+
+$(B)/oracle/test_sql_table_oracle.o: tests/oracle/test_sql_table_oracle.c $(ORACLE_DIR)/sqlite3.c | submodule-check
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) $(IDB_WARN) $(CPPFLAGS_ALL) -Itests -Itests/oracle -isystem $(ORACLE_DIR) \
+	    -DIDB_TEST_TMPDIR='"$(TEST_TMP)"' -c -o $@ $<
+
+$(TABLE_ORACLE): $(B)/oracle/test_sql_table_oracle.o $(B)/oracle/sqlite3.o $(LIB_IDB) $(LIB_ITS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+difftest: $(DIFF_BIN) $(TABLE_ORACLE)
+	@mkdir -p $(DIFF_WORK) $(TEST_TMP)
 	$(RUN) $(DIFF_BIN) --work $(DIFF_WORK) --expect green tests/diff/corpus/*.sqlrec
 	sh tests/diff/redproof.sh $(DIFF_BIN) $(DIFF_WORK) "$(RUN)"
+	$(RUN) $(TABLE_ORACLE)
 
--include $(DIFF_OBJ:.o=.d)
+-include $(DIFF_OBJ:.o=.d) $(B)/oracle/test_sql_table_oracle.d

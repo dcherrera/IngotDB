@@ -54,7 +54,7 @@ static void table_checks(void)
     def.flags = IDB_KEY_AUTO; /* auto needs one int key */
     CHECK_EQ_INT(idb_schema_add_table(s, &def), IDB_ESCHEMA);
     def.flags = IDB_TABLE_SQL;
-    CHECK_EQ_INT(idb_schema_add_table(s, &def), IDB_ENOTIMPL);
+    CHECK_EQ_INT(idb_schema_add_table(s, &def), IDB_ESCHEMA); /* SQL: one INT NOT NULL key */
     def.flags = 0;
     def.cols = dup;
     def.ncols = 2;

@@ -97,8 +97,8 @@ static mem_node *find_ge(const idb_mem *m, const void *key, size_t klen, uint64_
     return x->next[0];
 }
 
-int idb_mem_add(idb_mem *m, const void *key, size_t klen, uint64_t seq, int kind,
-                const void *val, size_t vlen)
+int idb_mem_add_undo(idb_mem *m, const void *key, size_t klen, uint64_t seq, int kind,
+                     const void *val, size_t vlen, idb_mem_undo_rec *u)
 {
     mem_node *prev[MAX_HEIGHT], *x;
     const uint8_t *v = NULL;
@@ -111,6 +111,8 @@ int idb_mem_add(idb_mem *m, const void *key, size_t klen, uint64_t seq, int kind
             return IDB_ENOMEM;
     }
     if (x && rec_cmp(&x->rec, key, klen, seq) == 0) {
+        if (u)
+            *u = (idb_mem_undo_rec){x, 1, x->rec.kind, x->rec.val, x->rec.vlen};
         x->rec.kind = kind; /* same version again: replace */
         x->rec.val = v;
         x->rec.vlen = vlen;
@@ -138,7 +140,33 @@ int idb_mem_add(idb_mem *m, const void *key, size_t klen, uint64_t seq, int kind
         prev[lvl]->next[lvl] = x;
     }
     m->count++;
+    if (u)
+        *u = (idb_mem_undo_rec){x, 0, 0, NULL, 0};
     return 0;
+}
+
+int idb_mem_add(idb_mem *m, const void *key, size_t klen, uint64_t seq, int kind,
+                const void *val, size_t vlen)
+{
+    return idb_mem_add_undo(m, key, klen, seq, kind, val, vlen, NULL);
+}
+
+void idb_mem_undo(idb_mem *m, const idb_mem_undo_rec *u)
+{
+    mem_node *prev[MAX_HEIGHT], *x = u->node;
+
+    if (u->existed) {
+        x->rec.kind = u->kind;
+        x->rec.val = u->val;
+        x->rec.vlen = u->vlen;
+        return;
+    }
+    find_ge(m, x->rec.key, x->rec.klen, x->rec.seq, prev);
+    for (int lvl = 0; lvl < x->height; lvl++) {
+        if (prev[lvl]->next[lvl] == x)
+            prev[lvl]->next[lvl] = x->next[lvl]; /* x keeps its links: cursors on it move on */
+    }
+    m->count--;
 }
 
 void idb_mem_seek(const idb_mem *m, idb_mem_it *it, const void *key, size_t klen, uint64_t seq)

@@ -32,6 +32,7 @@ IDB_TEST_MAIN("test_idb_error")
         {IDB_EREMOTEFS, "IDB_EREMOTEFS"},
         {IDB_EFAILED, "IDB_EFAILED"},
         {IDB_ENOTIMPL, "IDB_ENOTIMPL"},
+        {IDB_EFULL, "IDB_EFULL"},
     };
     size_t n = sizeof want / sizeof want[0];
 

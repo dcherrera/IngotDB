@@ -9,7 +9,8 @@
  *         the row calls (get, put, put_new, update, append, delete, next_id), scans and
  *         idb_count, over the logs, the memtable and sealed segments; many processes per store
  *         (LOCK per write transaction, refresh at every idb_begin, background sealing,
- *         docs/concurrency.md). Not built yet (IDB_ENOTIMPL): idb_snapshot_copy, idb_check.
+ *         docs/concurrency.md); savepoints and atomic row calls (undo log). Not built yet
+ *         (IDB_ENOTIMPL): idb_snapshot_copy, idb_check.
  *         Until blob extents (Phase 5), a row value is at most ~15 MiB (IDB_EARG past it).
  * @issues None
  * @todo None
@@ -54,7 +55,8 @@ enum {
     IDB_EREMOTEFS = -211, /* the directory is on a network file system (flock/mmap unsafe) */
     IDB_EFAILED = -212,   /* the handle failed an earlier write (EIO/ENOSPC) and accepts no more */
     IDB_ENOTIMPL = -213,  /* the call exists but is not built yet */
-    IDB_ERROR_MIN = -213  /* lowest IDB_E* code (for tables and tests) */
+    IDB_EFULL = -214,     /* no rowid left: a SQL table's rowid reached INT64_MAX (spec v2 §22.6) */
+    IDB_ERROR_MIN = -214  /* lowest IDB_E* code (for tables and tests) */
 };
 
 /* ---- value types ---- */
@@ -159,6 +161,19 @@ int idb_commit(idb_txn *t, uint64_t *seq);
 
 /** Discard the transaction (nothing written). NULL is a no-op. */
 void idb_rollback(idb_txn *t);
+
+/* ---- savepoints (spec v2 §23.6): marks in a write transaction's undo log ----
+ * A row call that fails (any < 0 return) changes nothing: it takes back its own writes, index
+ * entries and ids. Savepoints nest; an iterator open across a rollback may see either state. */
+/** Open a savepoint; *sp = its depth (1 = the outermost open one). @return 0, IDB_EARG,
+ *  IDB_EREADONLY (a read transaction) or IDB_ENOMEM */
+int idb_savepoint(idb_txn *t, int *sp);
+/** Take back every change since savepoint sp opened (rows, index entries, ids, schema). sp
+ *  stays open; the savepoints opened after it are closed. @return 0 or IDB_EARG */
+int idb_savepoint_rollback(idb_txn *t, int sp);
+/** Close savepoint sp and every one opened after it, keeping their changes. @return 0 or
+ *  IDB_EARG */
+int idb_savepoint_release(idb_txn *t, int sp);
 
 /* ---- rows ---- */
 /** Read the row with primary key key (nkey values) into row[0..ncols) (ncols <= the table's

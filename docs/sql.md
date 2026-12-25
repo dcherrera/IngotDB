@@ -168,3 +168,45 @@ count(*), group_concat (1 and 2 arguments), max, min, sum, total, each with `DIS
   against SQLite (cases; random statements over parameters and random typed tables, scalar and aggregate; real → text,
   `quote()`, and text → REAL / INTEGER / NUMERIC).
 - `make expr-redproof` breaks the code many ways and requires `test_sql_expr` to fail each time.
+
+## Storage: SQL tables and the transaction overlay
+
+SQL tables live on v1 storage (spec v2 §23.5-§23.6, Phase 14a; the byte formats are in `docs/format.md`, "SQL tables").
+
+### Tables and indexes (`src/sql/table.h`)
+
+- `idb_sql_table_create(t, sql, msg, cap)` / `idb_sql_index_create(...)` run one CREATE TABLE / CREATE [UNIQUE] INDEX inside
+  a write transaction, as SQLite 3.54.0 does: the stored text, implicit indexes for `PRIMARY KEY` and `UNIQUE` in constraint
+  order named `sqlite_autoindex_<table>_<n>` (one with the same columns as an earlier one is not made), `INTEGER PRIMARY KEY`
+  aliasing the rowid (one column declared exactly `INTEGER`; not the column form with `DESC`), and SQLite's messages (`table
+  t already exists`, `duplicate column name: a`, `AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY`, `no such table:
+  main.t`, `UNIQUE constraint failed: t.a`, ...). `IF NOT EXISTS` on an existing object changes nothing.
+- Refused with `unsupported: ...`: TEMP, attached schemas, WITHOUT ROWID, STRICT, `CREATE TABLE ... AS SELECT`, generated
+  columns, non-BINARY collations, expression and partial indexes. `DESC` index columns are accepted and stored ascending
+  (only the order of results without ORDER BY can differ, §22.7).
+- `NOT NULL`, `DEFAULT`, `CHECK` and `REFERENCES` stay in the text; the VM enforces them (Phases 14b, 16).
+- `idb_sql_rowid_new`: `max(rowid) + 1` (1 when empty; a deleted top rowid comes again); with `AUTOINCREMENT`
+  `max(counter, max(rowid)) + 1`. At `INT64_MAX` both are `IDB_EFULL` (SQLite tries random rowids for a plain table:
+  a documented difference). Nothing changes until the row is put; a put above the counter moves it.
+- `idb_sql_schema_cookie`: different for every schema object the transaction can see (a commit, a DDL, a rollback that
+  takes one back), so a prepared statement re-prepares when it differs. `idb_sql_schema_rows`: the `sqlite_schema` rows
+  in creation order.
+
+### Overlay, undo log, savepoints (`include/ingotdb.h`, `src/idb_undo.c`)
+
+- A write transaction's overlay is read first by gets and scans (read-your-writes). Every overlay, id-counter and schema
+  change goes through an undo log; a savepoint is a mark in it (`idb_savepoint`, `idb_savepoint_rollback` keeps the
+  savepoint open, `idb_savepoint_release` closes it and the ones inside it).
+- Every row call and DDL runs inside an implicit savepoint: one that fails changes nothing (its index entries and id-counter
+  move included), as SQLite's statement rollback does. The VM wraps each statement the same way.
+- The overlay is capped at 256 MiB (`IDB_ENOMEM` past it). An iterator open across a rollback stays valid and may see
+  either state.
+
+### Tests
+
+- `test_idb_undo`, `test_sql_table`, `test_sql_keyenc` (10^6 random mixed pairs against Phase 12a's comparator) and the
+  reference model `test_idb_diff` (savepoints and rollbacks to them in every seed) run in `make test`.
+- `test_sql_table_oracle` (in `make difftest`): 10^6 mixed values sorted by the key encoding vs SQLite's `ORDER BY`, position
+  by position; DDL outcomes, messages and `sqlite_schema` rows vs SQLite; random write transactions with savepoints (SQL on
+  SQLite, storage calls on IngotDB), tables and index order compared after every statement.
+- `make redproof` holds a mutant for each rule above; each must fail its test.

@@ -12,7 +12,9 @@
  * A version record is (key, seq, kind, value): kind PUT (value = row value), TOMB (no value) or
  * APPEND (value = append record, idb_row.h; resolved on read over the PUT below it). One record
  * per (key, seq): adding the same (key, seq) again replaces it, so replaying a frame twice is
- * harmless. Nothing is removed; the memory goes when the memtable is freed.
+ * harmless. Only a write transaction's overlay ever takes a change back (idb_mem_undo, for
+ * savepoints); the memory goes when the memtable is freed, so a cursor on a record taken back
+ * stays valid and moves on to the records after it.
  *
  * Thread safety: none inside. The store guards each memtable with a read-write lock (readers
  * share, the committing writer excludes).
@@ -47,6 +49,22 @@ void idb_mem_free(idb_mem *m);
 /** Add (or replace) the record (key, seq). Key and value are copied. @return 0 or IDB_ENOMEM */
 int idb_mem_add(idb_mem *m, const void *key, size_t klen, uint64_t seq, int kind,
                 const void *val, size_t vlen);
+
+/** What one idb_mem_add_undo changed, for idb_mem_undo. */
+typedef struct {
+    void *node;          /* the record's node */
+    int existed;         /* the (key, seq) was there: kind, val, vlen are its old fields */
+    int kind;
+    const uint8_t *val;
+    size_t vlen;
+} idb_mem_undo_rec;
+
+/** idb_mem_add that also says what it changed in *u. @return 0 or IDB_ENOMEM (nothing changed) */
+int idb_mem_add_undo(idb_mem *m, const void *key, size_t klen, uint64_t seq, int kind,
+                     const void *val, size_t vlen, idb_mem_undo_rec *u);
+/** Take back one idb_mem_add_undo: the old fields go back, or a new record is unlinked. Changes
+ *  are taken back newest first. */
+void idb_mem_undo(idb_mem *m, const idb_mem_undo_rec *u);
 
 /** Position at the first record >= (key, seq) in (key asc, seq desc) order: for a key, the
  *  newest version with seq <= the given seq. key NULL = the very first record. */
