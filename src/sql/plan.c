@@ -70,14 +70,16 @@ static int col_aff(const idb_cg_src *s, int col)
     return col < 0 ? IDB_SQL_AFF_INTEGER : s->ti->cols[col].aff;
 }
 
-/* The comparison orders like the column's stored keys (see the file comment). */
+/* The comparison orders like the column's stored keys (see the file comment). A comparison that
+ * converts nothing (BLOB: two TEXT columns, say) compares the stored values as the index orders
+ * them, whatever the column's affinity. */
 static int aff_ok(int col_aff, int cmp_aff)
 {
     if (cmp_aff == col_aff)
         return 1;
     if (idb_sql_aff_is_numeric(col_aff) && idb_sql_aff_is_numeric(cmp_aff))
         return 1;
-    return col_aff <= IDB_SQL_AFF_BLOB && cmp_aff <= IDB_SQL_AFF_BLOB;
+    return cmp_aff <= IDB_SQL_AFF_BLOB;
 }
 
 static void add(terms *ts, int col, int op, const idb_sql_bx *val, int aff)
@@ -359,10 +361,12 @@ int idb_plan_orders(idb_cg *g, const idb_cg_src *s, idb_plan *pl, const idb_sql_
 
     if (n <= 0 || (g->flags & IDB_SQL_PLAN_SCAN) || s->kind != IDB_CG_SRC_TABLE)
         return 0;
+    for (int i = 0; i < n; i++) {
+        if (key_col(s, keyx[i]) == -2)
+            return 0; /* every key must be a column of the outermost loop's item */
+    }
     if (pl->kind == IDB_PLAN_ROWID_EQ)
-        return 1; /* one row */
-    if (pl->range && (pl->kind == IDB_PLAN_ROWID_RANGE || pl->neq < (ix ? ix->ncols : 0)))
-        ; /* a range keeps the order; reverse leaves its bounds to the body */
+        return 1; /* one row of it: every key is the same on every row */
     pos = ix ? pl->neq : 0;
     for (int i = 0; i < n; i++) {
         int c = key_col(s, keyx[i]), d = desc[i] == 'D';

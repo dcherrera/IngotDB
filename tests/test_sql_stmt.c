@@ -260,6 +260,86 @@ static void plans(void)
     idb_close(db);
 }
 
+/* Phase 15: the plans of the hot store templates' shapes (synthetic tables of the same form),
+ * and the multi-table rules the oracle's generator does not write (USING with *, unqualified
+ * USING columns, ambiguous names, NOT IN with a NULL). */
+static void multi(void)
+{
+    idb *db = open_db("multi");
+    idb_sql_conn *c = NULL;
+    char *r;
+
+    idb_sql_conn_open(db, &c);
+    exec_ok(c, "CREATE TABLE ent(k TEXT NOT NULL, ep INTEGER NOT NULL, seq INTEGER NOT NULL, kind TEXT, txt TEXT, "
+               "upd INTEGER, PRIMARY KEY (k, ep, seq))");
+    exec_ok(c, "CREATE TABLE views(k TEXT NOT NULL, ep INTEGER NOT NULL, seq INTEGER NOT NULL, ver INTEGER NOT NULL, "
+               "kind TEXT, txt TEXT, PRIMARY KEY (k, ep, seq, ver))");
+    exec_ok(c, "CREATE TABLE sess(k TEXT NOT NULL, ep INTEGER NOT NULL, model TEXT, title TEXT, PRIMARY KEY (k, ep))");
+    exec_ok(c, "CREATE TABLE q(id INTEGER PRIMARY KEY AUTOINCREMENT, rcpt TEXT, state TEXT, created INTEGER, "
+               "delivered INTEGER)");
+    exec_ok(c, "CREATE INDEX q_state ON q(state, rcpt)");
+    /* a replay read: the newest view of each entry, LEFT JOINed in index order (no sorter) */
+    plan_is(c, "SELECT coalesce(v.kind, e.kind), coalesce(v.txt, e.txt) FROM ent e LEFT JOIN views v ON v.k = ?1 AND "
+               "v.ep = ?2 AND v.seq = e.seq AND v.ver = (SELECT max(v2.ver) FROM views v2 WHERE v2.k = ?1 AND "
+               "v2.ep = ?2 AND v2.seq = e.seq) WHERE e.k = ?1 AND e.ep = ?2 ORDER BY e.seq",
+            "  SEARCH views AS v2 USING INDEX sqlite_autoindex_views_1 (k=? AND ep=? AND seq=?)\n"
+            "SEARCH ent AS e USING INDEX sqlite_autoindex_ent_1 (k=? AND ep=?)\n"
+            "SEARCH views AS v USING INDEX sqlite_autoindex_views_1 (k=? AND ep=? AND seq=? AND ver=?)\n");
+    /* a session page: GROUP BY, an alias in HAVING, a correlated newest-first subquery */
+    plan_is(c, "SELECT e.k, max(e.upd) AS last, count(*) AS n, (SELECT s.model FROM sess s WHERE s.k = e.k ORDER BY "
+               "s.ep DESC LIMIT 1) AS model FROM ent e GROUP BY e.k HAVING last >= ?1 ORDER BY last DESC LIMIT ?2",
+            "  SEARCH sess AS s USING INDEX sqlite_autoindex_sess_1 (k=?) REVERSE\n"
+            "USE TEMP B-TREE FOR GROUP BY\nSCAN ent AS e\nUSE TEMP B-TREE FOR ORDER BY\n");
+    /* a queue prune: keep the newest N delivered */
+    plan_is(c, "DELETE FROM q WHERE state = 'delivered' AND id NOT IN (SELECT id FROM q WHERE state = 'delivered' "
+               "ORDER BY delivered DESC LIMIT ?1)",
+            "  SEARCH q USING INDEX q_state (state=?)\n  USE TEMP B-TREE FOR ORDER BY\n"
+            "SEARCH q USING INDEX q_state (state=?)\n");
+    /* a join on TEXT columns seeks the inner table (the comparison converts nothing) */
+    plan_is(c, "SELECT s.model, e.txt FROM sess s JOIN ent e ON e.k = s.k AND e.ep = s.ep WHERE s.title = ?1",
+            "SCAN sess AS s\nSEARCH ent AS e USING INDEX sqlite_autoindex_ent_1 (k=? AND ep=?)\n");
+    /* the best path goes outermost: the inner table is found by its key */
+    plan_is(c, "SELECT * FROM ent e, sess s WHERE s.k = 'a' AND s.ep = 1 AND e.k = s.k",
+            "SEARCH sess AS s USING INDEX sqlite_autoindex_sess_1 (k=? AND ep=?)\n"
+            "SEARCH ent AS e USING INDEX sqlite_autoindex_ent_1 (k=?)\n");
+    exec_ok(c, "INSERT INTO ent VALUES ('a', 1, 1, 'm', 'x', 10), ('a', 1, 2, 'm', 'y', 30), ('b', 1, 1, 't', 'z', 20)");
+    exec_ok(c, "INSERT INTO views VALUES ('a', 1, 2, 1, 'v', 'y1'), ('a', 1, 2, 2, 'v', 'y2')");
+    exec_ok(c, "INSERT INTO sess VALUES ('a', 1, 'm1', NULL), ('a', 2, 'm2', 't'), ('b', 1, 'm3', NULL)");
+    r = rows(c, "SELECT coalesce(v.kind, e.kind), coalesce(v.txt, e.txt) FROM ent e LEFT JOIN views v ON v.k = 'a' AND "
+                "v.ep = 1 AND v.seq = e.seq AND v.ver = (SELECT max(v2.ver) FROM views v2 WHERE v2.k = 'a' AND "
+                "v2.ep = 1 AND v2.seq = e.seq) WHERE e.k = 'a' AND e.ep = 1 ORDER BY e.seq");
+    CHECK(strcmp(r, "'m','x'|'v','y2'|") == 0);
+    free(r);
+    r = rows(c, "SELECT e.k, max(e.upd) AS last, count(*) AS n, (SELECT s.model FROM sess s WHERE s.k = e.k ORDER BY "
+                "s.ep DESC LIMIT 1) AS model FROM ent e GROUP BY e.k HAVING last >= 15 ORDER BY last DESC");
+    CHECK(strcmp(r, "'a',30,2,'m2'|'b',20,1,'m3'|") == 0);
+    free(r);
+    /* USING: * shows the column once; an unqualified name is the left one */
+    exec_ok(c, "CREATE TABLE ua(x, p)");
+    exec_ok(c, "CREATE TABLE ub(x, q)");
+    exec_ok(c, "INSERT INTO ua VALUES (1, 'p1'), (2, 'p2')");
+    exec_ok(c, "INSERT INTO ub VALUES (1, 'q1'), (3, 'q3')");
+    r = rows(c, "SELECT * FROM ua JOIN ub USING (x)");
+    CHECK(strcmp(r, "1,'p1','q1'|") == 0);
+    free(r);
+    r = rows(c, "SELECT x, ub.x FROM ua LEFT JOIN ub USING (x) ORDER BY 1");
+    CHECK(strcmp(r, "1,1|2,NULL|") == 0);
+    free(r);
+    r = rows(c, "SELECT x FROM ua, ub");
+    CHECK(strcmp(r, "error: ambiguous column name: x") == 0);
+    free(r);
+    /* NOT IN: a NULL in the set makes "not found" NULL; an empty set is TRUE even for NULL */
+    r = rows(c, "SELECT 5 NOT IN (SELECT x FROM ua UNION ALL SELECT NULL), NULL NOT IN (SELECT x FROM ua WHERE 0), "
+                "1 IN (SELECT x FROM ua)");
+    CHECK(strcmp(r, "NULL,1,1|") == 0);
+    free(r);
+    r = rows(c, "SELECT (SELECT x, p FROM ua)");
+    CHECK(strcmp(r, "error: sub-select returns 2 columns - expected 1") == 0);
+    free(r);
+    idb_sql_conn_close(c);
+    idb_close(db);
+}
+
 /* ---- the API ---- */
 
 static void api(void)
@@ -399,6 +479,7 @@ IDB_TEST_MAIN("test_sql_stmt")
     spill();
     planner();
     plans();
+    multi();
     api();
     printf("test_sql_stmt: spill, planner on/off, plans, API\n");
     return 0;
