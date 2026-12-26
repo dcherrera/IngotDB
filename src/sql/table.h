@@ -45,6 +45,12 @@ int idb_sql_index_create(idb_txn *t, const char *sql, char *msg, size_t cap);
  *  @return 0, IDB_EFULL (the largest is INT64_MAX), IDB_ENOTFOUND, IDB_EARG (not a SQL table) */
 int idb_sql_rowid_new(idb_txn *t, const char *table, int64_t *rowid);
 
+/** The keys of a SQL table, from its stored text: *ipk = the declared column aliasing the rowid
+ *  (-1 none); pk[0..*npk) = the declared columns of a PRIMARY KEY that is not the rowid (its
+ *  implicit index; *npk 0 = none). pk holds IDB_KEY_MAXCOLS. @return 0, IDB_ENOTFOUND,
+ *  IDB_EARG (not a SQL table), IDB_ECORRUPT or IDB_ENOMEM */
+int idb_sql_table_keys(const idb_txn *t, const char *table, int *ipk, int *pk, int *npk);
+
 /** The schema cookie t sees: changes whenever the schema t sees changes (a commit by anyone, a
  *  DDL or a rollback in t), so a prepared statement re-prepares when it differs. */
 uint64_t idb_sql_schema_cookie(const idb_txn *t);

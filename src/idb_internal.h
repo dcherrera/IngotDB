@@ -253,6 +253,9 @@ int idb_overlay_add(idb_txn *t, const uint8_t *key, size_t klen, int kind, const
                     size_t vlen);
 /** Set t's id counter of table_id. @return 0 or IDB_ENOMEM */
 int idb_txn_counter_set(idb_txn *t, uint64_t table_id, int64_t last);
+/** Put t's id counter of table_id back as it was (existed = 0: t had not changed it; the
+ *  committed one stands). Undo-logged like idb_txn_counter_set. @return 0 or IDB_ENOMEM */
+int idb_txn_counter_restore(idb_txn *t, uint64_t table_id, int existed, int64_t last);
 /** A private copy of the schema t sees, for the caller to change and then install with
  *  idb_txn_schema_set (or idb_schema_free on failure). @return 0 or IDB_ENOMEM */
 int idb_txn_schema_edit(idb_txn *t, idb_schema **edit);

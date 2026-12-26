@@ -11,7 +11,7 @@
  *         IS [NOT] TRUE/FALSE, parameters, the core functions and the aggregates (DISTINCT
  *         included). Features of later phases are refused at bind with "unsupported: <what>".
  * @issues None
- * @todo Phase 14b compiles bound trees to VM programs; the evaluator stays the reference.
+ * @todo None (codegen_expr.c compiles these trees for the VM; the evaluator stays the reference)
  *
  * Errors follow SQLite's resolver: "no such column" stops binding at once; function errors
  * ("no such function", "wrong number of arguments", "misuse of aggregate function") are kept and

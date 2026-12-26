@@ -70,7 +70,12 @@ SQL_SRC += src/sql/num.c src/sql/fmt_real.c src/sql/value.c src/sql/affinity.c s
 # Date/time and printf/format (spec v2 §21.4, Phase 12b).
 SQL_SRC += src/sql/str.c src/sql/func_printf.c src/sql/func_date.c src/sql/func_date_mod.c \
            src/sql/func_date_fn.c
-IDB_SRC += $(SQL_SRC)
+# Phase 14b: the VM, the code generator, statements (kept out of SQL_SRC: the fuzz targets
+# build SQL_SRC alone, without storage)
+VM_SRC := src/sql/vdbe.c src/sql/vdbe_cursor.c src/sql/vdbe_sort.c src/sql/vdbe_explain.c \
+          src/sql/tabinfo.c src/sql/codegen.c src/sql/codegen_expr.c src/sql/codegen_select.c \
+          src/sql/codegen_dml.c src/sql/plan.c src/sql/stmt.c
+IDB_SRC += $(SQL_SRC) $(VM_SRC)
 IDB_OBJ := $(addprefix $(B)/,$(IDB_SRC:.c=.o))
 
 TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_idb_row test_idb_log test_idb_mem test_idb_txn test_idb_recover test_idb_diff test_idb_threads test_fts_unicode61 \
@@ -79,10 +84,10 @@ TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_
          test_idb_blob test_idb_compact test_cli \
          test_sql_tok test_sql_parse test_sql_features test_sql_golden test_sql_expr test_sql_value \
          test_sql_keyenc test_sql_table \
-         test_sql_date
+         test_sql_date test_sql_vdbe test_sql_stmt
 TEST_BINS := $(addprefix $(B)/tests/,$(TESTS))
 # Test tools: built with the tests, not run by make test.
-TOOLS := sql/sqlparse
+TOOLS := sql/sqlparse sql/sqlrun
 TOOL_BINS := $(addprefix $(B)/tests/,$(TOOLS))
 TEST_TMP := build/test-tmp
 
@@ -195,7 +200,7 @@ sql-diff: $(ORACLE_BIN)
 #   make expr-printf EXPR_SEED=1 EXPR_N=100000   printf() / format() calls
 #   make expr-redproof                   every break in tests/sql/expr_redproof.sh fails the test
 EXPR_BENCH_SRC := tests/sql/expr_run.c tests/sql/expr_gen.c tests/sql/expr_stream.c \
-                  tests/sql/expr_gen_fmt.c
+                  tests/sql/expr_gen_fmt.c tests/sql/expr_vm.c
 EXPR_BENCH_OBJ := $(addprefix $(B)/,$(EXPR_BENCH_SRC:.c=.o))
 EXPR_ORACLE := $(B)/tests/sql/expr_oracle
 EXPR_CASES := $(sort $(wildcard tests/sql/expr/*.sql))
@@ -203,6 +208,8 @@ EXPR_CASE_FILES := $(filter-out tests/sql/expr/fixture.sql tests/sql/expr/unsupp
 EXPR_SEED ?= 1
 EXPR_N ?= 100000
 
+$(B)/tests/test_sql_vdbe: $(B)/tests/test_sql_vdbe.o $(EXPR_BENCH_OBJ) $(LIB_IDB) $(LIB_ITS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 $(B)/tests/test_sql_expr: $(B)/tests/test_sql_expr.o $(EXPR_BENCH_OBJ) $(LIB_IDB) $(LIB_ITS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
@@ -355,7 +362,7 @@ ORACLE_FLAGS := -DSQLITE_ENABLE_FTS3 -DSQLITE_ENABLE_FTS3_PARENTHESIS -DSQLITE_E
   -DSQLITE_ENABLE_SETLK_TIMEOUT -DSQLITE_ENABLE_UPDATE_DELETE_LIMIT -DSQLITE_ENABLE_SERIES \
   -DSQLITE_ENABLE_API_ARMOR -DSQLITE_THREADSAFE=1
 DIFF_SRC := idb_difftest.c diff_util.c diff_corpus.c diff_compare.c diff_replay.c diff_be_sqlite.c \
-            diff_be_perturb.c
+            diff_be_perturb.c diff_be_ingotdb.c diff_be_ingotdb_sync.c
 DIFF_OBJ := $(addprefix $(B)/difftest/,$(DIFF_SRC:.c=.o))
 DIFF_BIN := $(B)/idb_difftest
 DIFF_WORK := build/difftest/$(CONFIG)
@@ -370,11 +377,11 @@ $(B)/oracle/sqlite3.o: $(ORACLE_DIR)/sqlite3.c
 	@mkdir -p $(dir $@)
 	$(CC) -std=c11 $(OPT) $(ARCH) -w $(ORACLE_FLAGS) -c -o $@ $<
 
-$(B)/difftest/%.o: tests/diff/%.c $(ORACLE_DIR)/sqlite3.c
+$(B)/difftest/%.o: tests/diff/%.c $(ORACLE_DIR)/sqlite3.c | submodule-check
 	@mkdir -p $(dir $@)
-	$(CC) $(BASE_CFLAGS) $(IDB_WARN) -Itests/diff -isystem $(ORACLE_DIR) -c -o $@ $<
+	$(CC) $(BASE_CFLAGS) $(IDB_WARN) $(CPPFLAGS_ALL) -Itests/diff -isystem $(ORACLE_DIR) -c -o $@ $<
 
-$(DIFF_BIN): $(DIFF_OBJ) $(B)/oracle/sqlite3.o
+$(DIFF_BIN): $(DIFF_OBJ) $(B)/oracle/sqlite3.o $(LIB_IDB) $(LIB_ITS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 # Phase 14a's storage (key order, DDL, rowids, unique indexes, savepoints) against the same
@@ -389,14 +396,26 @@ $(B)/oracle/test_sql_table_oracle.o: tests/oracle/test_sql_table_oracle.c $(ORAC
 $(TABLE_ORACLE): $(B)/oracle/test_sql_table_oracle.o $(B)/oracle/sqlite3.o $(LIB_IDB) $(LIB_ITS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-difftest: $(DIFF_BIN) $(TABLE_ORACLE)
+# Phase 14b's VM and single-table statements against the oracle (tests/oracle/test_sql_vm_oracle.c).
+VM_ORACLE := $(B)/oracle/test_sql_vm_oracle
+
+$(B)/oracle/test_sql_vm_oracle.o: tests/oracle/test_sql_vm_oracle.c $(ORACLE_DIR)/sqlite3.c | submodule-check
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) $(IDB_WARN) $(CPPFLAGS_ALL) -Itests -Itests/oracle -isystem $(ORACLE_DIR) \
+	    -DIDB_TEST_TMPDIR='"$(TEST_TMP)"' -c -o $@ $<
+
+$(VM_ORACLE): $(B)/oracle/test_sql_vm_oracle.o $(B)/oracle/sqlite3.o $(LIB_IDB) $(LIB_ITS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+difftest: $(DIFF_BIN) $(TABLE_ORACLE) $(VM_ORACLE)
 	@mkdir -p $(DIFF_WORK) $(TEST_TMP)
 	$(RUN) $(DIFF_BIN) --work $(DIFF_WORK) --expect green tests/diff/corpus/*.sqlrec
 	sh tests/diff/redproof.sh $(DIFF_BIN) $(DIFF_WORK) "$(RUN)"
 	$(RUN) $(TABLE_ORACLE)
+	$(RUN) $(VM_ORACLE)
 	$(MAKE) --no-print-directory cli-sqlite-test
 
--include $(DIFF_OBJ:.o=.d) $(B)/oracle/test_sql_table_oracle.d
+-include $(DIFF_OBJ:.o=.d) $(B)/oracle/test_sql_table_oracle.d $(B)/oracle/test_sql_vm_oracle.d
 
 # ---- the ingotdb tool (docs/cli.md) ----
 # Plain build (in `all`): check, dump, stats, compact, snapshot. `make cli-sqlite` links the
