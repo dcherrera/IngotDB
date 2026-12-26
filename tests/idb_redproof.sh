@@ -264,9 +264,9 @@ m keyenc_int_nearest src/sql/keyenc.c test_sql_keyenc \
 m keyenc_negative_zero src/sql/keyenc.c test_sql_keyenc \
 	's/        d = 0.0; \/\* -0.0 \*\//        (void)0;/'
 m sql_index_v1_keys src/idb_index.c test_sql_table \
-	's/        rc = sql ? idb_sql_key_put(b, v) : idb_key_put_val(b, v);/        rc = idb_key_put_val(b, v);/'
+	's/            rc = sql ? idb_sql_key_put(b, \&v) : idb_key_put_val(b, \&v);/            rc = idb_key_put_val(b, \&v);/'
 m sql_index_nulls_conflict src/idb_index.c test_sql_table \
-	's/        \*has_null |= v->type == IDB_NULL || /        *has_null |= 0 \&\& /'
+	's/        \*has_null |= v.type == IDB_NULL || /        *has_null |= 0 \&\& /'
 m rowid_ignores_counter src/sql/table.c test_sql_table \
 	's/^        if (ctr \&\& \*ctr > top)$/        if (0)/'
 m rowid_off_by_one src/sql/table.c test_sql_table \
@@ -294,7 +294,7 @@ m blob_no_unshuffle src/idb_blob.c test_idb_blob \
 m blob_commit_unsealed src/idb_txn.c test_idb_blob \
 	's/    if (rc == 0 \&\& t->blobw) {/    if (0) {/'
 m blob_never_external src/idb_extent.c test_idb_blob \
-	's/        if ((v->type != IDB_TEXT \&\& v->type != IDB_BLOB) || v->len <= limit ||/        if (limit || (v->type != IDB_TEXT \&\& v->type != IDB_BLOB) || v->len <= limit ||/'
+	's/        if ((v->type != IDB_TEXT \&\& v->type != IDB_BLOB) || v->len <= limit)/        if (limit || (v->type != IDB_TEXT \&\& v->type != IDB_BLOB) || v->len <= limit)/'
 m blob_seal_no_fold src/idb_seal.c test_idb_blob \
 	's/        if (own_shard(sb, s->number))/        if (0)/'
 m blob_seal_no_live src/idb_seal.c test_idb_blob \
