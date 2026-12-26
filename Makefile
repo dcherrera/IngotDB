@@ -78,7 +78,9 @@ SQL_SRC += src/sql/json_blob.c src/sql/json_text.c src/sql/json_render.c src/sql
 # build SQL_SRC alone, without storage)
 VM_SRC := src/sql/vdbe.c src/sql/vdbe_cursor.c src/sql/vdbe_sort.c src/sql/vdbe_explain.c \
           src/sql/tabinfo.c src/sql/codegen.c src/sql/codegen_expr.c src/sql/codegen_select.c \
-          src/sql/codegen_dml.c src/sql/plan.c src/sql/stmt.c
+          src/sql/codegen_dml.c src/sql/plan.c src/sql/stmt.c \
+          src/sql/codegen_where.c src/sql/codegen_from.c src/sql/codegen_subq.c src/sql/codegen_agg.c \
+          src/sql/codegen_compound.c
 IDB_SRC += $(SQL_SRC) $(VM_SRC)
 # What the SQL fuzz targets link: the SQL sources without the two that call into v1 storage.
 FUZZ_SQL_SRC := $(filter-out src/sql/table.c src/sql/keyenc.c,$(SQL_SRC))
@@ -450,6 +452,7 @@ $(TABLE_ORACLE): $(B)/oracle/test_sql_table_oracle.o $(B)/oracle/sqlite3.o $(LIB
 
 # Phase 14b's VM and single-table statements against the oracle (tests/oracle/test_sql_vm_oracle.c).
 VM_ORACLE := $(B)/oracle/test_sql_vm_oracle
+QUERY_ORACLE := $(B)/oracle/test_sql_query_oracle
 
 $(B)/oracle/test_sql_vm_oracle.o: tests/oracle/test_sql_vm_oracle.c $(ORACLE_DIR)/sqlite3.c | submodule-check
 	@mkdir -p $(dir $@)
@@ -459,7 +462,16 @@ $(B)/oracle/test_sql_vm_oracle.o: tests/oracle/test_sql_vm_oracle.c $(ORACLE_DIR
 $(VM_ORACLE): $(B)/oracle/test_sql_vm_oracle.o $(B)/oracle/sqlite3.o $(LIB_IDB) $(LIB_ITS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-difftest: $(DIFF_BIN) $(TABLE_ORACLE) $(VM_ORACLE)
+# Phase 15's planner and multi-table queries against the oracle (tests/oracle/test_sql_query_oracle.c).
+$(B)/oracle/test_sql_query_oracle.o: tests/oracle/test_sql_query_oracle.c $(ORACLE_DIR)/sqlite3.c | submodule-check
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) $(IDB_WARN) $(CPPFLAGS_ALL) -Itests -Itests/oracle -isystem $(ORACLE_DIR) \
+	    -DIDB_TEST_TMPDIR='"$(TEST_TMP)"' -c -o $@ $<
+
+$(QUERY_ORACLE): $(B)/oracle/test_sql_query_oracle.o $(B)/oracle/sqlite3.o $(LIB_IDB) $(LIB_ITS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+difftest: $(DIFF_BIN) $(TABLE_ORACLE) $(VM_ORACLE) $(QUERY_ORACLE)
 	@mkdir -p $(DIFF_WORK) $(TEST_TMP)
 	$(RUN) $(DIFF_BIN) --work $(DIFF_WORK) --expect green tests/diff/corpus/*.sqlrec
 	$(RUN) $(DIFF_BIN) -b ingotdb --work $(DIFF_WORK)/ingotdb --expect green tests/diff/corpus/*.sqlrec
@@ -467,9 +479,11 @@ difftest: $(DIFF_BIN) $(TABLE_ORACLE) $(VM_ORACLE)
 	sh tests/diff/redproof.sh $(DIFF_BIN) $(DIFF_WORK) "$(RUN)"
 	$(RUN) $(TABLE_ORACLE)
 	$(RUN) $(VM_ORACLE)
+	$(RUN) $(QUERY_ORACLE)
 	$(MAKE) --no-print-directory cli-sqlite-test
 
--include $(DIFF_OBJ:.o=.d) $(B)/oracle/test_sql_table_oracle.d $(B)/oracle/test_sql_vm_oracle.d
+-include $(DIFF_OBJ:.o=.d) $(B)/oracle/test_sql_table_oracle.d $(B)/oracle/test_sql_vm_oracle.d \
+    $(B)/oracle/test_sql_query_oracle.d
 
 # ---- the ingotdb tool (docs/cli.md) ----
 # Plain build (in `all`): check, dump, stats, compact, snapshot. `make cli-sqlite` links the

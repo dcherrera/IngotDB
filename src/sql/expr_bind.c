@@ -67,6 +67,7 @@ idb_sql_bx *idb_sql_bind_new(bind_state *s, int kind, uint32_t off)
     }
     x->kind = (uint8_t)kind;
     x->off = off;
+    x->cur = -1;
     x->lit.type = IDB_SQL_NULL;
     x->coll = &idb_sql_coll_binary;
     return x;
@@ -199,14 +200,15 @@ static int is_word(const char *z, const char *w)
 /* lookupName: a column, else a double-quoted string (DQS), else TRUE / FALSE, else an error. */
 static idb_sql_bx *bind_id(bind_state *s, const idb_sql_expr *e)
 {
-    int slot, aff;
+    int slot, aff, cur = -1;
     idb_sql_bx *x;
 
-    if (s->b->resolve && s->b->resolve(s->b->resolve_user, e, &slot, &aff)) {
+    if (s->b->resolve && s->b->resolve(s->b->resolve_user, e, &slot, &aff, &cur)) {
         x = idb_sql_bind_new(s, IDB_SQL_BX_COLUMN, e->off);
         if (x) {
             x->index = slot;
             x->aff = (uint8_t)aff;
+            x->cur = cur;
         }
         return x;
     }
@@ -469,6 +471,30 @@ static idb_sql_bx *bind_unary(bind_state *s, const idb_sql_expr *e)
 
 /* ---- the walk ---- */
 
+idb_sql_bx *idb_sql_bind_subquery(bind_state *s, const idb_sql_expr *e, int kind, idb_sql_bx *left)
+{
+    static const int feature[] = {0, IDB_SQL_FEAT_EXPR_SUBQUERY, IDB_SQL_FEAT_EXPR_EXISTS, IDB_SQL_FEAT_EXPR_IN_SELECT};
+    idb_sql_bx *x;
+
+    if (!s->b->subquery) {
+        idb_sql_bind_unsupported(s, feature[kind], e->off);
+        return NULL;
+    }
+    x = idb_sql_bind_new(s, IDB_SQL_BX_SUBQUERY, e->off);
+    if (!x)
+        return NULL;
+    x->sub = (uint8_t)kind;
+    x->a = left;
+    if (s->b->subquery(s->b->subquery_user, e, x)) {
+        if (!s->b->err.code) /* the hook keeps its own message; this only stops the walk */
+            idb_sql_bind_error(s->b, e->off, "subquery");
+        s->fatal = 1;
+        return NULL;
+    }
+    return x;
+}
+
+
 static int is_call(const idb_sql_expr *e)
 {
     return e->kind == IDB_SQL_E_FUNCTION || e->kind == IDB_SQL_E_LIKE;
@@ -530,11 +556,8 @@ idb_sql_bx *idb_sql_bind_node(bind_state *s, const idb_sql_expr *e)
     case IDB_SQL_E_FUNCTION:
         return idb_sql_bind_function(s, e);
     case IDB_SQL_E_SUBQUERY:
-        idb_sql_bind_unsupported(s, IDB_SQL_FEAT_EXPR_SUBQUERY, e->off);
-        return NULL;
     case IDB_SQL_E_EXISTS:
-        idb_sql_bind_unsupported(s, IDB_SQL_FEAT_EXPR_EXISTS, e->off);
-        return NULL;
+        return idb_sql_bind_subquery(s, e, e->kind == IDB_SQL_E_EXISTS ? IDB_SQL_SUBQ_EXISTS : IDB_SQL_SUBQ_SCALAR, NULL);
     case IDB_SQL_E_COLLATE:
         idb_sql_bind_unsupported(s, IDB_SQL_FEAT_EXPR_COLLATE, e->off);
         return NULL;

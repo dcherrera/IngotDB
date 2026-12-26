@@ -54,7 +54,9 @@ enum {
     IDB_SQL_BX_CAST,        /* a; cast_aff */
     IDB_SQL_BX_FUNCTION,    /* func(args) */
     IDB_SQL_BX_COALESCE,    /* first non-NULL of args, lazily */
-    IDB_SQL_BX_AGG          /* aggregate: func(args), slot, distinct; reads its final value */
+    IDB_SQL_BX_AGG,         /* aggregate: func(args), slot, distinct; reads its final value */
+    IDB_SQL_BX_SUBQUERY     /* sub: IDB_SQL_SUBQ_*; IN: a = the left side, cmp_aff; ext = the
+                             * code generator's subquery (codegen_subq.c) */
 };
 
 typedef struct idb_sql_bx idb_sql_bx;
@@ -82,19 +84,34 @@ struct idb_sql_bx {
     idb_sql_value lit;      /* LITERAL (bytes borrowed from the arena) */
     uint32_t off;           /* source offset of the expression */
     const char *name;       /* function name as written (messages) */
+    int cur;                /* COLUMN: the code generator's cursor (-1 = the evaluator's row) */
+    void *ext;              /* SUBQUERY: the code generator's subquery */
 };
+
+enum { IDB_SQL_SUBQ_SCALAR = 1, IDB_SQL_SUBQ_EXISTS, IDB_SQL_SUBQ_IN };
 
 /**
  * Resolve a column reference (E_ID, names as written). Return 1 and fill *slot (the row index
- * the evaluator reads) and *aff (the column's affinity), or 0 when no column has the name.
+ * the evaluator reads), *aff (the column's affinity) and *cur (the code generator's cursor; it
+ * starts -1), or 0 when no column has the name.
  */
-typedef int (*idb_sql_resolve_fn)(void *user, const idb_sql_expr *id, int *slot, int *aff);
+typedef int (*idb_sql_resolve_fn)(void *user, const idb_sql_expr *id, int *slot, int *aff, int *cur);
+
+/**
+ * Bind a subquery (the code generator's): e is the E_SUBQUERY, E_EXISTS or E_IN node, x the
+ * SUBQUERY node made for it (sub, and for IN the bound left side in x->a). Fill x->ext and the
+ * affinities (x->aff for a scalar, x->cmp_aff for IN). Return 0, or an error the hook keeps
+ * itself (binding stops).
+ */
+typedef int (*idb_sql_subquery_fn)(void *user, const idb_sql_expr *e, idb_sql_bx *x);
 
 typedef struct {
     idb_sql_arena *arena;       /* bound nodes live here */
     const char *sql;            /* the statement text (literal spellings, offsets) */
     idb_sql_resolve_fn resolve; /* NULL: no tables (every name is "no such column") */
     void *resolve_user;
+    idb_sql_subquery_fn subquery; /* NULL: subqueries are "unsupported" */
+    void *subquery_user;
     int allow_agg;              /* aggregates allowed here (result columns, HAVING) */
     int built_phase;            /* features above this phase are "unsupported" (13 now) */
     /* filled by binding */

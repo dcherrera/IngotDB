@@ -346,28 +346,31 @@ SQLite reports it), parent, fullkey, path, json, root; a root argument as `json_
 
 ## VM and statements
 
-Single-table statements run on a register VM (spec v2 §23.4, Phase 14b). `src/sql/stmt.h` is the internal statement API
+Statements run on a register VM (spec v2 §23.4, Phase 14b; multi-table queries and the planner, §23.3, Phase 15).
+`src/sql/stmt.h` is the internal statement API
 (Phase 18 wraps it as `include/idb_sql.h` with SQLite's signatures).
 
 ### What runs
 
-- `SELECT` over one table or none: expressions, `*` / `t.*`, `WHERE`, `DISTINCT`, aggregates without `GROUP BY` (each
-  distinct aggregate call stepped once, as SQLite's AggInfo), `ORDER BY` (by alias, column number or expression; an
+- `SELECT` over any number of FROM items (tables, subqueries, non-recursive CTEs; comma joins, `JOIN ... ON`, `LEFT JOIN`,
+  `USING`): expressions, `*` / `t.*`, `WHERE`, `DISTINCT`, aggregates with or without `GROUP BY` / `HAVING` (each
+  distinct aggregate call stepped once, as SQLite's AggInfo), scalar / `EXISTS` / `IN (SELECT ...)` subqueries anywhere
+  (correlated or not), `UNION` / `UNION ALL` (with `ORDER BY`, `LIMIT`), `ORDER BY` (by alias, column number or expression; an
   expression equal to a result column reuses its value), `LIMIT` / `OFFSET` (negative LIMIT = none, negative OFFSET = 0,
   non-integer = `datatype mismatch`). `VALUES` rows.
-- `INSERT ... VALUES` (one row or many, column lists, `rowid` / `oid` / `_rowid_` as a column), `UPDATE ... SET ... WHERE`
+- `INSERT ... VALUES` or `INSERT ... SELECT` (one row or many, column lists, `rowid` / `oid` / `_rowid_` as a column), `UPDATE ... SET ... WHERE`
   (the rowid and the INTEGER PRIMARY KEY included), `DELETE ... WHERE`.
 - `CREATE TABLE` / `CREATE [UNIQUE] INDEX` (through `src/sql/table.h`; `IF NOT EXISTS` on a taken name compiles to nothing
   and `table x already exists` fails at prepare, as SQLite settles both while it parses), `SAVEPOINT` / `RELEASE` /
   `ROLLBACK TO` (a SAVEPOINT outside a transaction opens one; the RELEASE of that one commits).
-- Refused (`unsupported: ...`, their phases in `src/sql/features.def`): joins, subqueries, `GROUP BY`, compounds, CTEs,
-  views, `INSERT ... SELECT`, `OR` conflict clauses, UPSERT, `RETURNING`, `BEGIN` / `COMMIT` / `ROLLBACK` (Phase 17; the C
+- Refused (`unsupported: ...`, their phases in `src/sql/features.def`): `RIGHT` / `FULL` / `NATURAL` joins, `INTERSECT` /
+  `EXCEPT`, recursive CTEs, table-valued functions, views (`CREATE VIEW`; a stored view object is still to come), `OR` conflict clauses, UPSERT, `RETURNING`, `BEGIN` / `COMMIT` / `ROLLBACK` (Phase 17; the C
   calls `idb_sql_conn_begin` / `_commit` / `_rollback` exist), `PRAGMA`, `sqlite_schema` as a table, writes to a table with a
   CHECK constraint.
 
 ### Programs
 
-- One program per statement (`src/sql/vdbe.h`, 73 opcodes; `idb_sql_explain` prints the plan and the listing). Expressions
+- One program per statement (`src/sql/vdbe.h`, 76 opcodes; `idb_sql_explain` prints the plan and the listing). Expressions
   compile to opcodes (`codegen_expr.c`), op for op what the 12a evaluator does, so evaluation order, laziness, eager IN
   lists and errors match SQLite the same way; no C recursion at run time.
 - Every expression is evaluated per row, as SQLite's code does for these shapes. Seek keys are evaluated once before the
@@ -388,10 +391,46 @@ Single-table statements run on a register VM (spec v2 §23.4, Phase 14b). `src/s
 - WHERE terms split on `AND`; a term is usable when one side is a column and the other constant (parameters allowed, no
   non-deterministic calls) and the comparison's affinity orders like the column's keys. Ranked: rowid `=` > a unique index
   with every column `=` > the index with the longest `=` prefix then one range column > a rowid range > a full scan (ties:
-  the index made first). `IN` terms and index order for `ORDER BY` are Phase 15's.
+  the index made first). `IN (...)` terms are tested in the loop, not used to seek.
 - Seeks are conservative (a superset of the matching rows) and the loop still tests the whole WHERE, so a plan changes
   speed, never the rows. A seek key takes the comparison's affinity (an INTEGER stays exact against a REAL column).
-- `IDB_SQL_PLAN_SCAN` (`idb_sql_conn_set_plan`) makes every table a full scan; tests require the same rows.
+- `IDB_SQL_PLAN_SCAN` (`idb_sql_conn_set_plan`) makes every table a full scan in the written join order, every subquery
+  rerun; tests require the same rows.
+
+### Planner (`src/sql/codegen_where.c`, Phase 15)
+
+- **Join order.** With no `LEFT JOIN`: greedy, outermost first, the FROM item whose best access path (using constants,
+  outer scopes and the items already placed) ranks highest goes next; ties keep the written order. With a `LEFT JOIN` the
+  written order. Each item gets the best path its outer loops allow; an index is used for an inner lookup whenever one
+  matches the join columns.
+- **Terms.** WHERE and inner `ON` terms are split on `AND`; each is tested at the outermost loop that has everything it
+  reads. A term that reads no FROM item of its SELECT (constants, parameters, outer columns, an uncorrelated subquery) is
+  tested once before the loops, as SQLite does. A `LEFT JOIN`'s `ON` filters only its own item: no match gives one row of
+  NULLs (`NullRow`), and later terms see it. `USING (a)` is `left.a = right.a`; `*` shows `a` once, an unqualified `a` is
+  the left one.
+- **ORDER BY by the access path.** When every `ORDER BY` key is a column of the outermost loop's table and its index (after
+  the `=` columns, then the rowid) or the rowid gives that order in one direction, there is no sorter; `DESC` scans the
+  index or table backwards (`SeekRev`: storage's prefix range, highest key first). Otherwise a sorter (top-N under `LIMIT`).
+- **Subqueries** are compiled where they are bound, as subroutines (`Gosub` / `Return`). A column of an outer query they
+  read is a parameter register the caller loads before each call (from its own row, a group's saved values, or its own
+  parameters). Uncorrelated: run once per statement (`Once`); correlated: on every call. Scalar: the first row's first
+  column (NULL if none; more columns = `sub-select returns N columns - expected 1`); `EXISTS`: 1 or 0; `x IN (SELECT y)`:
+  an ephemeral set of `y` values with the comparison affinity of `x` and `y` (exprINAffinity; the rightmost arm's for a
+  compound), then SQLite's NULL rules (NULL `x`: NULL unless the set is empty; not found: NULL when a NULL went in).
+- **FROM subqueries and CTEs** are materialized where the FROM is, into a key-less sorter (rows in the order made), and read
+  back through registers for every outer row. Their columns are named as SQLite names them (AS name, column name, the
+  expression's text; repeats get `:N`; a CTE's column list wins) and take sqlite3SubqueryColumnTypes' affinities. Each
+  reference to a CTE materializes it again; a CTE that reaches itself is `circular reference: x`.
+- **GROUP BY** sorts the rows by the group terms (stable: a group's rows keep the loop order), then steps each group's
+  aggregates; group keys compare as `IS` with no affinity (NULLs group together, 1 and 1.0 are one group). `GROUP BY 2` is
+  result column 2; aliases are visible in `GROUP BY` / `HAVING`. Bare columns: SQLite's updateAccumulator rule per group.
+- **UNION** collects its left side and its arm in a sorter keyed by every column and reads it back in key order, one row per
+  run of equal rows (the last put, as an index insert of an equal key replaces it); `UNION ALL` concatenates. A compound's
+  `ORDER BY` names a column number, an AS name of any arm, or the leftmost arm's column name.
+- **INSERT ... SELECT** runs the SELECT into a sorter first, then inserts the rows in order (SQLite uses a temp table when
+  the SELECT reads the target; the rows are the same).
+- `idb_sql_explain` prints one plan line per loop (`SCAN t`, `SEARCH t USING INDEX i (a=?)`, `... REVERSE`) and the
+  temporaries (`USE TEMP B-TREE FOR ORDER BY / DISTINCT / GROUP BY / UNION`); a subquery's lines, indented, come first.
 
 ### Temporaries
 
@@ -426,5 +465,8 @@ Single-table statements run on a register VM (spec v2 §23.4, Phase 14b). `src/s
 - `test_sql_vm_oracle` (`make difftest`): random schemas and single-table statements on SQLite and IngotDB with the same
   bound values: rows, codes, messages, `changes()`, `last_insert_rowid()`, and both tables and index order after every
   write; every SELECT again with the planner off.
+- `test_sql_query_oracle` (`make difftest`): three random tables, random multi-table queries (joins, subqueries, FROM
+  subqueries, CTEs, GROUP BY / HAVING, UNION, INSERT ... SELECT, UPDATE / DELETE with subqueries) on SQLite and IngotDB:
+  rows, codes, messages, `changes()`, table states; every SELECT again with the planner off.
 - The `ingotdb` / `ingotdb-planoff` difftest backends replay the store corpora (`docs/difftest.md`).
 - `make redproof` holds a mutant for each rule above; each must fail its test.
