@@ -333,8 +333,14 @@ idb_sql_bx *idb_sql_bind_in(bind_state *s, const idb_sql_expr *e)
 {
     int negated = (e->flags & IDB_SQL_F_NEGATED) != 0;
 
-    if (e->select)
-        return idb_sql_bind_unsupported(s, IDB_SQL_FEAT_EXPR_IN_SELECT, e->off), NULL;
+    if (e->select) {
+        if (!s->b->subquery)
+            return idb_sql_bind_unsupported(s, IDB_SQL_FEAT_EXPR_IN_SELECT, e->off), NULL;
+        idb_sql_bx *l = idb_sql_bind_node(s, e->left);
+        if (s->abort || s->fatal || !l)
+            return NULL;
+        return negate(s, e->off, idb_sql_bind_subquery(s, e, IDB_SQL_SUBQ_IN, l), negated);
+    }
     if (e->flags & IDB_SQL_F_IN_TABLE)
         return idb_sql_bind_unsupported(s, IDB_SQL_FEAT_EXPR_IN_TABLE, e->off), NULL;
     int n = e->list ? e->list->n : 0;

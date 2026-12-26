@@ -375,6 +375,28 @@ static int do_agg_final(idb_vm *vm, const idb_vop *o)
     return 0;
 }
 
+static void agg_reset(idb_vm *vm, int i)
+{
+    idb_sql_func_ctx *c = &vm->agg[i];
+
+    if (c->def) { /* not finalized: release the state */
+        idb_sql_value scratch;
+        idb_sql_value_init(&scratch);
+        c->result = &scratch;
+        idb_sql_func_agg_finish(c);
+        idb_sql_value_clear(&scratch);
+    }
+    free(c->errfree);
+    memset(c, 0, sizeof *c);
+    c->def = vm->prog->aggs[i]->func;
+    c->coll = vm->prog->aggs[i]->coll;
+    c->env = vm->env;
+    idb_vt_free(vm, vm->agg_seen[i]);
+    vm->agg_seen[i] = NULL;
+    idb_sql_value_clear(&vm->agg_best[i]);
+    vm->agg_best_set[i] = 0;
+}
+
 static int do_compare(idb_vm *vm, const idb_vop *o, int *jump)
 {
     static const int sub[] = {IDB_SQL_CMP_EQ, IDB_SQL_CMP_NE, IDB_SQL_CMP_LT, IDB_SQL_CMP_LE,
@@ -624,6 +646,11 @@ int idb_vm_step(idb_vm *vm)
             if (!rc && j)
                 vm->pc = o->p2;
             break;
+        case IDB_OP_SeekRev:
+            rc = idb_vc_seek_rev(vm, o->p1, &m[o->p3], (int)o->p4.i, &j);
+            if (!rc && j)
+                vm->pc = o->p2;
+            break;
         case IDB_OP_IdxEnd:
             rc = idb_vc_idx_end(vm, o->p1, &m[o->p3], (int)o->p4.i, o->p5, &j);
             if (!rc && j)
@@ -730,6 +757,12 @@ int idb_vm_step(idb_vm *vm)
             }
             break;
         }
+        case IDB_OP_NullRow:
+            idb_vc_null_row(vm, o->p1);
+            break;
+        case IDB_OP_AggReset:
+            agg_reset(vm, o->p1);
+            break;
         case IDB_OP_ResultRow:
             for (int i = 0; i < o->p2; i++) /* the text of a number is made on demand later */
                 idb_sql_value_expand(&m[o->p1 + i]);

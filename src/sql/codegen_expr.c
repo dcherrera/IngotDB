@@ -52,22 +52,51 @@ static void tri_jump(idb_cg *g, int reg, int label, int on_true, int jnull)
     idb_cg_at(g, a)->p5 = (uint16_t)((on_true ? IDB_CMP_ONTRUE : 0) | (jnull ? IDB_CMP_JNULL : 0));
 }
 
+void idb_cg_column(idb_cg *g, int cur, int slot, int target, uint32_t off)
+{
+    idb_cg_scope *sc = g->sc;
+    const idb_cg_src *s;
+
+    for (int k = 0; k < sc->nmap; k++) {
+        if (sc->map[k].cur == cur && sc->map[k].slot == slot) {
+            idb_cg_op(g, IDB_OP_Copy, sc->map[k].reg, target, 1);
+            return;
+        }
+    }
+    s = idb_cg_src_of(g, cur);
+    if (s && s->kind == IDB_CG_SRC_ROWS) {
+        idb_cg_op(g, IDB_OP_Copy, s->reg + slot, target, 1);
+        return;
+    }
+    if (s) {
+        if (slot == IDB_CG_ROWID_SLOT || slot == s->ti->ipk)
+            idb_cg_op(g, IDB_OP_Rowid, cur, target, 0);
+        else
+            idb_cg_op(g, IDB_OP_Column, cur, slot + 1, target);
+        return;
+    }
+    for (const idb_cg_scope *b = sc; b; b = b->outer) { /* the nearest boundary's parameter */
+        for (int k = 0; b->boundary && k < b->nparams; k++) {
+            if (b->params[k].cur == cur && b->params[k].slot == slot) {
+                idb_cg_op(g, IDB_OP_Copy, b->params[k].reg, target, 1);
+                return;
+            }
+        }
+        if (b->boundary)
+            break;
+    }
+    idb_cg_error(g, IDB_SQL_ERROR, (int)off, "no such column");
+}
+
 static void code_column(idb_cg *g, const idb_sql_bx *e, int target)
 {
     int slot = e->index;
 
     if (slot >= IDB_CG_ALIAS_SLOT) {
-        idb_cg_expr(g, g->res[slot - IDB_CG_ALIAS_SLOT], target);
+        idb_cg_expr(g, g->sc->res[slot - IDB_CG_ALIAS_SLOT], target);
         return;
     }
-    if (g->cur < 0) {
-        idb_cg_error(g, IDB_SQL_ERROR, (int)e->off, "no such column");
-        return;
-    }
-    if (slot == IDB_CG_ROWID_SLOT || slot == g->ti.ipk)
-        idb_cg_op(g, IDB_OP_Rowid, g->cur, target, 0);
-    else
-        idb_cg_op(g, IDB_OP_Column, g->cur, slot + 1, target);
+    idb_cg_column(g, e->cur, slot, target, e->off);
 }
 
 /* x BETWEEN y AND z (value form: z always evaluated once y is). */
@@ -253,11 +282,14 @@ void idb_cg_expr(idb_cg *g, const idb_sql_bx *e, int target)
         return;
     }
     case IDB_SQL_BX_AGG:
-        if (!g->agg_reg || e->index < 0 || e->index >= g->nagg_reg) {
+        if (!g->sc->agg_reg || e->index < 0 || e->index >= g->sc->nagg_reg) {
             idb_cg_error(g, IDB_SQL_ERROR, (int)e->off, "misuse of aggregate: %s()", e->name ? e->name : "");
             return;
         }
-        idb_cg_op(g, IDB_OP_Copy, g->agg_reg[e->index], target, 1);
+        idb_cg_op(g, IDB_OP_Copy, g->sc->agg_reg[e->index], target, 1);
+        return;
+    case IDB_SQL_BX_SUBQUERY:
+        idb_cg_subquery_code(g, e, target);
         return;
     default:
         idb_cg_error(g, IDB_SQL_ERROR, (int)e->off, "unsupported expression");
@@ -444,7 +476,7 @@ int idb_cg_same(const idb_sql_bx *a, const idb_sql_bx *b)
     if (!a || !b || a->kind != b->kind || a->sub != b->sub || a->index != b->index ||
         a->nargs != b->nargs || a->func != b->func || a->distinct != b->distinct ||
         a->is_true != b->is_true || a->is_not != b->is_not || a->nulleq != b->nulleq ||
-        a->cast_aff != b->cast_aff)
+        a->cast_aff != b->cast_aff || a->cur != b->cur || a->ext != b->ext)
         return 0;
     if (a->kind == IDB_SQL_BX_LITERAL) {
         const idb_sql_value *x = &a->lit, *y = &b->lit;
@@ -469,4 +501,72 @@ int idb_cg_same(const idb_sql_bx *a, const idb_sql_bx *b)
             return 0;
     }
     return 1;
+}
+
+uint64_t idb_cg_deps(const idb_cg *g, const idb_sql_bx *e, int *ok)
+{
+    uint64_t m = 0;
+    int i;
+
+    if (!e)
+        return 0;
+    switch (e->kind) {
+    case IDB_SQL_BX_COLUMN:
+        if (e->index >= IDB_CG_ALIAS_SLOT) {
+            *ok = 0; /* a result alias: evaluated where the results are */
+            return 0;
+        }
+        i = idb_cg_src_index(g, e->cur);
+        return i >= 0 ? (uint64_t)1 << i : 0;
+    case IDB_SQL_BX_AGG:
+        *ok = 0;
+        return 0;
+    case IDB_SQL_BX_FUNCTION:
+        if (!e->func || !(e->func->flags & IDB_SQL_FUNC_CONST))
+            *ok = 0;
+        break;
+    case IDB_SQL_BX_SUBQUERY: {
+        int n;
+        const idb_cg_ref *r = idb_cg_subquery_params(e, &n);
+        for (int k = 0; k < n; k++) {
+            i = idb_cg_src_index(g, r[k].cur);
+            if (i >= 0)
+                m |= (uint64_t)1 << i;
+        }
+        break;
+    }
+    default:
+        break;
+    }
+    m |= idb_cg_deps(g, e->a, ok) | idb_cg_deps(g, e->b, ok);
+    if (e->c != e)
+        m |= idb_cg_deps(g, e->c, ok);
+    for (i = 0; i < e->nargs; i++)
+        m |= idb_cg_deps(g, e->args[i], ok);
+    return m;
+}
+
+void idb_cg_walk_columns(const idb_sql_bx *e, int with_aggs, void (*f)(void *, int, int), void *user)
+{
+    if (!e)
+        return;
+    if (e->kind == IDB_SQL_BX_COLUMN) {
+        if (e->index < IDB_CG_ALIAS_SLOT)
+            f(user, e->cur, e->index);
+        return;
+    }
+    if (e->kind == IDB_SQL_BX_AGG && !with_aggs)
+        return;
+    if (e->kind == IDB_SQL_BX_SUBQUERY) {
+        int n;
+        const idb_cg_ref *r = idb_cg_subquery_params(e, &n);
+        for (int k = 0; k < n; k++)
+            f(user, r[k].cur, r[k].slot);
+    }
+    idb_cg_walk_columns(e->a, with_aggs, f, user);
+    idb_cg_walk_columns(e->b, with_aggs, f, user);
+    if (e->c != e)
+        idb_cg_walk_columns(e->c, with_aggs, f, user);
+    for (int i = 0; i < e->nargs; i++)
+        idb_cg_walk_columns(e->args[i], with_aggs, f, user);
 }

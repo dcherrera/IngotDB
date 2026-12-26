@@ -376,11 +376,11 @@ static void api(void)
     CHECK(strcmp(r, "6|") == 0);
     free(r);
     /* refusals: fail loud, never a wrong answer */
-    r = rows(c, "SELECT * FROM t, other");
-    CHECK(strcmp(r, "error: unsupported: JOIN") == 0);
+    r = rows(c, "SELECT * FROM t RIGHT JOIN t AS u ON 1");
+    CHECK(strcmp(r, "error: unsupported: RIGHT / FULL JOIN") == 0);
     free(r);
-    r = rows(c, "SELECT v FROM t GROUP BY v");
-    CHECK(strcmp(r, "error: unsupported: GROUP BY") == 0);
+    r = rows(c, "SELECT v FROM t INTERSECT SELECT v FROM t");
+    CHECK(strcmp(r, "error: unsupported: INTERSECT") == 0);
     free(r);
     r = rows(c, "INSERT OR IGNORE INTO t(v) VALUES(1)");
     CHECK(strcmp(r, "error: unsupported: OR conflict clause") == 0);

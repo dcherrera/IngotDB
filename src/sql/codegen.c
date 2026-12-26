@@ -21,7 +21,7 @@
 #include "sql/features.h"
 #include "sql/table.h"
 
-#define BUILT_PHASE 14
+#define BUILT_PHASE 15
 
 /* Features the expression binder refuses itself, with the node's offset (12a's behaviour). */
 static const char *const feature_tags[] = {
@@ -161,7 +161,7 @@ static int is_jump(const idb_vop *o)
     case IDB_OP_Goto: case IDB_OP_Gosub: case IDB_OP_Once: case IDB_OP_TriJump: case IDB_OP_If:
     case IDB_OP_IfNot: case IDB_OP_IsNull: case IDB_OP_NotNull: case IDB_OP_BetweenSkip:
     case IDB_OP_MustBeInt: case IDB_OP_IfZero: case IDB_OP_IfPosDecr: case IDB_OP_DecrJumpZero:
-    case IDB_OP_Rewind: case IDB_OP_Next: case IDB_OP_SeekRowid: case IDB_OP_SeekGE:
+    case IDB_OP_Rewind: case IDB_OP_Next: case IDB_OP_SeekRowid: case IDB_OP_SeekGE: case IDB_OP_SeekRev:
     case IDB_OP_IdxEnd: case IDB_OP_SorterSort: case IDB_OP_SorterNext: case IDB_OP_Found:
     case IDB_OP_RowSetRead:
         return 1;
@@ -199,41 +199,202 @@ int idb_cg_finish(idb_cg *g)
     return g->rc;
 }
 
-/* ---- names ---- */
+/* ---- scopes and names ---- */
 
-int idb_cg_resolve(void *user, const idb_sql_expr *id, int *slot, int *aff)
+void idb_cg_push(idb_cg *g, idb_cg_scope *s, const idb_sql_with *with)
+{
+    memset(s, 0, sizeof *s);
+    s->outer = g->sc;
+    s->with = with;
+    idb_sql_binder_init(&s->b, &g->p->arena, g->sql, idb_cg_resolve, g, 0);
+    s->b.subquery = idb_cg_subquery;
+    s->b.subquery_user = g;
+    g->sc = s;
+}
+
+int idb_cg_pop(idb_cg *g, idb_cg_scope *s)
+{
+    if (!g->rc && idb_sql_bind_finish(&s->b))
+        idb_cg_error(g, s->b.err.code ? s->b.err.code : IDB_SQL_ERROR, s->b.err.offset, "%s",
+                     s->b.msg[0] ? s->b.msg : s->b.err.msg ? s->b.err.msg : "error");
+    g->sc = s->outer;
+    return g->rc;
+}
+
+void *idb_cg_alloc(idb_cg *g, size_t n)
+{
+    void *p = idb_sql_arena_alloc(&g->p->arena, n ? n : 1);
+
+    if (!p)
+        idb_cg_error(g, IDB_SQL_NOMEM, -1, "out of memory");
+    else
+        memset(p, 0, n ? n : 1);
+    return p;
+}
+
+idb_cg_src *idb_cg_add_src(idb_cg *g, int kind)
+{
+    idb_cg_scope *s = g->sc;
+    idb_cg_src *n;
+
+    if (s->nsrc >= IDB_CG_MAX_SRC) {
+        idb_cg_error(g, IDB_SQL_ERROR, -1, "at most %d tables in a join", IDB_CG_MAX_SRC);
+        return NULL;
+    }
+    n = idb_cg_alloc(g, sizeof *n * (size_t)(s->nsrc + 1));
+    if (!n)
+        return NULL;
+    if (s->nsrc)
+        memcpy(n, s->src, sizeof *n * (size_t)s->nsrc);
+    s->src = n;
+    n = &s->src[s->nsrc++];
+    n->kind = kind;
+    n->cur = idb_cg_cursor(g, kind == IDB_CG_SRC_TABLE ? IDB_VC_TABLE : IDB_VC_SORTER);
+    return n;
+}
+
+int idb_cg_src_index(const idb_cg *g, int cur)
+{
+    for (int i = 0; i < g->sc->nsrc; i++) {
+        if (g->sc->src[i].cur == cur)
+            return i;
+    }
+    return -1;
+}
+
+idb_cg_src *idb_cg_src_of(idb_cg *g, int cur)
+{
+    int i = idb_cg_src_index(g, cur);
+
+    return i < 0 ? NULL : &g->sc->src[i];
+}
+
+const char *idb_cg_src_colname(const idb_cg_src *s, int slot)
+{
+    if (s->kind == IDB_CG_SRC_ROWS)
+        return slot >= 0 && slot < s->ncols ? s->colnames[slot] : "?";
+    if (slot == IDB_CG_ROWID_SLOT)
+        return s->ti->ipk >= 0 ? s->ti->cols[s->ti->ipk].name : "rowid";
+    return slot >= 0 && slot < s->ti->ncols ? s->ti->cols[slot].name : "?";
+}
+
+/* The column of FROM item x named col: >= 0 a column, -1 the rowid, -2 none. */
+static int src_column(const idb_cg_src *x, const char *col)
+{
+    if (x->kind == IDB_CG_SRC_TABLE)
+        return idb_sql_tabinfo_column(x->ti, col);
+    for (int j = 0; j < x->ncols; j++) {
+        if (idb_sql_ieq(x->colnames[j], col))
+            return j;
+    }
+    return -2;
+}
+
+static int in_using(const idb_cg_src *x, const char *col)
+{
+    for (int k = 0; k < x->nusing; k++) {
+        if (idb_sql_ieq(x->using_names[k].z, col))
+            return 1;
+    }
+    return 0;
+}
+
+/* The scopes from the current one out to (not including) owner read (cur, slot) as a parameter. */
+static void add_param(idb_cg *g, idb_cg_scope *owner, int cur, int slot)
+{
+    for (idb_cg_scope *s = g->sc; s && s != owner; s = s->outer) {
+        int k;
+        if (!s->boundary)
+            continue;
+        for (k = 0; k < s->nparams; k++) {
+            if (s->params[k].cur == cur && s->params[k].slot == slot)
+                break;
+        }
+        if (k < s->nparams)
+            continue;
+        if (s->nparams == s->capparams) {
+            int cap = s->capparams ? s->capparams * 2 : 8;
+            idb_cg_ref *n = idb_cg_alloc(g, sizeof *n * (size_t)cap);
+            if (!n)
+                return;
+            if (s->nparams)
+                memcpy(n, s->params, sizeof *n * (size_t)s->nparams);
+            s->params = n;
+            s->capparams = cap;
+        }
+        s->params[s->nparams++] = (idb_cg_ref){cur, slot, idb_cg_reg(g, 1)};
+    }
+}
+
+int idb_cg_resolve(void *user, const idb_sql_expr *id, int *slot, int *aff, int *cur)
 {
     idb_cg *g = user;
     const char *col = id->names[id->nnames - 1].z;
-    int j;
+    const char *tq = id->nnames >= 2 ? id->names[id->nnames - 2].z : NULL;
 
-    if (g->have_table) {
-        int ok = 1;
-        if (id->nnames >= 2 && !idb_sql_ieq(id->names[id->nnames - 2].z, g->tname))
-            ok = 0;
-        if (id->nnames == 3 && !idb_sql_ieq(id->names[0].z, "main"))
-            ok = 0;
-        j = ok ? idb_sql_tabinfo_column(&g->ti, col) : -2;
-        if (j >= 0) {
-            *slot = j;
-            *aff = j == g->ti.ipk ? IDB_SQL_AFF_INTEGER : g->ti.cols[j].aff;
+    if (id->nnames == 3 && !idb_sql_ieq(id->names[0].z, "main"))
+        return 0;
+    for (idb_cg_scope *s = g->sc; s; s = s->outer) {
+        int found = 0, rowid_src = -1, ntab = 0;
+        const idb_cg_src *m = NULL;
+        int mj = -2;
+
+        for (int i = 0; i < s->nsrc; i++) {
+            const idb_cg_src *x = &s->src[i];
+            int j;
+            if (tq && !idb_sql_ieq(tq, x->name))
+                continue;
+            ntab++;
+            j = src_column(x, col);
+            if (j == -1) {
+                rowid_src = i;
+                continue;
+            }
+            if (j < 0)
+                continue;
+            if (found && !tq && in_using(x, col))
+                continue; /* the left side's column (a USING column is one column) */
+            if (found++ == 0) {
+                m = x;
+                mj = j;
+            }
+        }
+        if (found > 1) {
+            if (tq)
+                idb_cg_error(g, IDB_SQL_ERROR, (int)id->off, "ambiguous column name: %s.%s", tq, col);
+            else
+                idb_cg_error(g, IDB_SQL_ERROR, (int)id->off, "ambiguous column name: %s", col);
+            return 0;
+        }
+        if (!found && rowid_src >= 0 && ntab == 1) { /* rowid: only when one table is named */
+            m = &s->src[rowid_src];
+            mj = IDB_CG_ROWID_SLOT;
+            found = 1;
+        }
+        if (found) {
+            *cur = m->cur;
+            if (mj >= 0 && mj != IDB_CG_ROWID_SLOT && m->kind == IDB_CG_SRC_TABLE && mj == m->ti->ipk)
+                mj = IDB_CG_ROWID_SLOT; /* the INTEGER PRIMARY KEY is the rowid */
+            *slot = mj;
+            if (mj == IDB_CG_ROWID_SLOT)
+                *aff = IDB_SQL_AFF_INTEGER;
+            else
+                *aff = m->kind == IDB_CG_SRC_ROWS ? m->colaff[mj] : m->ti->cols[mj].aff;
+            if (s != g->sc)
+                add_param(g, s, m->cur, mj);
             return 1;
         }
-        if (j == -1) {
-            *slot = IDB_CG_ROWID_SLOT;
-            *aff = IDB_SQL_AFF_INTEGER;
-            return 1;
-        }
-    }
-    if (g->alias_ok && id->nnames == 1 && g->result) { /* result-set aliases (NC_UEList) */
-        for (int k = 0; k < g->nres; k++) {
-            const idb_sql_item *it = &g->result->items[k];
-            if (it->name.z && idb_sql_ieq(it->name.z, col) && g->res[k]) {
-                if (!g->b.allow_agg && idb_cg_has_agg(g->res[k]))
-                    idb_cg_error(g, IDB_SQL_ERROR, (int)id->off, "misuse of aliased aggregate %s", col);
-                *slot = IDB_CG_ALIAS_SLOT + k;
-                *aff = g->res[k]->aff;
-                return 1;
+        if (s == g->sc && s->alias_ok && id->nnames == 1 && s->result) { /* aliases (NC_UEList) */
+            for (int k = 0; k < s->nres; k++) {
+                const idb_sql_item *it = &s->result->items[k];
+                if (it->name.z && idb_sql_ieq(it->name.z, col) && s->res[k]) {
+                    if (!s->b.allow_agg && idb_cg_has_agg(s->res[k]))
+                        idb_cg_error(g, IDB_SQL_ERROR, (int)id->off, "misuse of aliased aggregate %s", col);
+                    *slot = IDB_CG_ALIAS_SLOT + k;
+                    *aff = s->res[k]->aff;
+                    *cur = -1;
+                    return 1;
+                }
             }
         }
     }
@@ -242,22 +403,23 @@ int idb_cg_resolve(void *user, const idb_sql_expr *id, int *slot, int *aff)
 
 int idb_cg_bind(idb_cg *g, const idb_sql_expr *e, int allow_agg, idb_sql_bx **out)
 {
+    idb_sql_binder *b = &g->sc->b;
     int rc;
 
     *out = NULL;
     if (g->rc)
         return g->rc;
-    g->b.allow_agg = allow_agg;
-    rc = idb_sql_bind_expr(&g->b, e, out);
+    b->allow_agg = allow_agg;
+    rc = idb_sql_bind_expr(b, e, out);
     if (g->rc)
         return g->rc;
     if (rc)
-        return idb_cg_error(g, rc, g->b.err.offset, "%s", g->b.msg[0] ? g->b.msg : g->b.err.msg ? g->b.err.msg : "error");
+        return idb_cg_error(g, rc, b->err.offset, "%s", b->msg[0] ? b->msg : b->err.msg ? b->err.msg : "error");
     return 0;
 }
 
-int idb_cg_table(idb_cg *g, const idb_sql_name *schema, const idb_sql_name *name,
-                 const idb_sql_name *alias, int writing)
+int idb_cg_load_table(idb_cg *g, const idb_sql_name *schema, const idb_sql_name *name, int writing,
+                      idb_sql_tabinfo *ti)
 {
     int rc;
 
@@ -269,7 +431,7 @@ int idb_cg_table(idb_cg *g, const idb_sql_name *schema, const idb_sql_name *name
     if (idb_sql_ieq(name->z, "sqlite_schema") || idb_sql_ieq(name->z, "sqlite_master") ||
         idb_sql_ieq(name->z, "sqlite_sequence"))
         return idb_cg_error(g, IDB_SQL_ERROR, -1, "unsupported: %s", name->z);
-    rc = idb_sql_tabinfo_load(g->txn, &g->p->arena, name->z, &g->ti);
+    rc = idb_sql_tabinfo_load(g->txn, &g->p->arena, name->z, ti);
     if (rc == IDB_ENOTFOUND || rc == IDB_EARG) {
         if (schema && schema->z)
             return idb_cg_error(g, IDB_SQL_ERROR, -1, "no such table: %s.%s", schema->z, name->z);
@@ -282,18 +444,37 @@ int idb_cg_table(idb_cg *g, const idb_sql_name *schema, const idb_sql_name *name
     /* the program keeps the parsed CREATE text: DEFAULT expressions are bound from it */
     idb_sql_parsed **keep = idb_sql_arena_alloc(&g->p->arena, sizeof *keep * (size_t)(g->p->nkeep + 1));
     if (!keep) {
-        idb_sql_tabinfo_free(&g->ti);
+        idb_sql_tabinfo_free(ti);
         return idb_cg_error(g, IDB_SQL_NOMEM, -1, "out of memory");
     }
     if (g->p->nkeep)
         memcpy(keep, g->p->keep, sizeof *keep * (size_t)g->p->nkeep);
-    keep[g->p->nkeep++] = g->ti.parsed;
+    keep[g->p->nkeep++] = ti->parsed;
     g->p->keep = keep;
-    g->ti.parsed = NULL;
-    g->have_table = 1;
-    g->tname = alias && alias->z ? idb_cg_str(g, alias->z, strlen(alias->z)) : g->ti.name;
-    if (writing && g->ti.has_check)
+    ti->parsed = NULL;
+    if (writing && ti->has_check)
         return idb_cg_error(g, IDB_SQL_ERROR, -1, "unsupported: CHECK constraints");
+    return 0;
+}
+
+int idb_cg_table(idb_cg *g, const idb_sql_name *schema, const idb_sql_name *name,
+                 const idb_sql_name *alias, int writing)
+{
+    idb_cg_src *s;
+
+    if (idb_cg_load_table(g, schema, name, writing, &g->ti))
+        return g->rc;
+    g->have_table = 1;
+    g->ti_keep = g->p->nkeep - 1;
+    s = idb_cg_add_src(g, IDB_CG_SRC_TABLE);
+    if (!s)
+        return g->rc;
+    s->ti = &g->ti;
+    s->ncols = g->ti.ncols;
+    s->name = alias && alias->z ? idb_cg_str(g, alias->z, strlen(alias->z)) : g->ti.name;
+    g->cur = s->cur;
+    g->p->curs[g->cur].table = g->ti.name;
+    g->p->curs[g->cur].ncols = g->ti.ncols + 1;
     return 0;
 }
 
@@ -386,8 +567,8 @@ int idb_sql_compile(idb_txn *t, const idb_sql_parsed *parsed, unsigned flags, id
     g.cur = -1;
     out->readonly = 1;
     /* the binder keeps its own built phase: expression features land with their phases (12b,
-     * 13, ...), not with the VM */
-    idb_sql_binder_init(&g.b, &out->arena, parsed->sql, idb_cg_resolve, &g, 0);
+     * 13, ...), not with the VM; subqueries come through its hook */
+    idb_cg_push(&g, &g.top, NULL);
     if (msg && cap)
         msg[0] = 0;
     if (off)
@@ -420,6 +601,9 @@ int idb_sql_compile(idb_txn *t, const idb_sql_parsed *parsed, unsigned flags, id
             case IDB_SQL_STMT_CREATE_INDEX:
                 compile_ddl(&g, parsed);
                 break;
+            case IDB_SQL_STMT_CREATE_VIEW:
+                idb_cg_error(&g, IDB_SQL_ERROR, -1, "unsupported: CREATE VIEW");
+                break;
             case IDB_SQL_STMT_SAVEPOINT:
             case IDB_SQL_STMT_RELEASE:
             case IDB_SQL_STMT_ROLLBACK:
@@ -430,9 +614,7 @@ int idb_sql_compile(idb_txn *t, const idb_sql_parsed *parsed, unsigned flags, id
                 break;
             }
         }
-        if (!g.rc && idb_sql_bind_finish(&g.b))
-            idb_cg_error(&g, g.b.err.code ? g.b.err.code : IDB_SQL_ERROR, g.b.err.offset, "%s",
-                         g.b.msg[0] ? g.b.msg : g.b.err.msg ? g.b.err.msg : "error");
+        idb_cg_pop(&g, &g.top);
     }
     if (!g.rc)
         idb_cg_finish(&g);
@@ -448,4 +630,23 @@ int idb_sql_compile(idb_txn *t, const idb_sql_parsed *parsed, unsigned flags, id
     idb_sql_tabinfo_free(&g.ti);
     free(g.labels);
     return rc;
+}
+
+void idb_cg_affinity(idb_cg *g, int reg, int n, const uint8_t *aff, int compare)
+{
+    char *a;
+    int any = 0;
+
+    for (int i = 0; i < n; i++)
+        any |= aff[i] > IDB_SQL_AFF_BLOB;
+    if (!any || n <= 0)
+        return;
+    a = idb_cg_alloc(g, (size_t)n + 1);
+    if (!a)
+        return;
+    for (int i = 0; i < n; i++)
+        a[i] = (char)(aff[i] ? aff[i] : IDB_SQL_AFF_BLOB);
+    idb_vop *o = idb_cg_at(g, idb_cg_op(g, IDB_OP_Affinity, reg, n, 0));
+    o->p4.z = a;
+    o->p5 = (uint16_t)(compare != 0);
 }

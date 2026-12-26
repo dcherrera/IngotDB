@@ -78,7 +78,9 @@ SQL_SRC += src/sql/json_blob.c src/sql/json_text.c src/sql/json_render.c src/sql
 # build SQL_SRC alone, without storage)
 VM_SRC := src/sql/vdbe.c src/sql/vdbe_cursor.c src/sql/vdbe_sort.c src/sql/vdbe_explain.c \
           src/sql/tabinfo.c src/sql/codegen.c src/sql/codegen_expr.c src/sql/codegen_select.c \
-          src/sql/codegen_dml.c src/sql/plan.c src/sql/stmt.c
+          src/sql/codegen_dml.c src/sql/plan.c src/sql/stmt.c \
+          src/sql/codegen_where.c src/sql/codegen_from.c src/sql/codegen_subq.c src/sql/codegen_agg.c \
+          src/sql/codegen_compound.c
 IDB_SRC += $(SQL_SRC) $(VM_SRC)
 # What the SQL fuzz targets link: the SQL sources without the two that call into v1 storage.
 FUZZ_SQL_SRC := $(filter-out src/sql/table.c src/sql/keyenc.c,$(SQL_SRC))

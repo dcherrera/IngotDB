@@ -262,11 +262,12 @@ static int ieq(const char *a, const char *b)
     return *a == *b;
 }
 
-static int resolve_t(void *user, const idb_sql_expr *id, int *slot, int *aff)
+static int resolve_t(void *user, const idb_sql_expr *id, int *slot, int *aff, int *cur)
 {
     const er_table *t = user;
     const char *col = id->names[id->nnames - 1].z;
 
+    (void)cur;
     if (id->nnames >= 2 && !ieq(id->names[id->nnames - 2].z, "t"))
         return 0;
     if (id->nnames == 3 && !ieq(id->names[0].z, "main"))

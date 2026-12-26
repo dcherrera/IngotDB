@@ -83,6 +83,7 @@
     X(Next, "cursor p1 to its next row; jump p2 if there is one") \
     X(SeekRowid, "cursor p1 to rowid r[p3]; jump p2 if absent") \
     X(SeekGE, "cursor p1 to the first entry >= r[p3..p3+p4); jump p2 if none") \
+    X(SeekRev, "cursor p1 to the last entry with prefix r[p3..p3+p4), reading backwards; jump p2 if none") \
     X(IdxEnd, "jump p2 if cursor p1's key is past r[p3..p3+p4) (p5 1: at or past)") \
     X(Column, "r[p3] = column p2 of cursor p1") \
     X(Rowid, "r[p2] = rowid of cursor p1") \
@@ -105,6 +106,8 @@
     X(EphemInsert, "ephemeral set p1 += r[p2..p2+p3)") \
     X(RowSetAdd, "rowid list p1 += r[p2]") \
     X(RowSetRead, "r[p3] = next rowid of list p1; jump p2 when exhausted") \
+    X(NullRow, "cursor p1 stands on a row of NULLs (a LEFT JOIN with no match)") \
+    X(AggReset, "aggregate slot p1 starts over (a new group, a subquery run again)") \
     X(ResultRow, "output r[p1..p1+p2)") \
     X(Ddl, "run CREATE statement p4 (p1 1 table, 2 index)") \
     X(Savepoint, "savepoint p4: p1 0 open, 1 release, 2 rollback to") \
@@ -156,6 +159,7 @@ typedef struct {
     int nkey;            /* SORTER: key columns */
     int npay;            /* SORTER: payload columns */
     const char *desc;    /* SORTER: 'A' / 'D' per key column */
+    int reverse;         /* TABLE: scanned highest key first (SeekRev) */
 } idb_vcursor_def;
 
 /** One unique index the write ops check before a put (SQLite's constraint order). */
@@ -278,10 +282,12 @@ int idb_vc_rewind(idb_vm *vm, int c, int *empty);
 int idb_vc_next(idb_vm *vm, int c, int *more);
 int idb_vc_seek_rowid(idb_vm *vm, int c, const idb_sql_value *key, int *absent);
 int idb_vc_seek_ge(idb_vm *vm, int c, const idb_sql_value *keys, int n, int *none);
+int idb_vc_seek_rev(idb_vm *vm, int c, const idb_sql_value *keys, int n, int *none);
 int idb_vc_idx_end(idb_vm *vm, int c, const idb_sql_value *keys, int n, int at_or_past, int *past);
 int idb_vc_column(idb_vm *vm, int c, int col, idb_sql_value *out);
 int idb_vc_rowid(idb_vm *vm, int c, idb_sql_value *out);
 int idb_vc_save_row(idb_vm *vm, int from, int to);
+void idb_vc_null_row(idb_vm *vm, int c);
 int idb_vc_new_rowid(idb_vm *vm, int c, idb_sql_value *out);
 int idb_vc_insert(idb_vm *vm, int c, idb_sql_value *base, int flags);
 int idb_vc_update(idb_vm *vm, int c, const idb_sql_value *old_rowid, idb_sql_value *base,
