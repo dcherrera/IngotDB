@@ -49,7 +49,8 @@ void er_buf_add(er_buf *b, const char *z, size_t n)
         b->z = nz;
         b->cap = cap;
     }
-    memcpy(b->z + b->n, z, n);
+    if (n) /* z may be NULL with n == 0 (an empty buffer's bytes) */
+        memcpy(b->z + b->n, z, n);
     b->n += n;
     b->z[b->n] = 0;
 }
