@@ -128,6 +128,17 @@ static int value_error(idb_vm *vm, int rc, const char *msg)
     return idb_vm_error(vm, rc ? rc : IDB_VM_ERROR, 0, "%s", msg ? msg : "SQL logic error");
 }
 
+/* A function context's error, then its malloc'ed text (idb_sql_func_error_text) is released. */
+static int ctx_error(idb_vm *vm, idb_sql_func_ctx *c, int rc)
+{
+    int r = value_error(vm, rc, c->errmsg);
+
+    free(c->errfree);
+    c->errfree = NULL;
+    c->errmsg = NULL;
+    return r;
+}
+
 /* ---- run state ---- */
 
 int idb_vm_init(idb_vm *vm, const idb_vprog *prog, idb_txn *txn, const idb_sql_value *params,
@@ -178,6 +189,8 @@ void idb_vm_free(idb_vm *vm)
             }
         }
     }
+    for (int i = 0; vm->agg && i < vm->prog->naggs; i++)
+        free(vm->agg[i].errfree);
     if (vm->agg_seen) {
         for (int i = 0; i < vm->prog->naggs; i++)
             idb_vt_free(vm, vm->agg_seen[i]);
@@ -278,7 +291,7 @@ static int do_function(idb_vm *vm, const idb_vop *o)
         free(argv);
     if (c.rc) {
         idb_sql_value_clear(&out);
-        return value_error(vm, c.rc, c.errmsg);
+        return ctx_error(vm, &c, c.rc);
     }
     put(&vm->mem[o->p3], &out);
     return 0;
@@ -337,7 +350,7 @@ static int do_agg_step(idb_vm *vm, const idb_vop *o)
     if (c->rc) {
         int crc = c->rc;
         c->rc = 0;
-        return value_error(vm, crc, c->errmsg);
+        return ctx_error(vm, c, crc);
     }
     return 0;
 }
@@ -355,7 +368,7 @@ static int do_agg_final(idb_vm *vm, const idb_vop *o)
         c->def = NULL;
         if (c->rc) {
             idb_sql_value_clear(&out);
-            return value_error(vm, c->rc, c->errmsg);
+            return ctx_error(vm, c, c->rc);
         }
     }
     put(&vm->mem[o->p2], &out);
