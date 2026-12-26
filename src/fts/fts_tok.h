@@ -7,7 +7,7 @@
  *
  * @status unicode61 complete (every option); ascii, porter and trigram not built yet.
  * @issues None
- * @todo The text index (DDL tokenize= parsing, postings, queries) uses this interface; not built yet.
+ * @todo None (the text index core, src/fts/fts.h, tokenizes through it).
  *
  * A tokenizer is created from its option words (the words after the tokenizer name in an FTS5
  * tokenize= string, e.g. {"remove_diacritics", "2"}), then called on UTF-8 text. For each token it

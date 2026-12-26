@@ -56,7 +56,9 @@ IDB_SRC := src/idb_error.c src/idb_io.c src/idb_buf.c src/idb_hash.c \
            src/idb_seg_read.c src/idb_view.c src/idb_read.c src/idb_iter.c src/idb_seal.c \
            src/idb_index.c src/idb_undo.c src/idb_dict.c src/idb_blob.c src/idb_extent.c \
            src/idb_compact.c src/idb_cleanup.c src/idb_check.c src/idb_snapshot.c \
-           src/fts/tok_unicode61.c src/fts/tok_unicode61_tables.c
+           src/fts/tok_unicode61.c src/fts/tok_unicode61_tables.c \
+           src/fts/fts_config.c src/fts/fts_index.c src/fts/fts_parse.c src/fts/fts_expr.c \
+           src/fts/fts_bm25.c
 
 # SQL front end (spec v2 §23.1): tokenizer, parser, printer, dump.
 SQL_SRC := src/sql/arena.c src/sql/tok.c src/sql/keyword.c src/sql/parse_core.c \
@@ -84,7 +86,7 @@ IDB_SRC += $(SQL_SRC) $(VM_SRC)
 FUZZ_SQL_SRC := $(filter-out src/sql/table.c src/sql/keyenc.c,$(SQL_SRC))
 IDB_OBJ := $(addprefix $(B)/,$(IDB_SRC:.c=.o))
 
-TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_idb_row test_idb_log test_idb_mem test_idb_txn test_idb_recover test_idb_diff test_idb_threads test_fts_unicode61 \
+TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_idb_row test_idb_log test_idb_mem test_idb_txn test_idb_recover test_idb_diff test_idb_threads test_fts_unicode61 test_fts_index \
          test_idb_lock test_idb_manifest test_idb_refresh test_idb_multiproc \
          test_idb_cache test_idb_seg test_idb_seal test_idb_iter test_idb_index test_idb_undo \
          test_idb_blob test_idb_compact test_idb_its_io test_cli \
@@ -100,7 +102,7 @@ TEST_TMP := build/test-tmp
 LIB_IDB := $(B)/libingotdb.a
 LIB_ITS := $(B)/libingotts.a
 
-.PHONY: all lib test bench redproof clean submodule-check fts-tables fts-tables-check fts-oracle \
+.PHONY: all lib test bench redproof clean submodule-check fts-tables fts-tables-check fts-oracle fts-query-oracle fts-query-redproof \
         sql-oracle sql-golden sql-golden-ast sql-diff sql-redproof fuzz-sql fuzz-sql-driver \
         expr-oracle expr-diff expr-golden expr-fuzz expr-real expr-date expr-printf expr-redproof \
         json-diff json-redproof fuzz-sql-json fuzz-sql-json-driver
@@ -394,6 +396,26 @@ $(FTS_ORACLE): $(B)/oracle/test_fts_unicode61_oracle.o $(B)/oracle/fts_oracle_sh
 
 fts-oracle: $(FTS_ORACLE)
 	$(RUN) $(FTS_ORACLE)
+
+# The text index core (postings, MATCH, bm25) vs SQLite 3.54.0's FTS5 on random rows and queries
+# (Phase 19b). make fts-query-oracle FTS_SEED=1 FTS_ROUNDS=200
+FTS_QUERY_ORACLE := $(B)/oracle/test_fts_index_oracle
+FTS_SEED ?= 1
+FTS_ROUNDS ?= 200
+
+$(B)/oracle/test_fts_index_oracle.o: tests/oracle/test_fts_index_oracle.c | submodule-check
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) $(IDB_WARN) $(CPPFLAGS_ALL) -Itests -I$(ORACLE_DIR) -DIDB_TEST_TMPDIR='"$(TEST_TMP)"' -c -o $@ $<
+
+$(FTS_QUERY_ORACLE): $(B)/oracle/test_fts_index_oracle.o $(B)/oracle/fts_oracle_shim.o $(LIB_IDB) $(LIB_ITS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+fts-query-oracle: $(FTS_QUERY_ORACLE)
+	$(RUN) $(FTS_QUERY_ORACLE) --seed $(FTS_SEED) --rounds $(FTS_ROUNDS)
+
+# Every break in tests/oracle/fts_index_redproof.sh must fail fts-query-oracle.
+fts-query-redproof: $(FTS_QUERY_ORACLE)
+	CFG=$(B) sh tests/oracle/fts_index_redproof.sh
 
 -include $(IDB_OBJ:.o=.d) $(ITS_OBJ:.o=.d) $(TEST_BINS:=.d) $(TOOL_BINS:=.d) $(EXPR_BENCH_OBJ:.o=.d)
 
