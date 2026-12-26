@@ -10,10 +10,14 @@
  *
  * @status Complete for segments (spec §7.5: no separator, an optional raw dictionary, level 1
  *         or 2) and blob shards (§7.6: 1 MiB frames, level 1, no dictionary).
- * @issues IngotTS does its own file I/O (open, pwrite, fsync, mmap) inside the calls below, so
- *         shard files bypass the idb_io vtable. The IngotTS I/O hook lands with the Ingot
- *         repository split (each call that needs it is marked "its_io" below).
+ * @issues None
  * @todo None
+ *
+ * Shard file I/O: IngotTS makes its own file calls inside the shard calls below (each one marked
+ * "its_io"). They go through IngotTS's its_io hook, which this file maps onto the caller's
+ * idb_io (NULL = POSIX), so recording and fault backends see every shard open, write, sync, map
+ * and unlink, including the directory sync after a create. A new shard is created 0600 like the
+ * store's other files; with full_sync its fsyncs are idb_io full_fsync (IDB_SYNC_FULL).
  *
  * Errors: IngotTS codes are mapped here. Reading: ITS_EIO -> IDB_EIO, ITS_ENOMEM -> IDB_ENOMEM,
  * everything else (a header, index, footer, frame or checksum failure) -> IDB_ECORRUPT.
@@ -24,6 +28,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+
+struct idb_io;
 
 /** Largest block a segment may hold (decoded bytes; IngotTS's ITS_BLOCK_MAX). */
 #define IDB_ITS_BLOCK_MAX (16u << 20)
@@ -49,12 +55,14 @@ void idb_its_dict_free(idb_its_dict *d);
 
 /**
  * Create a new open shard at path (which must not exist): no separator; dict may be NULL (it
- * must outlive the writer and be prepared for level). level 1 (fast) or 2 (high).
- * its_io: open(O_CREAT|O_EXCL, 0644), pwrite of the header, fsync, fsync of the directory.
+ * must outlive the writer and be prepared for level). level 1 (fast) or 2 (high). io (NULL =
+ * POSIX) must outlive the writer; full_sync: fsyncs are full_fsync.
+ * its_io: open(O_CREAT|O_EXCL, 0600), pwrite of the header, fsync; stat, open, fsync and close
+ * of the directory.
  * @return 0, IDB_EIO, IDB_ENOMEM or IDB_EARG
  */
 int idb_its_create(const char *path, uint32_t block_target, const idb_its_dict *dict, int level,
-                   idb_its_writer **out);
+                   const struct idb_io *io, int full_sync, idb_its_writer **out);
 
 /** Encode one block at the writer's level and append it (no sync). off / csize (may be NULL)
  *  get the frame's file offset and size. its_io: pwrite.
@@ -75,10 +83,11 @@ int idb_its_seal(idb_its_writer *w);
 void idb_its_abandon(idb_its_writer *w);
 
 /** Open a sealed shard (mmap; header, footer, index and frame headers checked). dicts: the
- *  dictionaries the shard may name (n may be 0); the one it names must outlive the reader.
- *  its_io: open, fstat, mmap, close. @return 0, IDB_ECORRUPT, IDB_EIO or IDB_ENOMEM */
+ *  dictionaries the shard may name (n may be 0); the one it names must outlive the reader. io
+ *  (NULL = POSIX) must outlive the reader.
+ *  its_io: stat, open, fstat, mmap, close. @return 0, IDB_ECORRUPT, IDB_EIO or IDB_ENOMEM */
 int idb_its_open(const char *path, const idb_its_dict *const *dicts, int n,
-                 idb_its_reader **out);
+                 const struct idb_io *io, idb_its_reader **out);
 
 /** Blocks in the shard. */
 uint32_t idb_its_nblocks(const idb_its_reader *r);

@@ -61,11 +61,15 @@ typedef struct idb_seg_writer idb_seg_writer;
 int idb_seg_writer_new(const char *path, uint32_t block_target, idb_seg_writer **out);
 
 /** Writer options: block_target 0 = 16 KiB; level 1 (seals) or 2 (compaction); dict NULL or a
- *  dictionary prepared for level, which must outlive the writer (named in the directory). */
+ *  dictionary prepared for level, which must outlive the writer (named in the directory); io the
+ *  shard file I/O (NULL = POSIX; it must outlive the writer); full_sync: its fsyncs are
+ *  full_fsync (IDB_SYNC_FULL). */
 typedef struct {
     uint32_t block_target;
     int level;
     idb_dict *dict;
+    const struct idb_io *io;
+    int full_sync;
 } idb_seg_wopts;
 
 /** As idb_seg_writer_new with options. */

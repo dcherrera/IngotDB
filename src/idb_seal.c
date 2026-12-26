@@ -320,6 +320,10 @@ static int seal_key(fold_t *f, seal_blobs *sb, idb_seg_writer *w, const uint8_t 
 static int write_segment(idb *db, fold_t *f, seal_blobs *sb, idb_seg_info *info, int *have)
 {
     const struct idb_io *io = db->io;
+    idb_seg_wopts wo = {.block_target = IDB_SEG_BLOCK_TARGET,
+                        .level = 1,
+                        .io = io,
+                        .full_sync = db->sync == IDB_SYNC_FULL};
     idb_seg_writer *w = NULL;
     idb_resolved res = {0};
     idb_arena a = {.chunk_size = 65536};
@@ -342,7 +346,7 @@ static int write_segment(idb *db, fold_t *f, seal_blobs *sb, idb_seg_info *info,
     if (rc && rc != -EEXIST)
         return idb_io_err(rc);
     io->unlink(io->ctx, path); /* a crashed seal's leftover: no manifest names it */
-    rc = idb_seg_writer_new(path, IDB_SEG_BLOCK_TARGET, &w);
+    rc = idb_seg_writer_open(path, &wo, &w);
     idb_mem_seek(f->mem, &it, NULL, 0, 0);
     while (rc == 0 && (r = idb_mem_rec_at(&it))) {
         const uint8_t *key = r->key;

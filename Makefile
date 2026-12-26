@@ -13,15 +13,15 @@
 #   make RUN="qemu-x86_64 -cpu Nehalem" test   run each test under a launcher (CI: no-AVX CPU)
 #   make clean                 remove build/
 #
-# Warnings are errors everywhere. IngotTS (third_party/ingotts, a pinned submodule) builds with
-# its own upstream warning set; IngotDB's sources add -Wconversion on top.
+# Warnings are errors everywhere. IngotTS (third_party/ingot = dcherrera/Ingot, a pinned submodule)
+# builds with its own upstream warning set; IngotDB's sources add -Wconversion on top.
 
 CC ?= cc
 MARCH ?=
 SAN ?= 0
 RUN ?=
 
-ITS_ROOT := third_party/ingotts
+ITS_ROOT := third_party/ingot
 ITS_DIR := $(ITS_ROOT)/ingot/ingotts
 
 CONFIG := $(notdir $(firstword $(CC)))$(if $(MARCH),-$(MARCH))$(if $(filter 1,$(SAN)),-san)
@@ -40,10 +40,11 @@ CPPFLAGS_ALL := -Iinclude -Isrc -I$(ITS_ROOT)
 LDFLAGS += $(filter -fsanitize=%,$(OPT))
 LDLIBS := -lm -lpthread
 
-# IngotTS v2: container, encoder and decoder (the same file set Foundry's ingot/Makefile builds).
+# IngotTS v2: container, encoder, decoder and the default its_io backend (the same file set
+# Ingot's ingot/Makefile builds).
 ITS_SRC := its_zstd_frame.c its_zstd_entropy.c its_zstd_literals.c its_zstd_seq.c its_xxh64.c \
            its_sha256.c its_container_format.c its_dict.c its_enc.c its_block.c \
-           its_shard_read.c its_shard_write.c \
+           its_shard_read.c its_shard_write.c its_io.c \
            its_enc_fse.c its_enc_huf.c its_enc_literals.c its_enc_seq.c its_enc_block.c \
            its_enc_fast.c its_enc_dict.c its_enc_sais.c its_enc_price.c its_enc_high.c
 ITS_OBJ := $(addprefix $(B)/its/,$(ITS_SRC:.c=.o))
@@ -81,7 +82,7 @@ IDB_OBJ := $(addprefix $(B)/,$(IDB_SRC:.c=.o))
 TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_idb_row test_idb_log test_idb_mem test_idb_txn test_idb_recover test_idb_diff test_idb_threads test_fts_unicode61 \
          test_idb_lock test_idb_manifest test_idb_refresh test_idb_multiproc \
          test_idb_cache test_idb_seg test_idb_seal test_idb_iter test_idb_index test_idb_undo \
-         test_idb_blob test_idb_compact test_cli \
+         test_idb_blob test_idb_compact test_idb_its_io test_cli \
          test_sql_tok test_sql_parse test_sql_features test_sql_golden test_sql_expr test_sql_value \
          test_sql_keyenc test_sql_table \
          test_sql_date
@@ -106,7 +107,7 @@ lib: $(LIB_IDB) $(LIB_ITS)
 
 submodule-check:
 	@test -f $(ITS_DIR)/ingotts.h || { \
-	    echo "third_party/ingotts is empty: run git submodule update --init" >&2; exit 1; }
+	    echo "third_party/ingot is empty: run git submodule update --init" >&2; exit 1; }
 
 $(B)/its/%.o: $(ITS_DIR)/%.c | submodule-check
 	@mkdir -p $(dir $@)

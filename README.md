@@ -21,7 +21,7 @@ make cli-sqlite                  # the ingotdb tool with import-sqlite / verify-
 ```
 
 Needs a C11 compiler, make, and a POSIX system (Linux or macOS). The only dependency is IngotTS, from
-[Foundry](https://github.com/dcherrera/Foundry) (`ingot/ingotts/`), pinned as the submodule `third_party/ingotts`. Warnings are
+[Ingot](https://github.com/dcherrera/Ingot) (`ingot/ingotts/`), pinned as the submodule `third_party/ingot`. Warnings are
 errors.
 
 On macOS with Homebrew gcc, pass the SDK: `SDKROOT=$(xcrun --show-sdk-path) make CC=gcc-15 test`.
@@ -42,7 +42,7 @@ On macOS with Homebrew gcc, pass the SDK: `SDKROOT=$(xcrun --show-sdk-path) make
 | `docs/cli.md` | the `ingotdb` tool |
 | `docs/fts.md` | full-text index and tokenizers |
 | `docs/sql.md` | SQL: parser, errors, limits, types and affinity, expressions, tests |
-| `third_party/ingotts` | IngotTS (submodule) |
+| `third_party/ingot` | Ingot, for IngotTS (submodule) |
 
 ## Contributing
 

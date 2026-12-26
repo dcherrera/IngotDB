@@ -414,7 +414,11 @@ static int finish_out(cctx *x)
 
 static int open_out(cctx *x, idb_dict *d)
 {
-    idb_seg_wopts o = {.block_target = x->cfg->block, .level = x->cfg->level, .dict = d};
+    idb_seg_wopts o = {.block_target = x->cfg->block,
+                       .level = x->cfg->level,
+                       .dict = d,
+                       .io = x->db->io,
+                       .full_sync = x->db->sync == IDB_SYNC_FULL};
     out_seg *outs;
     char path[1024];
     int rc = finish_out(x);
@@ -459,7 +463,8 @@ static int remap_cb(void *arg, idb_extent *e)
         return IDB_ECORRUPT;
     if (!x->bw) {
         x->badd.shard = idb_file_compact(x->gen0, 0);
-        rc = idb_blob_writer_new(x->db->io, x->db->dir, x->badd.shard, &x->bw);
+        rc = idb_blob_writer_new(x->db->io, x->db->dir, x->badd.shard,
+                                 x->db->sync == IDB_SYNC_FULL, &x->bw);
         if (rc)
             return rc;
     }
