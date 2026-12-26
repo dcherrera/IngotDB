@@ -419,7 +419,8 @@ static int rec_cmp(const void *a, const void *b)
 /* The top-N cut: sort, keep the first limit records. */
 static void cut(idb_vm *vm, idb_vtemp *t)
 {
-    qsort(t->v, t->n, sizeof *t->v, rec_cmp);
+    if (t->n > 1) /* glibc declares qsort's array nonnull, even for 0 elements */
+        qsort(t->v, t->n, sizeof *t->v, rec_cmp);
     while (t->n > (size_t)t->limit) {
         vrec *r = &t->v[--t->n];
         t->bytes -= r->n;
@@ -471,7 +472,7 @@ int idb_vt_sort(idb_vm *vm, idb_vtemp *t, int *empty)
     if (!t->spilled) {
         if (t->limit >= 0)
             cut(vm, t);
-        else
+        else if (t->n > 1)
             qsort(t->v, t->n, sizeof *t->v, rec_cmp);
         *empty = t->n == 0;
         return 0;

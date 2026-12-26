@@ -295,7 +295,7 @@ Single-table statements run on a register VM (spec v2 §23.4, Phase 14b). `src/s
 
 ### Programs
 
-- One program per statement (`src/sql/vdbe.h`, 70 opcodes; `idb_sql_explain` prints the plan and the listing). Expressions
+- One program per statement (`src/sql/vdbe.h`, 73 opcodes; `idb_sql_explain` prints the plan and the listing). Expressions
   compile to opcodes (`codegen_expr.c`), op for op what the 12a evaluator does, so evaluation order, laziness, eager IN
   lists and errors match SQLite the same way; no C recursion at run time.
 - Every expression is evaluated per row, as SQLite's code does for these shapes. Seek keys are evaluated once before the

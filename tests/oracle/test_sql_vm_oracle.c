@@ -234,7 +234,8 @@ static void sort_rows(tbuf *b)
         v = realloc(v, sizeof *v * (n + 1));
         v[n++] = p;
     }
-    qsort(v, n, sizeof *v, cmp_lines);
+    if (n > 1)
+        qsort(v, n, sizeof *v, cmp_lines);
     for (size_t i = 0; i < n; i++)
         tb_printf(&o, "%s\n", v[i]);
     free(v);
