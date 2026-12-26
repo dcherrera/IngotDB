@@ -77,7 +77,8 @@ move keeps the error).
   left the manifest abandons the install; a reader whose named segment vanished reloads; snapshots; `idb_check` finds wrong
   live bytes.
 - `test_idb_diff`: every seed compacts (by hand at random points, or the background thread), with most values in blob
-  extents; `idb_check --deep` at the end.
+  extents; `idb_check --deep` at the end. The background seeds write with no wait, beside a second handle whose seal and
+  compaction threads are kicked after every commit: no write may fail on an install (concurrency.md).
 - `test_idb_multiproc` (suite 5): 4 processes write, read, seal and compact one store, with 70 KiB blob rows replaced as they
   go; `idb_check --deep` at the end.
 - `make redproof`: the mutants of compaction, blobs, cleanup, check and snapshot (tests/idb_redproof.sh).

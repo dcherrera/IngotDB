@@ -284,7 +284,7 @@ static int read_stats(const char *path, child_stats *st)
 static void run_phase(const char *dir, const char *base, const char *mode, unsigned long long seconds,
                       unsigned long long seed, child_stats *st)
 {
-    char secs[16], seeds[32], idx[IDB_TEST_MAX_CHILDREN][8], res[IDB_TEST_MAX_CHILDREN][700];
+    char secs[24], seeds[24], idx[IDB_TEST_MAX_CHILDREN][16], res[IDB_TEST_MAX_CHILDREN][700];
     idb_test_children kids = {{0}, {0}, 0};
 
     snprintf(secs, sizeof secs, "%llu", seconds);
