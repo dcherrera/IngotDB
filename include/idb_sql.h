@@ -6,13 +6,8 @@
  *        signatures, meanings and result-code numbers, prefixed idb_sql_. A store that used
  *        SQLite moves by including idb_sqlite_compat.h instead of sqlite3.h.
  *
- * @status Built: open / open_v2 (READONLY, READWRITE, CREATE, NOMUTEX / FULLMUTEX), close,
- *         prepare_v2, step, reset, clear_bindings, finalize, every bind_* and column_* call the
- *         stores make, changes / total_changes (+64), last_insert_rowid, exec (with a row
- *         callback), errmsg / errcode / extended_errcode / errstr, extended_result_codes,
- *         busy_timeout, db_filename, trace_v2, sql, stmt_readonly, db_handle, get_autocommit,
- *         complete, the memory calls, mprintf / vmprintf, libversion, compileoption_used,
- *         explain.
+ * @status Built: every call below (every call the stores make, spec v2 §21.5, plus the
+ *         error, trace, text, memory and library calls around them).
  * @issues None
  * @todo Part 3 §33.11: the rest of SQLite's C API (backup is idb_snapshot_copy in ingotdb.h).
  *
