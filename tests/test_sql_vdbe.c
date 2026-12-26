@@ -38,6 +38,22 @@ static char *slurp(const char *path)
     return buf;
 }
 
+/* Golden cases the 12a evaluator refuses but the VM runs (Phase 15 subqueries): SQLite's answer. */
+static const char *const vm_answers[][2] = {
+    {"SELECT (SELECT 1)", "ok[i:1]"},
+    {"SELECT EXISTS (SELECT 1)", "ok[i:1]"},
+    {"SELECT 1 IN (SELECT 1)", "ok[i:1]"},
+};
+
+static const char *vm_want(const char *sql, const char *want)
+{
+    for (size_t i = 0; i < sizeof vm_answers / sizeof vm_answers[0]; i++) {
+        if (strcmp(vm_answers[i][0], sql) == 0)
+            return vm_answers[i][1];
+    }
+    return want;
+}
+
 static int check_golden(const char *path, er_vm *vm, const er_table *t)
 {
     char *text = slurp(path);
@@ -55,10 +71,11 @@ static int check_golden(const char *path, er_vm *vm, const er_table *t)
         er_vm_env(vm, t);
         er_run_vm(vm, tab + 1, NULL, 0, &out);
         cases++;
-        if (strcmp(out.z, line) != 0) {
+        const char *want = vm_want(tab + 1, line);
+        if (strcmp(out.z, want) != 0) {
             CHECK(0);
             if (shown++ < 10)
-                fprintf(stderr, "%s: %s\n  want %s\n  got  %s\n", path, tab + 1, line, out.z);
+                fprintf(stderr, "%s: %s\n  want %s\n  got  %s\n", path, tab + 1, want, out.z);
         }
     }
     er_buf_free(&out);

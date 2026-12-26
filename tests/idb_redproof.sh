@@ -415,9 +415,9 @@ m dml_unique_oldest_first src/sql/codegen_dml.c test_sql_stmt \
 m dml_default_ignored src/sql/codegen_dml.c oracle/test_sql_vm_oracle \
 	's/    if (!d) {/    if (1) {/'
 m select_distinct_ignored src/sql/codegen_select.c oracle/test_sql_vm_oracle \
-	's/    open_output(g, \&o, !agg \&\& s->distinct == IDB_SQL_DISTINCT_DISTINCT, desc, end);/    open_output(g, \&o, 0, desc, end);/'
-m select_bare_last_row src/sql/codegen_select.c oracle/test_sql_vm_oracle \
-	's/                idb_cg_op(g, IDB_OP_Once, idb_cg_reg(g, 1), skip, 0);/                (void)0;/'
+	's/        open_output(g, \&o, s->distinct == IDB_SQL_DISTINCT_DISTINCT, desc, end);/        open_output(g, \&o, 0, desc, end);/'
+m select_bare_last_row src/sql/codegen_agg.c oracle/test_sql_vm_oracle \
+	's/        idb_cg_op(g, IDB_OP_If, hit ? hit : a->useflag, skip, 0);/        (void)0;/'
 m stmt_no_statement_rollback src/sql/stmt.c test_sql_stmt \
 	's/            idb_savepoint_rollback(s->txn, s->sp);/            (void)0;/'
 m stmt_no_reprepare src/sql/stmt.c test_sql_stmt \
@@ -426,6 +426,38 @@ m stmt_changes_kept_on_error src/sql/stmt.c test_sql_stmt \
 	's/^        c->env.changes = 0;$/        (void)0;/'
 m ddl_if_not_exists_locks src/sql/codegen.c test_sql_stmt \
 	's/    if (ddl_exists(g, s))/    if (0 \&\& ddl_exists(g, s))/'
+# Phase 15: the planner and multi-table queries (test_sql_query_oracle: random joins,
+# subqueries, GROUP BY and compounds against SQLite; test_sql_stmt: plans and USING).
+m q15_left_no_nullrow src/sql/codegen_where.c oracle/test_sql_query_oracle \
+	's/            idb_cg_op(g, IDB_OP_NullRow, s->cur, 0, 0);/            (void)0;/'
+m q15_left_on_ignored src/sql/codegen_where.c oracle/test_sql_query_oracle \
+	's/                idb_cg_if_false(g, lterm\[w->order\[k\]\]\[t\], w->next\[k\], 1);/                (void)0;/'
+m q15_term_too_early src/sql/codegen_where.c oracle/test_sql_query_oracle \
+	's/                    lvl = k;/                    lvl = 0;/'
+m q15_subq_always_once src/sql/codegen_subq.c oracle/test_sql_query_oracle \
+	's/    if (!q->nparams)/    if (1)/'
+m q15_not_in_null src/sql/codegen_subq.c oracle/test_sql_query_oracle \
+	's/        idb_cg_op(g, IDB_OP_If, q->result, null, 0);/        (void)0;/'
+m q15_scalar_last_row src/sql/codegen_select.c oracle/test_sql_query_oracle \
+	's/        idb_cg_op(g, IDB_OP_Goto, 0, d->stop, 0);/        (void)0;/'
+m q15_group_nulls_split src/sql/codegen_agg.c oracle/test_sql_query_oracle \
+	's/        c->p5 = IDB_CMP_ONTRUE | IDB_CMP_NULLEQ;/        c->p5 = IDB_CMP_ONTRUE;/'
+m q15_group_output_skipped src/sql/codegen_agg.c oracle/test_sql_query_oracle \
+	's/^    idb_cg_op(g, IDB_OP_Gosub, ret, sub, 0);$/    (void)0;/'
+m q15_having_ignored src/sql/codegen_agg.c oracle/test_sql_query_oracle \
+	's/        idb_cg_if_false(g, a->having, skip, 1);/        (void)0;/'
+m q15_union_keeps_dups src/sql/codegen_compound.c oracle/test_sql_query_oracle \
+	's/    idb_cg_op(g, IDB_OP_Goto, 0, keep, 0);/    idb_cg_op(g, IDB_OP_Goto, 0, differ, 0);/'
+m q15_orders_any_keys src/sql/plan.c oracle/test_sql_query_oracle \
+	's/            return 0; \/\* every key must be a column of the outermost loop.s item \*\//            (void)0;/'
+m q15_reverse_forward src/sql/plan.c test_sql_stmt \
+	's/    if (pl->reverse) {/    if (0) {/'
+m q15_rows_affinity_none src/sql/codegen_from.c oracle/test_sql_query_oracle \
+	's/        aff\[i\] = (uint8_t)a;/        aff[i] = IDB_SQL_AFF_BLOB;/'
+m q15_using_ambiguous src/sql/codegen.c test_sql_stmt \
+	's/                continue; \/\* the left side.s column (a USING column is one column) \*\//                ;/'
+m q15_text_join_scans src/sql/plan.c test_sql_stmt \
+	's/    return cmp_aff <= IDB_SQL_AFF_BLOB;/    return 0;/'
 # shard file I/O through idb_io (IngotTS its_io)
 m its_io_create_bypass src/idb_ingotts.c test_idb_its_io \
 	's/dict ? dict->d : NULL, block_target, \&w->io.its,/dict ? dict->d : NULL, block_target, NULL,/'
