@@ -167,7 +167,7 @@ m log_gap_accepted src/idb_refresh.c test_idb_refresh \
 m log_dropped_accepted src/idb_refresh.c test_idb_refresh \
 	's/    return rows ? IDB_ECORRUPT : 0;/    return 0 * rows;/'
 m gen_back_accepted src/idb_refresh.c test_idb_refresh \
-	's/    else if (m.gen < db->man.gen || /    else if ((0 \&\& m.gen < db->man.gen) || /'
+	's/    if (m.gen < db->man.gen || /    if ((0 \&\& m.gen < db->man.gen) || /'
 m freeze_no_old_sync src/idb_refresh.c test_idb_refresh \
 	's/        rc = sync_file(db, db->log_fd); /        rc = 0; /'
 m freeze_no_log_dir_sync src/idb_refresh.c test_idb_refresh \
@@ -264,9 +264,9 @@ m keyenc_int_nearest src/sql/keyenc.c test_sql_keyenc \
 m keyenc_negative_zero src/sql/keyenc.c test_sql_keyenc \
 	's/        d = 0.0; \/\* -0.0 \*\//        (void)0;/'
 m sql_index_v1_keys src/idb_index.c test_sql_table \
-	's/        rc = sql ? idb_sql_key_put(b, v) : idb_key_put_val(b, v);/        rc = idb_key_put_val(b, v);/'
+	's/            rc = sql ? idb_sql_key_put(b, \&v) : idb_key_put_val(b, \&v);/            rc = idb_key_put_val(b, \&v);/'
 m sql_index_nulls_conflict src/idb_index.c test_sql_table \
-	's/        \*has_null |= v->type == IDB_NULL || /        *has_null |= 0 \&\& /'
+	's/        \*has_null |= v.type == IDB_NULL || /        *has_null |= 0 \&\& /'
 m rowid_ignores_counter src/sql/table.c test_sql_table \
 	's/^        if (ctr \&\& \*ctr > top)$/        if (0)/'
 m rowid_off_by_one src/sql/table.c test_sql_table \
@@ -285,6 +285,65 @@ m schema_sql_not_saved src/idb_schema.c test_sql_table \
 	's/        if (t->flags \& IDB_TABLE_SQL) { \/\* the CREATE texts ("" = none) \*\//        if (0) {/'
 m undo_skips_overlay_oracle src/idb_undo.c oracle/test_sql_table_oracle \
 	's/            idb_mem_undo(t->overlay, \&e->mem);/            (void)0;/'
+
+# blob extents (spec §7.6)
+m blob_no_hash_check src/idb_blob.c test_idb_blob \
+	's/    if (rc == 0 \&\& idb_xxh64(dst, e->len, 0) != e->xxh64)/    if (0 \&\& rc == 0 \&\& idb_xxh64(dst, e->len, 0) != e->xxh64)/'
+m blob_no_unshuffle src/idb_blob.c test_idb_blob \
+	's/        idb_unshuffle(dst, frame, n, xf);/        memcpy(dst, frame, n);/'
+m blob_commit_unsealed src/idb_txn.c test_idb_blob \
+	's/    if (rc == 0 \&\& t->blobw) {/    if (0) {/'
+m blob_never_external src/idb_extent.c test_idb_blob \
+	's/        if ((v->type != IDB_TEXT \&\& v->type != IDB_BLOB) || v->len <= limit)/        if (limit || (v->type != IDB_TEXT \&\& v->type != IDB_BLOB) || v->len <= limit)/'
+m blob_seal_no_fold src/idb_seal.c test_idb_blob \
+	's/        if (own_shard(sb, s->number))/        if (0)/'
+m blob_seal_no_live src/idb_seal.c test_idb_blob \
+	's/        if (own_shard(sb, e->shard) || e->shard == (IDB_FILE_SEALBLOB | sb->number))/        if (0)/'
+m blob_view_no_carry src/idb_extent.c test_idb_blob \
+	's/        if (IDB_FILE_TAG(n) == 0 \&\& n >= m->next_seq)/        if (0 \&\& IDB_FILE_TAG(n) == 0 \&\& n >= m->next_seq)/'
+m blob_apply_no_open src/idb_db.c test_idb_blob \
+	's/    int rc = idb_apply_open_blobs(db, txn);/    int rc = 0;/'
+m blob_get_ref_not_value src/idb_txn.c test_idb_blob \
+	's/        rc = idb_blob_load_row(\&bs, full, ncols, \&t->scratch);/        rc = 0 * (bs.db != NULL);/'
+m blob_rollback_keeps_shard src/idb_txn.c test_idb_blob \
+	's/    idb_blob_writer_abort(t->blobw);/    idb_its_abandon(NULL);/'
+m blob_text_bit_lost src/idb_extent.c test_idb_blob \
+	's/        e.text = v->type == IDB_TEXT;/        e.text = 0 * (v->type == IDB_TEXT);/'
+m blob_diff_no_extents src/idb_extent.c test_idb_diff \
+	's/    if (!(v->type \& IDB_VAL_EXTENT))/    if (1)/'
+# compaction (spec §10)
+m compact_tombs_too_early src/idb_compact.c test_idb_compact \
+	's/        if (meets || want_rewrite || (force \&\& v->nl0 == 0))/        if ((meets \&\& 0) || want_rewrite || (force \&\& v->nl0 == 0))/'
+m compact_tombs_too_early_diff src/idb_compact.c test_idb_diff \
+	's/        if (meets || want_rewrite || (force \&\& v->nl0 == 0))/        if ((meets \&\& 0) || want_rewrite || (force \&\& v->nl0 == 0))/'
+m compact_keeps_oldest src/idb_compact.c test_idb_diff \
+	's/    const idb_mem_rec \*k = \&recs\[0\];/    const idb_mem_rec *k = \&recs[n - 1];/'
+m compact_no_input_check src/idb_compact.c test_idb_compact \
+	's/        rc = named ? 0 : 1;/        rc = 0;/'
+m compact_no_newer_ref_check src/idb_compact.c test_idb_compact \
+	's/        rc = newer_refs(x);/        rc = 0 \&\& newer_refs(x);/'
+m compact_dict_not_written src/idb_compact.c test_idb_compact \
+	's/        rc = idb_dict_write(db->io, db->dir, content.p, content.len, sha);/        rc = 0 \&\& idb_dict_write(db->io, db->dir, content.p, content.len, sha);/'
+m compact_dict_always_new src/idb_compact.c test_idb_compact \
+	's/                            with_new \* 100 > with_old \* (100 - IDB_DICT_GAIN_PCT))) {/                            0)) {/'
+m compact_no_dead_bytes src/idb_compact.c test_idb_compact \
+	's/        if (!idb_xset_has(\&kept, \&dead.v\[i\]))/        if (0)/'
+m compact_no_dead_bytes_multiproc src/idb_compact.c test_idb_multiproc \
+	's/        if (!idb_xset_has(\&kept, \&dead.v\[i\]))/        if (0)/'
+m view_level1_first src/idb_view.c test_idb_diff \
+	's/        while (j > 0 \&\& (s\[j - 1\]->level > x->level ||/        while (j > 0 \&\& (s[j - 1]->level < x->level ||/'
+m read_skips_last_key src/idb_read.c test_idb_diff \
+	's/        idb_key_cmp(key, klen, s->key_hi, s->nkey_hi) > 0 ||/        idb_key_cmp(key, klen, s->key_hi, s->nkey_hi) >= 0 ||/'
+m refresh_no_retry src/idb_refresh.c test_idb_compact \
+	's/        if (rc != IDB_ECORRUPT || tries == IDB_REFRESH_RETRIES ||/        if (rc != IDB_ECORRUPT || tries >= 0 ||/'
+m cleanup_deletes_pending src/idb_cleanup.c test_idb_compact \
+	's/    return n < m->next_seq \&\& !blob_named(m, n);/    return !blob_named(m, n);/'
+m cleanup_deletes_sealing src/idb_cleanup.c test_idb_compact \
+	's/ n < l0 \&\& !seg_named(m, n);/ n <= l0 \&\& !seg_named(m, n);/'
+m check_no_live src/idb_check.c test_idb_compact \
+	's/        rc = check_live(db, \&w, \&r);/        rc = 0 \&\& check_live(db, \&w, \&r);/'
+m snapshot_no_active_log src/idb_snapshot.c test_idb_compact \
+	's/? cp(c, rel, logs\[i\].frozen ? UINT64_MAX : logs\[i\].end)/? (logs[i].frozen ? cp(c, rel, UINT64_MAX) : 0)/'
 
 echo "redproof: $caught caught, $missed missed, $stale stale or broken"
 [ "$missed" -eq 0 ] && [ "$stale" -eq 0 ]

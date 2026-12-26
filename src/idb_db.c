@@ -201,7 +201,7 @@ static int apply_next_id_frame(idb *db, const idb_frame *f)
 
 int idb_apply_txn(idb *db, const idb_log_txn *txn)
 {
-    int rc = 0;
+    int rc = idb_apply_open_blobs(db, txn); /* first: a missing shard changes nothing */
 
     for (int i = 0; i < txn->nframes && rc == 0; i++) {
         const idb_frame *f = &txn->frames[i];
@@ -451,6 +451,8 @@ static idb *new_handle(const char *dir, const idb_opts *o)
     db->log_limit = IDB_LOG_FREEZE_BYTES;
     db->log_age_us = IDB_LOG_FREEZE_AGE_US;
     db->seal_auto = idb_seal_default;
+    db->compact_auto = idb_compact_default;
+    db->ccfg = idb_compact_cfg_default();
     db->log_fd = db->cur_fd = -1;
     for (int i = 0; i < IDB_LOCK_COUNT; i++)
         db->lock_fd[i] = -1;
@@ -478,6 +480,9 @@ static idb *new_handle(const char *dir, const idb_opts *o)
     pthread_mutex_init(&db->smu, NULL);
     pthread_cond_init(&db->scv, NULL);
     pthread_mutex_init(&db->sealmu, NULL);
+    pthread_mutex_init(&db->cmu, NULL);
+    pthread_cond_init(&db->ccv, NULL);
+    pthread_mutex_init(&db->compactmu, NULL);
     return db;
 }
 
@@ -582,6 +587,7 @@ void idb_close(idb *db)
 {
     if (!db)
         return;
+    idb_compact_stop(db);
     idb_seal_stop(db);
     idb_refresh_close(db);
     for (int i = 0; i < IDB_LOCK_COUNT; i++) {
@@ -599,6 +605,9 @@ void idb_close(idb *db)
     pthread_mutex_destroy(&db->smu);
     pthread_cond_destroy(&db->scv);
     pthread_mutex_destroy(&db->sealmu);
+    pthread_mutex_destroy(&db->cmu);
+    pthread_cond_destroy(&db->ccv);
+    pthread_mutex_destroy(&db->compactmu);
     free(db->dir);
     free(db);
 }

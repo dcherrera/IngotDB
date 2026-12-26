@@ -84,13 +84,13 @@ static void craft(int t, idb_seg_expect *e, char *path, size_t cap)
         b1[1].seq = 1; /* below seq_lo = 2 */
     seg_file(path, cap, 20);
     unlink(path);
-    CHECK_EQ_INT(idb_its_create(path, IDB_SEG_BLOCK_TARGET, &w), 0);
+    CHECK_EQ_INT(idb_its_create(path, IDB_SEG_BLOCK_TARGET, NULL, 1, &w), 0);
     put_block(&blk, B0, 2, t == T_BLK_MAGIC || t == T_BLK_OFFSET ? t : T_NONE);
-    CHECK_EQ_INT(idb_its_add(w, blk.p, blk.len), 0);
+    CHECK_EQ_INT(idb_its_add(w, blk.p, blk.len, NULL, NULL), 0);
     blk.len = 0;
     put_block(&blk, b1, t == T_BLK_NREC ? 1 : 2,
               t == T_REC_TRAILING || t == T_REC_KIND || t == T_TOMB_VALUE ? t : T_NONE);
-    CHECK_EQ_INT(idb_its_add(w, blk.p, blk.len), 0);
+    CHECK_EQ_INT(idb_its_add(w, blk.p, blk.len, NULL, NULL), 0);
     for (int i = 0; i < 4; i++) {
         uint64_t h = idb_bloom_hash((const uint8_t *)KEYS[i], 1);
 
@@ -122,7 +122,7 @@ static void craft(int t, idb_seg_expect *e, char *path, size_t cap)
         idb_buf_put(&dir, zero, 32);
     }
     idb_buf_put_u64le(&dir, idb_xxh64(dir.p, dir.len, 0) ^ (t == T_DIR_HASH ? 1u : 0u));
-    CHECK_EQ_INT(idb_its_add(w, dir.p, dir.len), 0);
+    CHECK_EQ_INT(idb_its_add(w, dir.p, dir.len, NULL, NULL), 0);
     CHECK_EQ_INT(idb_its_seal(w), 0);
     idb_buf_free(&blk);
     idb_buf_free(&dir);

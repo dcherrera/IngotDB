@@ -24,7 +24,7 @@
 #define NROWS 5500
 #define NSESS 50
 
-static char DIR[600];
+static char DIR[600], BASEDIR[600];
 static test_rng R = {20261225};
 
 static const idb_col_def COLS[] = {
@@ -236,16 +236,84 @@ static double open_4mib(void)
     return ms[2];
 }
 
+/* KV blob restore (spec §17: <= 2x SQLite's read time; §4.5: SQLite reads 1,078-1,605 MB/s,
+ * so >= ~540-800 MB/s here): one value of BLOB_MB MiB of f16-like data, written once, then the
+ * median of 3 whole gets. xf = the column's shuffle flag. *put_mbs = the commit's MB/s. */
+#define BLOB_MB 128
+
+static double blob_restore(uint32_t shuffle, double *put_mbs, double *ratio)
+{
+    idb_col_def c[2] = {{.name = "k", .type = IDB_INT}, {.name = "v", .type = IDB_BLOB}};
+    idb_table_def def = {.name = "kvb", .cols = c, .ncols = 2, .nkey = 1};
+    size_t n = (size_t)BLOB_MB << 20;
+    uint8_t *v = malloc(n);
+    idb_val key = {.type = IDB_INT, .i = 1}, row[2];
+    double best[3], t0;
+    idb_txn *t;
+    idb *db;
+
+    c[1].flags = shuffle;
+    snprintf(DIR, sizeof DIR, "%.500s/blob-%u.idb", BASEDIR, shuffle);
+    db = open_db(0);
+    if (!db || !v)
+        return 0;
+    for (size_t i = 0; i + 1 < n; i += 2) { /* f16: random mantissa, few exponents (§4.5's
+                                                KV blobs compress ~1.08x, 1.13x shuffled) */
+        uint16_t h = (uint16_t)(0x3400 + (rng_next(&R) & 0xFFF));
+
+        v[i] = (uint8_t)h;
+        v[i + 1] = (uint8_t)(h >> 8);
+    }
+    CHECK_EQ_INT(idb_table_create(db, &def), 0);
+    row[0] = key;
+    row[1] = (idb_val){.type = IDB_BLOB, .p = v, .len = n};
+    t0 = now_s();
+    CHECK_EQ_INT(idb_begin(db, IDB_WRITE, &t), 0);
+    CHECK_EQ_INT(idb_put(t, "kvb", row, 2), 0);
+    CHECK_EQ_INT(idb_commit(t, NULL), 0);
+    *put_mbs = (double)n / 1e6 / (now_s() - t0);
+    {
+        char path[700];
+        struct stat st;
+
+        snprintf(path, sizeof path, "%s/blob/b-000002.its", DIR);
+        *ratio = stat(path, &st) == 0 ? (double)n / (double)st.st_size : 0;
+    }
+    for (int r = 0; r < 3; r++) {
+        CHECK_EQ_INT(idb_begin(db, IDB_READ, &t), 0);
+        t0 = now_s();
+        CHECK_EQ_INT(idb_get(t, "kvb", &key, row, 2), 0);
+        best[r] = now_s() - t0;
+        CHECK(row[1].len == n && memcmp(row[1].p, v, n) == 0);
+        idb_rollback(t);
+    }
+    idb_close(db);
+    free(v);
+    for (int i = 0; i < 3; i++) /* the median */
+        for (int j = i + 1; j < 3; j++)
+            if (best[j] < best[i]) {
+                double x = best[i];
+
+                best[i] = best[j];
+                best[j] = x;
+            }
+    return (double)n / 1e6 / best[1];
+}
+
 IDB_TEST_MAIN("bench_idb")
 {
     idb *db;
     uint64_t logical, seg_bytes = 0;
     int nsegs;
-    double warm, cold, mbs, commit, open_ms;
+    double warm, cold, mbs, commit, open_ms, compact_s, r_none, r_shuf, p_none, p_shuf;
+    double x_none, x_shuf;
+    uint64_t l1_bytes = 0;
     idb_cache_stats cs;
 
     idb_seal_default = 0;
-    snprintf(DIR, sizeof DIR, "%s/bench.idb", idb_test_dir("bench_idb"));
+    idb_compact_default = 0;
+    snprintf(BASEDIR, sizeof BASEDIR, "%s", idb_test_dir("bench_idb"));
+    snprintf(DIR, sizeof DIR, "%.500s/bench.idb", BASEDIR);
     db = open_db(0);
     if (!db)
         return 1;
@@ -266,6 +334,19 @@ IDB_TEST_MAIN("bench_idb")
     commit = commits(db, 10000);
     idb_close(db);
     open_ms = open_4mib();
+    {
+        double t0;
+
+        db = open_db(0); /* the rows through compaction: 64 KiB level-2 blocks (D-M2) */
+        t0 = now_s();
+        CHECK_EQ_INT(idb_compact_step(db, 1), 1);
+        compact_s = now_s() - t0;
+        for (int i = 0; i < db->man.nsegs; i++)
+            l1_bytes += db->man.segs[i].bytes;
+        idb_close(db);
+    }
+    r_none = blob_restore(0, &p_none, &x_none);
+    r_shuf = blob_restore(IDB_COL_SHUFFLE2, &p_shuf, &x_shuf);
 
     printf("bench: %d rows, %.2f MB logical, %d segments %.2f MB (%.2fx), cache %.1f MiB held\n",
            NROWS, (double)logical / 1e6, nsegs, (double)seg_bytes / 1e6,
@@ -276,5 +357,11 @@ IDB_TEST_MAIN("bench_idb")
     printf("| commit, IDB_SYNC_NONE, 1 small row | %.1f us | <= 20 us |\n", commit);
     printf("| range scan, warm | %.0f MB/s logical | >= 400 MB/s |\n", mbs);
     printf("| open + memtable rebuild, 4 MiB log | %.1f ms | <= 20 ms |\n", open_ms);
+    printf("| KV blob restore (%d MiB, none / shuffle 2) | %.0f / %.0f MB/s | >= 540-800 MB/s "
+           "(2x SQLite) |\n", BLOB_MB, r_none, r_shuf);
+    printf("blob put: %.0f / %.0f MB/s, stored ratio %.3f / %.3f; compaction of the rows: "
+           "%.2f s, %.2f MB -> %.2f MB (%.2fx logical)\n",
+           p_none, p_shuf, x_none, x_shuf, compact_s, (double)seg_bytes / 1e6,
+           (double)l1_bytes / 1e6, (double)logical / (double)l1_bytes);
     return 0;
 }

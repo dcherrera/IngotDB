@@ -231,14 +231,17 @@ static int parse_dir(idb_seg *s, const uint8_t *p, size_t n)
         return IDB_ENOMEM;
     memcpy(s->bloom, k, nbits / 8);
     s->bloom_bits = nbits;
-    if (idb_rd_u32le(&r) != 0 || idb_rd_u8(&r) != 0) /* no stats, no dictionary yet */
+    if (idb_rd_u32le(&r) != 0) /* no column stats yet */
         return IDB_ECORRUPT;
-    k = idb_rd_bytes(&r, 32);
-    for (int i = 0; k && i < 32; i++) {
-        if (k[i])
-            return IDB_ECORRUPT;
+    {
+        uint8_t has = idb_rd_u8(&r), sha[32] = {0};
+        int shard_has = idb_its_dict_of(s->its, sha);
+
+        k = idb_rd_bytes(&r, 32);
+        if (r.bad || !k || has > 1 || has != shard_has || memcmp(k, sha, 32) != 0)
+            return IDB_ECORRUPT; /* the directory names the dictionary the shard was made with */
     }
-    return r.bad || !k || idb_rd_left(&r) ? IDB_ECORRUPT : 0;
+    return r.bad || idb_rd_left(&r) ? IDB_ECORRUPT : 0;
 }
 
 static int read_dir(idb_seg *s)
@@ -291,6 +294,7 @@ static void seg_free(idb_seg *s)
     free(s->key_lo);
     free(s->key_hi);
     idb_its_close(s->its);
+    idb_dict_unref(s->dict);
     free(s);
 }
 
@@ -313,7 +317,21 @@ int idb_seg_open(const struct idb_io *io, const char *dir, const idb_seg_expect 
     s->number = e->number;
     s->level = e->level;
     atomic_init(&s->refs, 1);
-    rc = idb_its_open(path, &s->its); /* its_io: the shard's own open + mmap */
+    {
+        const idb_its_dict *ds[64];
+        int nd = e->ndicts < 64 ? e->ndicts : 64;
+        uint8_t sha[32];
+
+        for (int i = 0; i < nd; i++)
+            ds[i] = e->dicts[i]->its;
+        rc = idb_its_open(path, ds, nd, &s->its); /* its_io: the shard's own open + mmap */
+        for (int i = 0; rc == 0 && i < nd && !s->dict && idb_its_dict_of(s->its, sha); i++) {
+            if (memcmp(e->dicts[i]->sha, sha, 32) == 0) {
+                s->dict = e->dicts[i]; /* the shard reads it: it must outlive the mapping */
+                idb_dict_ref(s->dict);
+            }
+        }
+    }
     if (rc == 0)
         rc = idb_its_nblocks(s->its) >= 2 ? read_dir(s) : IDB_ECORRUPT;
     if (rc == 0 && (s->seq_lo != e->seq_lo || s->seq_hi != e->seq_hi ||

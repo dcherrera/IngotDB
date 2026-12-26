@@ -208,7 +208,7 @@ static int segs_changed(const idb_manifest *old, const idb_manifest *m)
     return 0;
 }
 
-static int reload_manifest(idb *db)
+static int reload_manifest(idb *db, idb_io_stat_t *tried, int *have)
 {
     idb_manifest m;
     idb_io_stat_t st;
@@ -221,9 +221,9 @@ static int reload_manifest(idb *db)
 
     if (rc)
         return rc;
-    if (m.nblobs || m.ndicts)
-        rc = IDB_ENOTIMPL; /* blob shards and dictionaries are read from Phase 5 on */
-    else if (m.gen < db->man.gen || (!first && m.next_seq < db->man.next_seq))
+    *tried = st;
+    *have = 1;
+    if (m.gen < db->man.gen || (!first && m.next_seq < db->man.next_seq))
         rc = IDB_ECORRUPT; /* CURRENT or the checkpoint went backwards */
     if (rc == 0 && !first && m.next_seq > db->man.next_seq)
         rc = covered(db, &m);
@@ -373,15 +373,42 @@ static int read_logs(idb *db, int writer)
     return 0;
 }
 
+/* 1 when CURRENT is no longer the file st describes. */
+static int changed_since(idb *db, const idb_io_stat_t *st)
+{
+    char path[1024];
+    idb_io_stat_t now;
+
+    if (path_in(path, sizeof path, db->dir, "CURRENT") != 0 ||
+        db->io->stat(db->io->ctx, path, &now) != 0)
+        return 0;
+    return now.dev != st->dev || now.ino != st->ino || now.size != st->size ||
+           now.mtime_ns != st->mtime_ns;
+}
+
+/*
+ * A manifest names files a seal or a compaction may unlink as soon as the next manifest is in:
+ * a handle that read CURRENT just before such an install can find a log, segment, blob shard
+ * or dictionary gone. That reads as IDB_ECORRUPT; when CURRENT has moved since, the newer
+ * manifest is loaded and the refresh runs again (a few times at most). A store that is really
+ * broken keeps its CURRENT, so the error stands.
+ */
+#define IDB_REFRESH_RETRIES 8
+
 static int refresh_locked(idb *db, int writer)
 {
-    int rc = 0;
+    for (int tries = 0;; tries++) {
+        idb_io_stat_t tried = {0};
+        int have = 0, rc = 0;
 
-    if (current_moved(db, &rc))
-        rc = reload_manifest(db);
-    if (rc == 0)
-        rc = read_logs(db, writer);
-    return rc;
+        if (current_moved(db, &rc))
+            rc = reload_manifest(db, &tried, &have);
+        if (rc == 0)
+            rc = read_logs(db, writer);
+        if (rc != IDB_ECORRUPT || tries == IDB_REFRESH_RETRIES ||
+            !changed_since(db, have ? &tried : &db->cur_st))
+            return rc;
+    }
 }
 
 int idb_refresh(idb *db, int writer)

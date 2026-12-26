@@ -99,7 +99,8 @@ static int push_seg(idb_seg *s, const uint8_t *key, size_t klen, uint64_t snap,
     idb_mem_rec rec;
     int rc;
 
-    if (s->seq_lo > snap || !idb_seg_may_contain(s, key, klen))
+    if (s->seq_lo > snap || idb_key_cmp(key, klen, s->key_lo, s->nkey_lo) < 0 ||
+        idb_key_cmp(key, klen, s->key_hi, s->nkey_hi) > 0 || !idb_seg_may_contain(s, key, klen))
         return 0;
     rc = idb_seg_cur_seek(&c, s, key, klen, snap);
     if (rc == 0 && c.b) {
@@ -147,7 +148,7 @@ int idb_read_point(idb_txn *t, const uint8_t *key, size_t klen, idb_resolved *r,
 }
 
 int idb_read_row(const idb_stable *tab, const uint8_t *key, size_t klen, const idb_resolved *r,
-                 idb_val *row, idb_arena *a)
+                 idb_val *row, idb_arena *a, const idb_blob_src *bs)
 {
     int types[IDB_KEY_MAXCOLS];
     const uint8_t **recs;
@@ -162,6 +163,13 @@ int idb_read_row(const idb_stable *tab, const uint8_t *key, size_t klen, const i
         rc = id == tab->id ? idb_row_decode(tab, r->base, r->nbase, row) : IDB_ECORRUPT;
     if (rc || r->napps == 0)
         return rc == IDB_ENOMEM ? rc : rc ? IDB_ECORRUPT : 0;
+    for (int c = tab->nkey; c < tab->ncols; c++) { /* appends go on the bytes, not the ref */
+        if (row[c].type & IDB_VAL_EXTENT) {
+            rc = bs ? idb_blob_load(bs, &row[c], a) : IDB_ECORRUPT;
+            if (rc)
+                return rc;
+        }
+    }
     recs = idb_arena_alloc(a, (size_t)r->napps * sizeof(*recs));
     lens = idb_arena_alloc(a, (size_t)r->napps * sizeof(*lens));
     if (!recs || !lens)

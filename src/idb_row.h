@@ -5,14 +5,15 @@
  * @brief Row values (the non-key columns of a row, tagged, with the table version that wrote
  *        them), the type check every write runs, and append records (streaming text).
  *
- * @status Complete for inline values. Blob extents (tag 5) are reserved, not written.
+ * @status Complete: inline values and blob extent refs (tag 5).
  * @issues None
  * @todo None
  *
  * Row value (docs/format.md, "Rows"):
  *   uvarint table_version ‖ per non-key column that existed at that version, in order:
  *   tag(1) ‖ payload    tag 0 NULL | 1 int: zigzag uvarint | 2 real: 8 bytes LE IEEE |
- *                       3 text, 4 blob: uvarint length ‖ bytes | 5 blob extent (reserved)
+ *                       3 text, 4 blob: uvarint length ‖ bytes |
+ *                       5 blob extent: uvarint length ‖ extent ref (idb_blob.h)
  * Columns added after table_version are absent and read as their default.
  *
  * Append record (the value of an append version and of an append frame):
@@ -31,10 +32,20 @@
 enum { IDB_RTAG_NULL = 0, IDB_RTAG_INT = 1, IDB_RTAG_REAL = 2, IDB_RTAG_TEXT = 3,
        IDB_RTAG_BLOB = 4, IDB_RTAG_EXTENT = 5 };
 
+/** Internal value type bit: type = IDB_TEXT/IDB_BLOB | IDB_VAL_EXTENT, p/len = an encoded extent
+ *  ref (idb_blob.h), not the value. Decoded rows carry these until a read loads them
+ *  (idb_blob_load); writes that keep a column unchanged re-encode the ref as it is. Never
+ *  handed to a caller of the public API. */
+#define IDB_VAL_EXTENT 0x100
+
+
 /** One tagged value (also used for column defaults in the schema record). */
 void idb_row_put_val(idb_buf *b, const idb_val *v);
 /** @return 0 or IDB_ECORRUPT; text/blob point into the reader's input */
 int idb_row_get_val(idb_rd *r, idb_val *v);
+/** A tag-5 value at r: v->type = IDB_VAL_EXTENT | IDB_TEXT or IDB_BLOB (the ref's text bit),
+ *  p/len = the ref. @return 0 or IDB_ECORRUPT */
+int idb_row_get_extent(idb_rd *r, idb_val *v);
 
 /** Check a full or leading row[0..n) against t: types (a type 0 column takes any), NOT NULL,
  *  n <= ncols.

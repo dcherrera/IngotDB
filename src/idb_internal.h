@@ -28,8 +28,10 @@
 #include <stdatomic.h>
 
 #include "idb_arena.h"
+#include "idb_blob.h"
 #include "idb_buf.h"
 #include "idb_cache.h"
+#include "idb_dict.h"
 #include "idb_io.h"
 #include "idb_lock.h"
 #include "idb_log.h"
@@ -51,12 +53,20 @@
  * Segments are newest first: their seq ranges never overlap, so the first version of a key
  * found in this order is the newest.
  */
+struct idb_blob_src;
+
 typedef struct idb_view {
     atomic_int refs;
     idb_mem *mem;          /* versions with seq >= base_seq (the logs) */
-    idb_seg **segs;        /* versions below base_seq, newest first */
+    idb_seg **segs;        /* versions below base_seq: level 0 newest first, then level 1 */
     int nsegs;
+    int nl0;               /* segs[0..nl0) are level 0 */
     uint64_t base_seq;     /* the manifest checkpoint's next_seq */
+    idb_blobshard **blobs; /* every blob shard a version in this view may name, by number;
+                              the store's current view gains commit shards (under rw) */
+    int nblobs, capblobs;
+    idb_dict **dicts;      /* the manifest's dictionaries */
+    int ndicts;
 } idb_view;
 
 typedef struct {
@@ -69,6 +79,29 @@ typedef struct {
     int n;
     int cap;
 } idb_counters;
+
+/* Compaction settings (spec §10, D-M2, D-M6); idb_compact_cfg_default() gives the spec's. */
+typedef struct {
+    int l0_trigger;            /* compact when level 0 has this many segments ... */
+    uint64_t l0_bytes;         /* ... or this many bytes */
+    uint64_t l1_seg_bytes;     /* cut level-1 outputs at this many row bytes */
+    uint32_t block;            /* level-1 block target */
+    int level;                 /* level-1 encode level */
+    uint64_t dict_min;         /* a table gets a dictionary from this many row bytes */
+    size_t dict_bytes;         /* dictionary size */
+    int blob_dead_pct;         /* rewrite blob shards over this share dead */
+} idb_compact_cfg;
+
+/* What one compaction did (tests, ingotdb compact). */
+typedef struct {
+    int inputs, outputs;       /* segments */
+    uint64_t kept, dropped;    /* versions written / dropped (shadowed) */
+    uint64_t tombs;            /* tombstones dropped (every older version was an input) */
+    int dicts_new;             /* dictionaries made */
+    int blobs_rewritten, blobs_dropped;
+    int full;                  /* every segment was an input */
+    uint64_t leftovers;        /* unnamed files deleted */
+} idb_compact_stats;
 
 /* One log the manifest names, as this handle has read it. */
 typedef struct {
@@ -125,6 +158,19 @@ struct idb {
                               idb_seal_step themselves */
     int seal_error;        /* the last background seal's error, or 0 */
     uint64_t seals;        /* logs sealed by this handle */
+
+    /* compaction (idb_compact.c): one background thread per writable handle, on demand */
+    pthread_mutex_t cmu;   /* guards the thread fields below */
+    pthread_cond_t ccv;
+    pthread_mutex_t compactmu; /* held by the one thread of this handle compacting */
+    pthread_t compact_thread;
+    int compact_started, compact_stop, compact_pending;
+    int compact_auto;      /* 1 = an installed seal wakes the thread when the trigger is met */
+    int compact_error;     /* the last background compaction's error, or 0 */
+    uint64_t compactions;  /* compactions this handle installed */
+    idb_compact_cfg ccfg;  /* trigger and output sizes (tests make them small) */
+    int compact_no_rewrite; /* the last blob rewrite was abandoned: merge without one next */
+    idb_compact_stats clast; /* what the last installed compaction did */
 };
 
 /* A write transaction's undo log (idb_undo.c, spec v2 §23.6). */
@@ -158,6 +204,7 @@ struct idb_txn {
     idb_buf kbuf, vbuf;          /* encoding temporaries */
     const idb_mem_rec **apps;    /* append versions found by a lookup */
     int napps, capapps;
+    idb_blob_writer *blobw;      /* this transaction's blob shard (blob/b-<snap + 1>), or NULL */
 };
 
 /* idb_db.c */
@@ -249,9 +296,11 @@ int idb_res_end(const idb_resolved *r);
 /** Look up an encoded key as t sees it: its overlay, then its view's memtable and segments.
  *  Segment bytes are copied into a. @return 1 found, 0 not, < 0 */
 int idb_read_point(idb_txn *t, const uint8_t *key, size_t klen, idb_resolved *r, idb_arena *a);
-/** Decode key + base + appends (oldest first) into row[0..tab->ncols), bytes in a. */
+/** Decode key + base + appends (oldest first) into row[0..tab->ncols), bytes in a. Columns in
+ *  blob extents stay refs (IDB_VAL_EXTENT) unless appends extend them: those are loaded
+ *  through bs (NULL: IDB_ECORRUPT). */
 int idb_read_row(const idb_stable *tab, const uint8_t *key, size_t klen, const idb_resolved *r,
-                 idb_val *row, idb_arena *a);
+                 idb_val *row, idb_arena *a, const struct idb_blob_src *bs);
 
 /* idb_iter.c */
 /** Call cb for every row of table visible to t, in key order (tests and dumps). */
@@ -283,5 +332,74 @@ int idb_seal_step(idb *db);
 void idb_seal_kick(idb *db);
 /** Stop and join the seal thread (idb_close). */
 void idb_seal_stop(idb *db);
+
+/* idb_extent.c: blob extents in the store (spec §7.6) */
+/** Where a read finds blob shards: the view's, and a write transaction's own unsealed one. */
+typedef struct idb_blob_src {
+    idb *db;
+    const idb_view *view;
+    idb_blob_writer *pending;  /* may be NULL */
+} idb_blob_src;
+
+static inline idb_blob_src idb_txn_blob_src(idb_txn *t)
+{
+    idb_blob_src s = {t->db, t->view, t->blobw};
+
+    return s;
+}
+
+/** The shard numbered n in view v, or NULL. Caller holds db->rw (the store's current view gains
+ *  shards) or v is no longer current. */
+idb_blobshard *idb_view_blob(const idb_view *v, uint64_t n);
+/** Add shard s to v (a reference is taken), keeping the order. Caller holds rw exclusively. */
+int idb_view_add_blob(idb_view *v, idb_blobshard *s);
+/** Load v (IDB_VAL_EXTENT) into a plain value with its bytes in a. Plain values pass. */
+int idb_blob_load(const idb_blob_src *bs, idb_val *v, idb_arena *a);
+/** idb_blob_load on row[0..n). */
+int idb_blob_load_row(const idb_blob_src *bs, idb_val *row, int n, idb_arena *a);
+/** Move text/blob values of row (tab->ncols values) over tab's inline limit into blob extents
+ *  written by *w (created as shard `number` on first need); their refs (bytes in a) replace
+ *  them. Extent refs already in row stay. @return 0 or IDB_E* */
+int idb_blob_externalize(idb *db, idb_blob_writer **w, uint64_t number, const idb_stable *tab,
+                         idb_val *row, idb_arena *a);
+/** Open every blob shard the frames of txn name that db's current view lacks (before the
+ *  transaction is applied). Caller holds rw exclusively. @return 0 or IDB_ECORRUPT / EIO /
+ *  ENOMEM */
+int idb_apply_open_blobs(idb *db, const idb_log_txn *txn);
+/** The blobs and dictionaries of the view of manifest m (reusing old's open ones). */
+int idb_view_build_blobs(idb *db, const idb_manifest *m, const idb_view *old, idb_view *v);
+
+/** A blob shard joining the manifest: its frames' bytes (live comes from the deltas). */
+typedef struct {
+    uint64_t shard;
+    uint64_t bytes;
+} idb_bnew;
+/** Apply live-byte changes d to m's blob shards and add adds[]: an entry whose live reaches 0
+ *  leaves (its number goes to *drop, unlinked once m is installed); live below 0 or above bytes
+ *  is IDB_ECORRUPT. Entries stay in number order. */
+int idb_manifest_blobs(idb_manifest *m, const idb_bdeltas *d, const idb_bnew *adds, int nadds,
+                       uint64_t **drop, int *ndrop);
+/** Unlink blob shards numbers[0..n) (after the manifest that dropped them is installed). */
+void idb_unlink_blobs(const idb *db, const uint64_t *numbers, int n);
+
+/* idb_compact.c (spec §10) */
+idb_compact_cfg idb_compact_cfg_default(void);
+/** compact_auto of every handle opened from now on (tests that compact by hand set 0). */
+extern int idb_compact_default;
+/** Tests only: called after the outputs are written, before the install (NULL in production). */
+extern void (*idb_compact_test_hook)(idb *db);
+/** 1 when manifest m meets the trigger of cfg. */
+int idb_compact_due(const idb_manifest *m, const idb_compact_cfg *cfg);
+/** One compaction if COMPACT is free and the trigger is met (force: run even below it).
+ *  @return 1 installed one, 0 nothing to do, < 0 an error */
+int idb_compact_step(idb *db, int force);
+/** Delete the files of seg/, blob/, dict/ and log/ that no manifest names and nothing can name
+ *  again (spec §11 recovery step 4): leftovers of crashed seals, commits and compactions.
+ *  Caller holds COMPACT. @return the number deleted */
+uint64_t idb_cleanup_leftovers(idb *db);
+/** Wake (starting it if needed) the handle's background compaction thread. */
+void idb_compact_kick(idb *db);
+/** Stop and join the compaction thread (idb_close). */
+void idb_compact_stop(idb *db);
 
 #endif /* IDB_INTERNAL_H */

@@ -215,8 +215,12 @@ static int check_col(const idb_col_def *c, int dyn)
         return IDB_ESCHEMA;
     if (c->type < (dyn ? 0 : IDB_INT) || c->type > IDB_BLOB)
         return IDB_ESCHEMA;
-    if (c->flags & ~(uint32_t)IDB_COL_NOT_NULL)
+    if (c->flags & ~(uint32_t)IDB_COL_FLAGS)
         return IDB_ESCHEMA;
+    if ((c->flags & IDB_COL_SHUFFLE_MASK) &&
+        ((c->type != IDB_TEXT && c->type != IDB_BLOB) ||
+         (c->flags & IDB_COL_SHUFFLE_MASK) == IDB_COL_SHUFFLE_MASK))
+        return IDB_ESCHEMA; /* one shuffle, on a text or blob column */
     if (c->dflt.type != IDB_NULL && c->type != 0 && c->dflt.type != c->type)
         return IDB_ETYPE;
     if (c->dflt.type < IDB_NULL || c->dflt.type > IDB_BLOB)
@@ -518,7 +522,8 @@ static int decode_col(idb_rd *r, const idb_stable *t, idb_scol *c, int pos)
     if (!c->name || r->bad || idb_row_get_val(r, &v) != 0)
         return IDB_ECORRUPT;
     if (c->type < (sql && pos >= t->nkey ? 0 : IDB_INT) || c->type > IDB_BLOB ||
-        c->flags & ~(uint32_t)IDB_COL_NOT_NULL)
+        c->flags & ~(uint32_t)IDB_COL_FLAGS ||
+        (c->flags & IDB_COL_SHUFFLE_MASK) == IDB_COL_SHUFFLE_MASK)
         return IDB_ECORRUPT;
     if (c->added < 1 || c->added > t->version || (pos < t->nkey && c->added != 1))
         return IDB_ECORRUPT;

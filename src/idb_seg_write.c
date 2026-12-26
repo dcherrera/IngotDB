@@ -18,6 +18,8 @@
 #include <string.h>
 
 #include "idb_buf.h"
+#include "idb_dict.h"
+#include "idb_file.h"
 #include "idb_hash.h"
 #include "idb_ingotts.h"
 #include "idb_key.h"
@@ -41,6 +43,8 @@ struct idb_seg_writer {
     size_t nkey_lo;
     uint64_t seq_lo, seq_hi, nrec;
     int failed;
+    int has_dict;
+    uint8_t dict_sha[32];
 };
 
 uint64_t idb_bloom_hash(const uint8_t *key, size_t klen)
@@ -57,12 +61,19 @@ uint32_t idb_bloom_bit(uint64_t h, int i, uint32_t nbits)
 
 int idb_seg_path(char *out, size_t cap, const char *dir, uint64_t number)
 {
-    int n = snprintf(out, cap, "%s/seg/s-%06llu.its", dir, (unsigned long long)number);
-
-    return n > 0 && (size_t)n < cap ? 0 : IDB_EARG;
+    return IDB_FILE_TAG(number) == 1 || idb_file_path(out, cap, dir, "seg", 's', number) != 0
+               ? IDB_EARG
+               : 0;
 }
 
 int idb_seg_writer_new(const char *path, uint32_t block_target, idb_seg_writer **out)
+{
+    idb_seg_wopts o = {.block_target = block_target, .level = 1};
+
+    return idb_seg_writer_open(path, &o, out);
+}
+
+int idb_seg_writer_open(const char *path, const idb_seg_wopts *o, idb_seg_writer **out)
 {
     idb_seg_writer *w = calloc(1, sizeof(*w));
     int rc;
@@ -75,8 +86,13 @@ int idb_seg_writer_new(const char *path, uint32_t block_target, idb_seg_writer *
         return IDB_EARG;
     }
     strcpy(w->path, path);
-    w->target = block_target ? block_target : IDB_SEG_BLOCK_TARGET;
-    rc = idb_its_create(path, w->target, &w->its);
+    w->target = o->block_target ? o->block_target : IDB_SEG_BLOCK_TARGET;
+    if (o->dict) {
+        w->has_dict = 1;
+        memcpy(w->dict_sha, o->dict->sha, 32);
+    }
+    rc = idb_its_create(path, w->target, o->dict ? o->dict->its : NULL, o->level ? o->level : 1,
+                        &w->its);
     if (rc) {
         free(w);
         return rc;
@@ -116,7 +132,7 @@ static int cut_block(idb_seg_writer *w)
     if (b->failed || w->dir.failed)
         return IDB_ENOMEM;
     idb_buf_put_u32le(&w->dir, w->noffs); /* the first key went in at the block's first add */
-    rc = idb_its_add(w->its, b->p, b->len);
+    rc = idb_its_add(w->its, b->p, b->len, NULL, NULL);
     if (rc)
         return rc;
     w->nblocks++;
@@ -234,12 +250,8 @@ static int build_dir(idb_seg_writer *w, idb_buf *b)
     idb_buf_put_u8(b, IDB_BLOOM_K);
     idb_buf_put(b, bloom, nbits / 8);
     idb_buf_put_u32le(b, 0); /* per-block int column min/max: none yet */
-    idb_buf_put_u8(b, 0);    /* no dictionary */
-    {
-        static const uint8_t zero[32];
-
-        idb_buf_put(b, zero, sizeof zero);
-    }
+    idb_buf_put_u8(b, (uint8_t)w->has_dict); /* 1 = the shard's dictionary, named here */
+    idb_buf_put(b, w->dict_sha, sizeof w->dict_sha);
     free(bloom);
     if (b->failed)
         return IDB_ENOMEM;
@@ -279,7 +291,7 @@ int idb_seg_writer_finish(idb_seg_writer *w, const struct idb_io *io, idb_seg_in
     if (rc == 0)
         rc = build_dir(w, &dir);
     if (rc == 0)
-        rc = idb_its_add(w->its, dir.p, dir.len);
+        rc = idb_its_add(w->its, dir.p, dir.len, NULL, NULL);
     idb_buf_free(&dir);
     if (rc) {
         idb_seg_writer_abort(w, io);

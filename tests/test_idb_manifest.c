@@ -421,7 +421,7 @@ static void named_files(int blob)
     m.blobs = NULL;
     m.nblobs = 0;
     idb_manifest_clear(&m);
-    CHECK_EQ_INT(open_rc(dir), blob ? IDB_ENOTIMPL : IDB_ECORRUPT);
+    CHECK_EQ_INT(open_rc(dir), IDB_ECORRUPT); /* the named file is missing */
 }
 
 IDB_TEST_MAIN("test_idb_manifest")
