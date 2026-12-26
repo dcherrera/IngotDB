@@ -5,7 +5,8 @@
  * @brief Expressions, values and core functions against SQLite 3.54.0's own results, without
  *        SQLite: every case file in tests/sql/expr/ must give the result recorded in its golden
  *        file (make expr-golden, from the oracle), and the seeded fuzz and real <-> text streams
- *        must hash to the digests the oracle recorded in tests/sql/expr/digests.txt.
+ *        must hash to the digests the oracle recorded in tests/sql/expr/digests.txt (the
+ *        expression fuzz, real <-> text, and Phase 12b's date/time and printf() calls).
  *
  * @status Active
  * @issues None
@@ -127,6 +128,35 @@ static uint64_t real_digest(uint64_t seed, long n)
     return h;
 }
 
+/* A Phase 12b stream on IngotDB: 'd' date/time calls, 'p' printf() calls, 'l' printf() calls
+ * under SQLITE_LIMIT_LENGTH = ER_SMALL_LIMIT. */
+static uint64_t call_digest(int kind, uint64_t seed, long n)
+{
+    er_rng r = {seed};
+    er_buf sql = {0}, out = {0};
+    idb_sql_value params[6];
+    int np = 0;
+    uint64_t h = 0xcbf29ce484222325u;
+
+    er_max_length = kind == 'l' ? ER_SMALL_LIMIT : 0;
+    for (int i = 0; i < 6; i++)
+        idb_sql_value_init(&params[i]);
+    for (long i = 0; i < n; i++) {
+        if (kind == 'd')
+            er_gen_date(&r, &sql, params, &np);
+        else
+            er_gen_printf(&r, &sql, params, &np);
+        er_run_ingot(sql.z, NULL, params, np, &out);
+        h = er_fnv(h, sql.z, sql.n);
+        h = er_fnv(h, out.z, out.n);
+    }
+    for (int i = 0; i < 6; i++)
+        idb_sql_value_clear(&params[i]);
+    er_buf_free(&sql);
+    er_buf_free(&out);
+    return h;
+}
+
 static void check_digests(void)
 {
     char *text = slurp(EXPR_DIR "/digests.txt");
@@ -140,7 +170,9 @@ static void check_digests(void)
     for (char *line = strtok(text, "\n"); line; line = strtok(NULL, "\n")) {
         if (line[0] == '#' || sscanf(line, "%15s %llu %ld %llx", kind, &seed, &n, &want) != 4)
             continue;
-        uint64_t got = strcmp(kind, "fuzz") == 0 ? fuzz_digest(seed, n) : real_digest(seed, n);
+        uint64_t got = strcmp(kind, "fuzz") == 0   ? fuzz_digest(seed, n)
+                       : strcmp(kind, "real") == 0 ? real_digest(seed, n)
+                                                   : call_digest(kind[0], seed, n);
         if (got != want) {
             CHECK(0);
             fprintf(stderr, "digest %s %llu %ld: want %016llx got %016llx\n", kind, seed, n,
@@ -157,6 +189,7 @@ IDB_TEST_MAIN("test_sql_expr")
     char *fixture = slurp(EXPR_DIR "/fixture.sql");
     int cases = 0;
 
+    er_pin_time(); /* the oracle's TZ; 'now' and local time are pinned in the runner */
     er_table_init(&t);
     CHECK(fixture != NULL);
     if (fixture && er_table_load(&t, fixture, err, sizeof err) != 0) {
