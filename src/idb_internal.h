@@ -11,7 +11,8 @@
  * @todo None
  *
  * Locks, in the order they are taken: the writer slot (wmu/wcv, writer_busy) serializes write
- * transactions on the handle; LOCK (a flock) serializes them across handles and processes; rmu
+ * transactions on the handle; LOCK (a flock) serializes them across handles and processes (a
+ * seal or compaction install takes MAINT before it, so writers wait for it, idb_lock.h); rmu
  * guards the store view (manifest, CURRENT pin, log slots, log_fd/log_end) and is held while a
  * refresh reads new frames or a commit applies its own; rw guards mem, schema, last_seq and the
  * id counters (readers share it per lookup, applying takes it exclusively). Memtable records
@@ -121,8 +122,9 @@ struct idb {
     int sync;
     int lock_timeout_ms;
     uint8_t store_id[IDB_STORE_ID_LEN];
-    int lock_fd[IDB_LOCK_COUNT]; /* LOCK, SEAL, COMPACT (writable handles; else -1) */
+    int lock_fd[IDB_LOCK_COUNT]; /* LOCK, SEAL, COMPACT, MAINT (writable handles; else -1) */
     int have_lock;         /* LOCK is held (a write transaction is open) */
+    int have_maint;        /* ... as a maintenance hold (MAINT held too) */
     uint64_t log_limit;    /* freeze the active log past this many bytes */
     uint64_t log_age_us;   /* ... or once its first commit is this old (0 = never) */
     idb_cache *cache;      /* decoded blocks, shared by every view and thread */
@@ -145,7 +147,8 @@ struct idb {
     pthread_mutex_t wmu;
     pthread_cond_t wcv;
     int writer_busy;
-    int prio_waiting;      /* seal installs waiting for the slot */
+    int slot_maint;        /* the slot's holder is a seal or compaction install */
+    int prio_waiting;      /* seal and compaction installs waiting for the slot */
     int failed;            /* the error that failed the handle for writes, or 0 */
 
     /* sealing (idb_seal.c): one background thread per writable handle, started on demand */
@@ -213,7 +216,8 @@ int idb_counter_set(idb_counters *c, uint64_t table_id, int64_t last);
 /** Wall clock in microseconds since the epoch. */
 uint64_t idb_wall_us(void);
 /** Take / release the handle's writer slot (waits up to lock_timeout_ms; IDB_EBUSY). prio =
- *  a seal install: it goes ahead of writers waiting for the slot. */
+ *  a seal or compaction install: it goes ahead of writers waiting for the slot, and writers
+ *  wait for it (up to IDB_MAINT_GRACE_MS) whatever lock_timeout_ms is. */
 int idb_writer_acquire(idb *db, int prio);
 void idb_writer_release(idb *db);
 /** Apply one committed transaction's frames to the store's state (replay and commit). The

@@ -98,31 +98,51 @@ int idb_log_path(char *out, size_t cap, const char *dir, uint64_t number)
     return n > 0 && (size_t)n < cap ? 0 : IDB_EARG;
 }
 
+static struct timespec abs_after_ms(int ms)
+{
+    struct timespec t;
+
+    clock_gettime(CLOCK_REALTIME, &t);
+    t.tv_sec += ms / 1000;
+    t.tv_nsec += (long)(ms % 1000) * 1000000L;
+    if (t.tv_nsec >= 1000000000L) {
+        t.tv_sec++;
+        t.tv_nsec -= 1000000000L;
+    }
+    return t;
+}
+
+/*
+ * A waiting seal or compaction install goes first: a busy writer thread never starves it. A
+ * write transaction that finds the slot held by, or promised to, such an install waits for it
+ * (up to IDB_MAINT_GRACE_MS) whatever lock_timeout_ms says: the store's own upkeep is not
+ * another writer, and a no-wait write must not fail on it (spec §12, maintenance holds). An
+ * install itself waits up to IDB_MAINT_GRACE_MS too, so no-wait writers never starve it.
+ */
 int idb_writer_acquire(idb *db, int prio)
 {
-    int ms = db->lock_timeout_ms == 0 ? IDB_DEFAULT_LOCK_MS : db->lock_timeout_ms;
-    struct timespec until;
+    int ms = prio ? IDB_MAINT_GRACE_MS /* a background thread: it may wait */
+             : db->lock_timeout_ms == 0 ? IDB_DEFAULT_LOCK_MS : db->lock_timeout_ms;
+    struct timespec until = abs_after_ms(ms > 0 ? ms : 0), grace = abs_after_ms(IDB_MAINT_GRACE_MS);
     int rc = 0;
 
-    clock_gettime(CLOCK_REALTIME, &until);
-    if (ms > 0) {
-        until.tv_sec += ms / 1000;
-        until.tv_nsec += (long)(ms % 1000) * 1000000L;
-        if (until.tv_nsec >= 1000000000L) {
-            until.tv_sec++;
-            until.tv_nsec -= 1000000000L;
-        }
-    }
     pthread_mutex_lock(&db->wmu);
     db->prio_waiting += prio;
-    /* a waiting seal install goes first: a busy writer thread never starves it */
     while ((db->writer_busy || (!prio && db->prio_waiting)) && rc == 0) {
-        if (ms < 0 || pthread_cond_timedwait(&db->wcv, &db->wmu, &until) == ETIMEDOUT)
+        int upkeep = !prio && (db->writer_busy ? db->slot_maint : db->prio_waiting > 0);
+
+        if (upkeep) {
+            if (pthread_cond_timedwait(&db->wcv, &db->wmu, &grace) == ETIMEDOUT)
+                rc = IDB_EBUSY;
+        } else if (ms < 0 || pthread_cond_timedwait(&db->wcv, &db->wmu, &until) == ETIMEDOUT) {
             rc = db->writer_busy || (!prio && db->prio_waiting) ? IDB_EBUSY : 0;
+        }
     }
     db->prio_waiting -= prio;
-    if (rc == 0)
+    if (rc == 0) {
         db->writer_busy = 1;
+        db->slot_maint = prio;
+    }
     pthread_mutex_unlock(&db->wmu);
     return rc;
 }
@@ -131,6 +151,7 @@ void idb_writer_release(idb *db)
 {
     pthread_mutex_lock(&db->wmu);
     db->writer_busy = 0;
+    db->slot_maint = 0;
     pthread_cond_broadcast(&db->wcv); /* the seal and the writers wait on one condition */
     pthread_mutex_unlock(&db->wmu);
 }
@@ -524,12 +545,12 @@ static int create_locked(idb *db)
  * crashed writer's torn tail now; otherwise the next write transaction's catch-up does. */
 static int first_refresh(idb *db)
 {
-    int fd = db->lock_fd[IDB_LOCK_WRITE], rc;
+    int fd = db->lock_fd[IDB_LOCK_WRITE], mfd = db->lock_fd[IDB_LOCK_MAINT], rc;
 
-    if (fd < 0 || idb_lock_take(db->io, fd, -1) != 0)
+    if (fd < 0 || idb_lock_take_maint(db->io, fd, mfd, -1) != 0)
         return idb_refresh(db, 0);
     rc = idb_refresh(db, 1);
-    idb_lock_release(db->io, fd);
+    idb_lock_release_maint(db->io, fd, mfd);
     if (rc == 0 && db->man.nlogs > 1)
         idb_seal_kick(db); /* frozen logs a crashed or closed process left unsealed */
     return rc;

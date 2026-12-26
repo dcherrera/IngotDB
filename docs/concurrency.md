@@ -20,7 +20,8 @@ Taken in this order, released in reverse:
 
 | Lock | Kind | Guards |
 |---|---|---|
-| writer slot | mutex + condvar, per handle | one write transaction per handle (threads wait; a waiting seal install goes first) |
+| writer slot | mutex + condvar, per handle | one write transaction per handle (threads wait; a waiting seal or compaction install goes first) |
+| `MAINT` | flock, per store | marks a maintenance hold of `LOCK` (an install, the open's catch-up): taken just before `LOCK`, released just after it |
 | `LOCK` | flock, per store | one write transaction per store |
 | `rmu` | mutex, per handle | the store view: manifest, CURRENT pin, open logs, log end |
 | `rw` | rwlock, per handle | the current view (memtable + segments), schema, last seq, id counters |
@@ -32,11 +33,19 @@ A flock belongs to an open file description: two handles in one process conflict
 kernel drops a dead holder's lock, so a killed writer never leaves a stale lock. `SEAL` and `COMPACT` never block a
 writer; their holders take `LOCK` only to install a manifest.
 
+**Maintenance holds never make a writer `IDB_EBUSY`.** An install takes `MAINT`, then `LOCK` (both non-blocking; if `LOCK`
+is busy it lets go of `MAINT` before polling again), and releases `LOCK` before `MAINT`. A writer that finds `LOCK` busy
+probes `MAINT` with a shared try: held means upkeep has `LOCK` for a moment, and the writer waits up to 5 s
+(`IDB_MAINT_GRACE_MS`) whatever its `lock_timeout_ms`; free on two looks in a row means another writer has it, and
+`lock_timeout_ms` decides. In one handle the writer slot does the same: a write transaction waits for an install that
+holds or is next for the slot, and fails at once (no-wait) only on another write transaction. Installs wait up to the
+same 5 s themselves, so no-wait writers never starve a seal.
+
 ## A write transaction
 
-1. Writer slot, then `LOCK`, both within `lock_timeout_ms` (default 5,000; `< 0` = try once). flock has no timed wait,
-   so IngotDB polls with a non-blocking try and a sleep growing from 50 µs to 1 ms. Waits are not FIFO; the timeout
-   bounds them and the caller gets `IDB_EBUSY`.
+1. Writer slot, then `LOCK`, both within `lock_timeout_ms` (default 5,000; `< 0` = try once) when another writer holds
+   them; an install's hold is waited for (above). flock has no timed wait, so IngotDB polls with a non-blocking try and
+   a sleep growing from 50 µs to 1 ms. Waits are not FIFO; the timeout bounds them and the caller gets `IDB_EBUSY`.
 2. **Catch-up:** a refresh (below) as the lock holder, which also cuts a crashed writer's torn tail.
 3. Reads and writes go to a private overlay (the transaction reads its own writes).
 4. **Commit:** all frames + the commit frame with one write at the log's end, then the sync level (`NONE`, `DATA`,
@@ -143,10 +152,10 @@ open handle is not supported; a child process opens its own.
 
 | Test | What it proves |
 |---|---|
-| `test_idb_lock` | `LOCK` held only inside write transactions; readers lock-free; timeout, no-wait and wait-then-take; two writable handles catch up on each other; `SEAL`/`COMPACT` tries; network FS refused |
+| `test_idb_lock` | `LOCK` held only inside write transactions; readers lock-free; timeout, no-wait and wait-then-take; two writable handles catch up on each other; `SEAL`/`COMPACT` tries; maintenance holds (a no-wait write waits for an install's `MAINT`+`LOCK` or slot, fails at once on a writer's; installs never sit on `MAINT`, and wait for a writer); network FS refused |
 | `test_idb_manifest` | round trip; every bit flip and truncation refused; structural rules; the exact install order; keep 4; CURRENT parsing |
 | `test_idb_refresh` | readers see prior commits and keep snapshots; two-call cost; 300 commits by 2 writers across 20+ freezes; torn tails; freeze sync order; bad manifests refused |
-| `test_idb_multiproc` | spec §14.2 suite 5: 4 processes, bank-transfer + counter invariants in every snapshot, no lost increments, freezes and seals during the run |
+| `test_idb_multiproc` | spec §14.2 suite 5: 4 processes, bank-transfer + counter invariants in every snapshot, no lost increments, freezes and seals during the run; then an upkeep phase: one no-wait writer, three processes sealing and compacting, 0 `IDB_EBUSY` |
 | `test_idb_seal` | sealing: logs leave the manifest and the disk; appends over sealed rows; schema and ids folded (reopen, next_id); held snapshots across seals; a handle behind the checkpoint; leftovers; empty logs; the 1 h trigger; the install order; corrupt frozen logs; the background thread |
 | `test_idb_threads` | 3 reader threads across view swaps while the handle's seal thread seals under them |
 | `test_idb_compact` | compaction, blob shard rewrites, dictionaries, leftovers, install checks, the reader that reloads, snapshots (see compaction.md) |

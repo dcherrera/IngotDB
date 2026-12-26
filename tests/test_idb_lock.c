@@ -5,7 +5,9 @@
  * @brief Tests LOCK, SEAL and COMPACT (spec §12): the lock files, LOCK held only for a write
  *        transaction, readers taking no lock, the lock_timeout_ms wait (IDB_EBUSY, no wait,
  *        a wait that ends when the holder lets go), two writable handles in one process
- *        catching up on each other, SEAL/COMPACT tries, and the network file system refusal.
+ *        catching up on each other, SEAL/COMPACT tries, maintenance holds (a no-wait writer
+ *        waits for an install's LOCK or writer slot, and still fails at once on another
+ *        writer's), and the network file system refusal.
  *
  * @status Active
  * @issues None
@@ -105,7 +107,7 @@ static int64_t counter(idb *db)
 
 static void lock_files(void)
 {
-    static const char *const names[3] = {"LOCK", "SEAL", "COMPACT"};
+    static const char *const names[4] = {"LOCK", "SEAL", "COMPACT", "MAINT"};
     idb_table_def def = {.name = "ctr", .cols = CTR, .ncols = 2, .nkey = 1};
     idb *db = open_db(IDB_OPEN_CREATE, 0, NULL);
     char path[700];
@@ -115,12 +117,12 @@ static void lock_files(void)
     if (!db)
         return;
     CHECK_EQ_INT(idb_table_create(db, &def), 0);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         snprintf(path, sizeof path, "%s/%s", DIR, names[i]);
         CHECK(stat(path, &st) == 0 && (st.st_mode & 0777) == 0600);
         CHECK(strcmp(idb_lock_name(i), names[i]) == 0);
     }
-    CHECK(idb_lock_name(3) == NULL);
+    CHECK(idb_lock_name(4) == NULL);
     idb_close(db);
 }
 
@@ -275,6 +277,100 @@ static void seal_compact(void)
     idb_close(db);
 }
 
+/* Let go of a maintenance hold after hold_ms: LOCK, then MAINT, as an install does. */
+typedef struct {
+    int lock_fd, maint_fd, hold_ms;
+} maint_arg;
+
+static void *maint_holder(void *arg)
+{
+    maint_arg *h = arg;
+    struct timespec ts = {0, (long)h->hold_ms * 1000000L};
+
+    nanosleep(&ts, NULL);
+    flock(h->lock_fd, LOCK_UN);
+    flock(h->maint_fd, LOCK_UN);
+    return NULL;
+}
+
+/* Release the handle's writer slot after 60 ms (an install of this handle finishing). */
+static void *slot_holder(void *arg)
+{
+    struct timespec ts = {0, 60 * 1000000L};
+
+    nanosleep(&ts, NULL);
+    idb_writer_release(arg);
+    return NULL;
+}
+
+static void maint_holds(void)
+{
+    idb *now = open_db(0, -1, NULL);
+    maint_arg h = {raw_lock_fd("LOCK"), raw_lock_fd("MAINT"), 60};
+    const struct idb_io *io = idb_io_posix();
+    pthread_t th;
+    int64_t t0;
+    double ms;
+
+    CHECK(now && h.lock_fd >= 0 && h.maint_fd >= 0);
+    if (!now || h.lock_fd < 0 || h.maint_fd < 0)
+        return;
+    /* another handle's install holds MAINT and LOCK: the no-wait write waits, then commits */
+    CHECK_EQ_INT(idb_lock_take_maint(io, h.lock_fd, h.maint_fd, -1), 0);
+    CHECK_EQ_INT(idb_lock_take_maint(io, now->lock_fd[IDB_LOCK_WRITE],
+                                     now->lock_fd[IDB_LOCK_MAINT], -1),
+                 IDB_EBUSY); /* one install at a time */
+    t0 = idb_mono_ns();
+    CHECK_EQ_INT(pthread_create(&th, NULL, maint_holder, &h), 0);
+    CHECK_EQ_INT(bump(now, 1), 0);
+    ms = ms_since(t0);
+    CHECK(ms >= 55 && ms < 2500);
+    pthread_join(th, NULL);
+    /* LOCK alone (a writer of another handle): still IDB_EBUSY at once */
+    CHECK_EQ_INT(raw_try(h.lock_fd), 0);
+    t0 = idb_mono_ns();
+    CHECK_EQ_INT(bump(now, 1), IDB_EBUSY);
+    CHECK(ms_since(t0) < 50);
+    /* an install takes MAINT only while it has LOCK: it never leaves MAINT held while it
+     * waits for a writer */
+    CHECK_EQ_INT(idb_lock_take_maint(io, now->lock_fd[IDB_LOCK_WRITE],
+                                     now->lock_fd[IDB_LOCK_MAINT], idb_lock_deadline(30)),
+                 IDB_EBUSY);
+    CHECK_EQ_INT(raw_try(h.maint_fd), 0);
+    flock(h.maint_fd, LOCK_UN);
+    /* ... and an install of a no-wait handle waits for that writer (no-wait writers never
+     * starve it) */
+    {
+        holder_arg w = {h.lock_fd, 60};
+
+        t0 = idb_mono_ns();
+        CHECK_EQ_INT(pthread_create(&th, NULL, holder, &w), 0);
+        CHECK_EQ_INT(idb_write_begin(now, 1), 0);
+        ms = ms_since(t0);
+        CHECK(ms >= 55 && ms < 2500);
+        idb_write_end(now);
+        pthread_join(th, NULL);
+    }
+    /* this handle's own install has the writer slot: the no-wait write waits for it */
+    CHECK_EQ_INT(idb_writer_acquire(now, 1), 0);
+    t0 = idb_mono_ns();
+    CHECK_EQ_INT(pthread_create(&th, NULL, slot_holder, now), 0);
+    CHECK_EQ_INT(bump(now, 1), 0);
+    ms = ms_since(t0);
+    CHECK(ms >= 55 && ms < 2500);
+    pthread_join(th, NULL);
+    /* a write transaction has the slot: a second no-wait one fails at once */
+    CHECK_EQ_INT(idb_writer_acquire(now, 0), 0);
+    t0 = idb_mono_ns();
+    CHECK_EQ_INT(bump(now, 1), IDB_EBUSY);
+    CHECK(ms_since(t0) < 50);
+    idb_writer_release(now);
+    CHECK_EQ_INT(bump(now, 1), 0);
+    close(h.lock_fd);
+    close(h.maint_fd);
+    idb_close(now);
+}
+
 static int REMOTE_RC;
 
 static int fake_remote(void *ctx, const char *path)
@@ -320,6 +416,7 @@ IDB_TEST_MAIN("test_idb_lock")
     wait_then_take();
     two_writable_handles();
     seal_compact();
+    maint_holds();
     remote_fs();
     return 0;
 }

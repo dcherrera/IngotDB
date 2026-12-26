@@ -33,7 +33,12 @@ void idb_write_end(idb *db)
 {
     if (db->have_lock) {
         db->have_lock = 0;
-        idb_lock_release(db->io, db->lock_fd[IDB_LOCK_WRITE]);
+        if (db->have_maint)
+            idb_lock_release_maint(db->io, db->lock_fd[IDB_LOCK_WRITE],
+                                   db->lock_fd[IDB_LOCK_MAINT]);
+        else
+            idb_lock_release(db->io, db->lock_fd[IDB_LOCK_WRITE]);
+        db->have_maint = 0;
     }
     idb_writer_release(db);
 }
@@ -52,10 +57,13 @@ static void txn_free(idb_txn *t)
     free(t);
 }
 
-/* Writer slot, then LOCK, then catch-up (spec §8.1 steps 1-2), all within lock_timeout_ms. */
+/* Writer slot, then LOCK, then catch-up (spec §8.1 steps 1-2), all within lock_timeout_ms.
+ * prio = a seal or compaction install: first in line for the slot, and LOCK as a maintenance
+ * hold (with MAINT), which writers wait for instead of failing; it waits IDB_MAINT_GRACE_MS
+ * itself, whatever lock_timeout_ms is (spec §12). */
 int idb_write_begin(idb *db, int prio)
 {
-    int64_t deadline = idb_lock_deadline(db->lock_timeout_ms);
+    int64_t deadline = idb_lock_deadline(prio ? IDB_MAINT_GRACE_MS : db->lock_timeout_ms);
     int rc = idb_writer_acquire(db, prio);
 
     if (rc)
@@ -63,9 +71,13 @@ int idb_write_begin(idb *db, int prio)
     if (db->failed) /* set only by a commit, which holds the writer slot */
         rc = IDB_EFAILED;
     if (rc == 0)
-        rc = idb_lock_take(db->io, db->lock_fd[IDB_LOCK_WRITE], deadline);
+        rc = prio ? idb_lock_take_maint(db->io, db->lock_fd[IDB_LOCK_WRITE],
+                                        db->lock_fd[IDB_LOCK_MAINT], deadline)
+                  : idb_lock_take_writer(db->io, db->lock_fd[IDB_LOCK_WRITE],
+                                         db->lock_fd[IDB_LOCK_MAINT], deadline);
     if (rc == 0) {
         db->have_lock = 1;
+        db->have_maint = prio;
         rc = idb_refresh(db, 1);
         if (rc)
             idb_write_end(db);

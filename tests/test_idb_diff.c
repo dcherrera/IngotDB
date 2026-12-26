@@ -11,7 +11,10 @@
  *        reopen. Logs freeze every few KiB, so reads span the memtable and many segments.
  *
  * @status Active. Seeds 1-2 seal by hand at random points (deterministic); seeds 3-4 leave it
- *         to the background seal thread. Replay a failure: test_idb_diff --seed S [--txns N]
+ *         to the background seal thread, with lock_timeout_ms < 0 (no wait, as the SQL
+ *         differential runs) and a second writable handle whose own seal and compaction
+ *         threads are kicked after every commit: no write may fail on either handle's upkeep
+ *         (spec §12, maintenance holds). Replay a failure: test_idb_diff --seed S [--txns N]
  * @issues None
  * @todo None
  */
@@ -243,6 +246,8 @@ typedef struct {
     size_t cache;
     long seals;
     long compactions;
+    idb *peer;      /* background seeds: a second writable handle that only seals and compacts */
+    long peer_seals, peer_compactions;
     test_rng cr; /* compaction points (hand seeds), apart from the workload's stream */
     idb_buf a, b;   /* dumps */
     uint8_t bytes[4][64];
@@ -318,9 +323,23 @@ static void create_tables(idb *db)
     EXPECT(idb_table_create(db, &b), 0, "create b");
 }
 
+/* Compaction at test scale: 2-3 level-0 segments, ~4 KiB level-1 segments, small
+ * dictionaries, level 1 or 2 by seed. */
+static void small_compaction(idb *db)
+{
+    db->ccfg.l0_trigger = 2 + (int)(R.seed % 2);
+    db->ccfg.l1_seg_bytes = 4096;
+    db->ccfg.block = 4096;
+    db->ccfg.level = R.seed % 2 ? 1 : 2;
+    db->ccfg.dict_min = 8192;
+    db->ccfg.dict_bytes = 2048;
+}
+
 static idb *reopen(void)
 {
-    idb_opts o = {.flags = IDB_OPEN_CREATE, .sync = IDB_SYNC_NONE, .cache_bytes = R.cache};
+    /* the background seeds never wait for LOCK: only another writer may make them EBUSY */
+    idb_opts o = {.flags = IDB_OPEN_CREATE, .sync = IDB_SYNC_NONE, .cache_bytes = R.cache,
+                  .lock_timeout_ms = R.manual_seal ? 0 : -1};
     idb *db = NULL;
 
     if (R.db)
@@ -330,16 +349,18 @@ static idb *reopen(void)
     R.db = db;
     if (db) {
         db->log_limit = R.log_limit;
-        /* compaction at test scale: 2-3 level-0 segments, ~4 KiB level-1 segments, small
-         * dictionaries, level 1 or 2 by seed */
-        db->ccfg.l0_trigger = 2 + (int)(R.seed % 2);
-        db->ccfg.l1_seg_bytes = 4096;
-        db->ccfg.block = 4096;
-        db->ccfg.level = R.seed % 2 ? 1 : 2;
-        db->ccfg.dict_min = 8192;
-        db->ccfg.dict_bytes = 2048;
+        small_compaction(db);
     }
     return db;
+}
+
+/* The peer's threads look for frozen logs and due compactions (after each commit). */
+static void kick_peer(void)
+{
+    if (!R.peer)
+        return;
+    idb_seal_kick(R.peer);
+    idb_compact_kick(R.peer);
 }
 
 /* Compact now (the hand-sealed seeds): due, or forced. */
@@ -711,6 +732,7 @@ static void write_txn(void)
     model_free(&R.m);
     R.m = R.pend;
     memset(&R.pend, 0, sizeof R.pend);
+    kick_peer();
     if (R.manual_seal && rng_below(&R.r, 4) == 0)
         seal_now();
     if (R.manual_seal && rng_below(&R.cr, 6) == 0) /* its own stream: the workload stays */
@@ -787,6 +809,13 @@ static void one_seed(uint64_t seed, long ntxn, const char *base)
     if (!reopen())
         return;
     create_tables(R.db);
+    if (!R.manual_seal) {
+        idb_opts po = {.sync = IDB_SYNC_NONE, .lock_timeout_ms = -1};
+
+        EXPECT(idb_open(R.dir, &po, &R.peer, NULL, 0), 0, "open peer");
+        if (R.peer)
+            small_compaction(R.peer);
+    }
     for (long i = 0; i < ntxn && R.bad == 0; i++) {
         uint64_t pick = rng_below(&R.r, 100);
 
@@ -833,6 +862,14 @@ static void one_seed(uint64_t seed, long ntxn, const char *base)
             op_scan(t, &R.m, (int)rng_below(&R.r, NTABLES));
         idb_rollback(t);
     }
+    if (R.peer) {
+        R.peer_seals = (long)R.peer->seals;
+        R.peer_compactions = (long)R.peer->compactions;
+        CHECK_EQ_INT(R.peer->seal_error, 0);
+        CHECK_EQ_INT(R.peer->compact_error, 0);
+        idb_close(R.peer); /* joins its threads */
+        R.peer = NULL;
+    }
     if (R.manual_seal)
         seal_now();
     compact_now(1); /* the reads below run on level 1 only */
@@ -849,11 +886,11 @@ static void one_seed(uint64_t seed, long ntxn, const char *base)
     }
     printf("diff: seed %llu, %ld txns, %ld ops, rows a=%d b=%d c=%d, %s seals, %d segments, "
            "%ld scans (%ld index, %ld rows), %ld unique refusals, %ld savepoints (%ld rolled "
-           "back to), %ld compactions, %d mismatches\n",
+           "back to), %ld compactions (peer: %ld seals, %ld compactions), %d mismatches\n",
            (unsigned long long)seed, ntxn, R.op, R.m.t[0].nrows, R.m.t[1].nrows, R.m.t[2].nrows,
            R.manual_seal ? "hand" : "background", R.db ? R.db->man.nsegs : -1, R.scans,
            R.idx_scans, R.scan_rows, R.unique_refused, R.savepoints, R.sp_rollbacks,
-           R.compactions, R.bad);
+           R.compactions, R.peer_seals, R.peer_compactions, R.bad);
     CHECK_EQ_INT(R.bad, 0);
     CHECK(R.sp_rollbacks > 0);
     CHECK(R.db && R.db->man.nsegs > 0); /* the reads above spanned segments */
