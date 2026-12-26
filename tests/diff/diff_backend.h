@@ -5,10 +5,10 @@
  * @brief The backend vtable the differential runner replays a corpus through, the value type
  *        it compares, and the backends that exist (the SQLite oracle and its perturbations).
  *
- * @status Oracle and the ten red-proof perturbations built; the ingotdb and ingotdb-planoff
- *         backends arrive with the SQL engine (they are listed and refused until then).
+ * @status Oracle, the ten red-proof perturbations, and the ingotdb / ingotdb-planoff backends
+ *         (the Phase 14b engine, with a SQLite shadow for what it does not run yet).
  * @issues None
- * @todo Add the ingotdb backends when idb_sql.h exists.
+ * @todo None
  *
  * Every call mirrors the SQLite C API the stores use, with SQLite's result codes (0 OK, 100 ROW,
  * 101 DONE, primary error codes 1-28 and their extended forms), so a corpus recorded from
@@ -78,11 +78,13 @@ struct diff_backend {
 typedef struct {
     int64_t now_ms;      /* 'now' pinned here (unix ms); 0 = the real clock */
     int platform_darwin; /* apply macOS's DEFAULT_WAL_SYNCHRONOUS=1 (spec §31.2) */
+    const char *work;    /* this backend's directory of the replay (its database copies) */
 } diff_env;
 
 /* Backend names: "sqlite", "pert-like", "pert-lower", "pert-coalesce", "pert-droplast",
  * "pert-swap", "pert-null-empty", "pert-changes", "pert-extcode", "pert-realbit",
- * "pert-reorder". NULL (and a message on stderr) for an unknown or not-yet-built name. */
+ * "pert-reorder", "ingotdb", "ingotdb-planoff". NULL (and a message on stderr) for an unknown
+ * name. */
 diff_backend *diff_backend_new(const char *name, const diff_env *env);
 const char *const *diff_backend_names(void);
 
@@ -91,6 +93,9 @@ const char *const *diff_backend_names(void);
 enum { DIFF_SQ_LIKE_CS = 1, DIFF_SQ_LOWER_ID = 2, DIFF_SQ_COALESCE_FIRST = 4 };
 diff_backend *diff_be_sqlite_new(const char *name, const diff_env *env, unsigned perturb);
 int diff_be_sqlite_pin_clock(int64_t now_ms);
+
+/* The SQL engine (diff_be_ingotdb.c): plan = 1 runs every table as a full scan. */
+diff_backend *diff_be_ingotdb_new(const char *name, const diff_env *env, unsigned plan);
 
 /* The wrapper perturbations (diff_be_perturb.c) around any inner backend. */
 enum { DIFF_P_DROPLAST = 1, DIFF_P_SWAP, DIFF_P_NULL_EMPTY, DIFF_P_CHANGES, DIFF_P_EXTCODE,

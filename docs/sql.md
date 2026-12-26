@@ -1,8 +1,9 @@
 # IngotDB SQL
 
-Status: the front end (tokenizer, parser, printer) and expressions (values, affinity, comparison, the binder and
-evaluator, the core functions and aggregates) are built. No statement executes yet: statements need the VM (Phase
-14b), and every feature of a later phase is refused at prepare with `unsupported: <what>` (see "Features" below).
+Status: the front end (tokenizer, parser, printer), expressions (values, affinity, comparison, the binder and
+evaluator, the core functions and aggregates), SQL tables on v1 storage and the VM with single-table statements are
+built (see "VM and statements"). Every feature of a later phase is refused at prepare with `unsupported: <what>`
+(see "Features" below): never a wrong answer.
 
 ## Parser
 
@@ -185,7 +186,9 @@ SQL tables live on v1 storage (spec v2 §23.5-§23.6, Phase 14a; the byte format
 - Refused with `unsupported: ...`: TEMP, attached schemas, WITHOUT ROWID, STRICT, `CREATE TABLE ... AS SELECT`, generated
   columns, non-BINARY collations, expression and partial indexes. `DESC` index columns are accepted and stored ascending
   (only the order of results without ORDER BY can differ, §22.7).
-- `NOT NULL`, `DEFAULT`, `CHECK` and `REFERENCES` stay in the text; the VM enforces them (Phases 14b, 16).
+- `NOT NULL`, `DEFAULT`, `CHECK` and `REFERENCES` stay in the text; the VM enforces NOT NULL and DEFAULT (14b); a write to
+  a table with a CHECK is refused until Phase 16; `REFERENCES` does nothing while `foreign_keys` is off (SQLite's default,
+  and no PRAGMA before Phase 17).
 - `idb_sql_rowid_new`: `max(rowid) + 1` (1 when empty; a deleted top rowid comes again); with `AUTOINCREMENT`
   `max(counter, max(rowid)) + 1`. At `INT64_MAX` both are `IDB_EFULL` (SQLite tries random rowids for a plain table:
   a documented difference). Nothing changes until the row is put; a put above the counter moves it.
@@ -268,3 +271,88 @@ SQLite 3.54.0's `date.c` and SQL `printf` (`sqlite3_str_vappendf` in its SQL-arg
 - `test_sql_date`: `'now'` read once per statement, the C library's local time under the bench `TZ`, and round trips
   (julian day, unix time, `strftime`, `timediff`, `end of month`; printf against CAST, `,`, widths).
 - `make fuzz-sql-date`, `fuzz-sql-printf` (libFuzzer, ASan + UBSan; `-driver` variants for gcc).
+
+## VM and statements
+
+Single-table statements run on a register VM (spec v2 §23.4, Phase 14b). `src/sql/stmt.h` is the internal statement API
+(Phase 18 wraps it as `include/idb_sql.h` with SQLite's signatures).
+
+### What runs
+
+- `SELECT` over one table or none: expressions, `*` / `t.*`, `WHERE`, `DISTINCT`, aggregates without `GROUP BY` (each
+  distinct aggregate call stepped once, as SQLite's AggInfo), `ORDER BY` (by alias, column number or expression; an
+  expression equal to a result column reuses its value), `LIMIT` / `OFFSET` (negative LIMIT = none, negative OFFSET = 0,
+  non-integer = `datatype mismatch`). `VALUES` rows.
+- `INSERT ... VALUES` (one row or many, column lists, `rowid` / `oid` / `_rowid_` as a column), `UPDATE ... SET ... WHERE`
+  (the rowid and the INTEGER PRIMARY KEY included), `DELETE ... WHERE`.
+- `CREATE TABLE` / `CREATE [UNIQUE] INDEX` (through `src/sql/table.h`; `IF NOT EXISTS` on a taken name compiles to nothing
+  and `table x already exists` fails at prepare, as SQLite settles both while it parses), `SAVEPOINT` / `RELEASE` /
+  `ROLLBACK TO` (a SAVEPOINT outside a transaction opens one; the RELEASE of that one commits).
+- Refused (`unsupported: ...`, their phases in `src/sql/features.def`): joins, subqueries, `GROUP BY`, compounds, CTEs,
+  views, `INSERT ... SELECT`, `OR` conflict clauses, UPSERT, `RETURNING`, `BEGIN` / `COMMIT` / `ROLLBACK` (Phase 17; the C
+  calls `idb_sql_conn_begin` / `_commit` / `_rollback` exist), `PRAGMA`, `sqlite_schema` as a table, writes to a table with a
+  CHECK constraint.
+
+### Programs
+
+- One program per statement (`src/sql/vdbe.h`, 70 opcodes; `idb_sql_explain` prints the plan and the listing). Expressions
+  compile to opcodes (`codegen_expr.c`), op for op what the 12a evaluator does, so evaluation order, laziness, eager IN
+  lists and errors match SQLite the same way; no C recursion at run time.
+- Every expression is evaluated per row, as SQLite's code does for these shapes. Seek keys are evaluated once before the
+  loop, so (as in SQLite) an erroring constant in an indexed term fails even on an empty table.
+- Bare columns beside aggregates follow SQLite's updateAccumulator: with a `min()` / `max()`, the row the last one stepped
+  took as its new extreme; without one, the first row.
+- Index maintenance is storage's (`idb_put` keeps every secondary index); the write opcodes check the rowid, then each
+  UNIQUE index newest first (SQLite's pIndex order), with SQLite's messages and extended codes (`UNIQUE constraint failed:
+  t.a, t.b` 2067, the PRIMARY KEY's index or an INTEGER PRIMARY KEY 1555, a plain rowid 2579, `NOT NULL constraint failed:
+  t.c` 1299).
+- INSERT evaluates a one-row VALUES in table column order, then the rowid (NULL = a new one, else `MustBeInt`); a
+  multi-row VALUES as written. UPDATE computes the new rowid first, then the columns. UPDATE and DELETE collect the matching
+  rowids first, then change each row once. An UPDATE never moves an AUTOINCREMENT counter (SQLite leaves `sqlite_sequence`
+  alone; storage's put would raise it, so it is put back).
+
+### Access paths (`src/sql/plan.c`)
+
+- WHERE terms split on `AND`; a term is usable when one side is a column and the other constant (parameters allowed, no
+  non-deterministic calls) and the comparison's affinity orders like the column's keys. Ranked: rowid `=` > a unique index
+  with every column `=` > the index with the longest `=` prefix then one range column > a rowid range > a full scan (ties:
+  the index made first). `IN` terms and index order for `ORDER BY` are Phase 15's.
+- Seeks are conservative (a superset of the matching rows) and the loop still tests the whole WHERE, so a plan changes
+  speed, never the rows. A seek key takes the comparison's affinity (an INTEGER stays exact against a REAL column).
+- `IDB_SQL_PLAN_SCAN` (`idb_sql_conn_set_plan`) makes every table a full scan; tests require the same rows.
+
+### Temporaries
+
+- Sorters (with a top-N cut under `LIMIT`; ties keep insertion order, as SQLite's sorter sequence column), DISTINCT sets,
+  DISTINCT-aggregate sets and rowid lists are held in memory up to 64 MiB per statement (`idb_sql_conn_set_spill`), then
+  spill to a temporary IngotDB under `<store>/tmp/<pid>-<n>/`, removed when the run ends. A spilled sort or set key above
+  60,000 bytes fails with `unsupported: ...`.
+
+### Transactions and connections
+
+- Autocommit: a read-only statement runs in a read transaction held until it ends or is reset; a write statement in a write
+  transaction committed at its end. Inside `idb_sql_conn_begin` or a SAVEPOINT, statements share the transaction.
+- Every write statement runs inside a savepoint: an error takes back that statement only. `changes()` is 0 after a failed
+  statement; `last_insert_rowid()` keeps the last row it inserted (both as SQLite).
+- A statement compiled against an older schema compiles again at its next step (another connection's DDL included).
+
+### Known differences (documented, spec v2 §22.6-§22.7)
+
+- At rowid `INT64_MAX` IngotDB returns `SQLITE_FULL` where SQLite tries random rowids.
+- Where SQLite's plan differs (it may scan a covering index, or stream an `ORDER BY` from an index), the order of rows
+  without `ORDER BY`, `group_concat()`'s order, which of equal values `DISTINCT` / `min()` / `max()` keep (1 or 1.0), first-row
+  bare columns, `sum()` integer overflow, and which row fails first can differ: the order is the plan's (§22.7). The
+  harness reports these as order-dependent; the store's code adds `ORDER BY` where it matters.
+
+### Tests
+
+- `test_sql_vdbe` (`make test`): every 12a golden case and SQLite's recorded fuzz digest through real tables and compiled
+  code, and 20,000 fuzz statements against the tree evaluator.
+- `test_sql_stmt` (`make test`): the spill path forced (a 1-byte budget) against memory, planner-on vs planner-off over
+  random WHERE clauses, the plans `idb_sql_explain` names, statement atomicity, `changes()` / `last_insert_rowid()`,
+  reset / rebind, re-prepare after another connection's DDL, savepoints, explicit transactions and isolation, refusals.
+- `test_sql_vm_oracle` (`make difftest`): random schemas and single-table statements on SQLite and IngotDB with the same
+  bound values: rows, codes, messages, `changes()`, `last_insert_rowid()`, and both tables and index order after every
+  write; every SELECT again with the planner off.
+- The `ingotdb` / `ingotdb-planoff` difftest backends replay the store corpora (`docs/difftest.md`).
+- `make redproof` holds a mutant for each rule above; each must fail its test.

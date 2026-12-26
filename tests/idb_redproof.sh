@@ -344,6 +344,69 @@ m check_no_live src/idb_check.c test_idb_compact \
 	's/        rc = check_live(db, \&w, \&r);/        rc = 0 \&\& check_live(db, \&w, \&r);/'
 m snapshot_no_active_log src/idb_snapshot.c test_idb_compact \
 	's/? cp(c, rel, logs\[i\].frozen ? UINT64_MAX : logs\[i\].end)/? (logs[i].frozen ? cp(c, rel, UINT64_MAX) : 0)/'
+# Phase 14b: the VM, the code generator and statements (test_sql_vdbe: compiled expressions vs
+# SQLite's recorded results; test_sql_stmt: spill, planner off, API; test_sql_vm_oracle: random
+# single-table statements against SQLite).
+m vm_case_when_null src/sql/codegen_expr.c test_sql_vdbe \
+	's/            o->p5 = IDB_CMP_ONTRUE | IDB_CMP_JNULL;/            o->p5 = IDB_CMP_ONTRUE;/'
+m vm_coalesce_stops_early src/sql/codegen_expr.c test_sql_vdbe \
+	's/                idb_cg_op(g, IDB_OP_NotNull, target, end, 0);/                idb_cg_op(g, IDB_OP_Goto, 0, end, 0);/'
+m vm_and_jump_null src/sql/codegen_expr.c oracle/test_sql_vm_oracle \
+	's/            idb_cg_if_false(g, e->a, skip, !jnull);/            idb_cg_if_false(g, e->a, skip, jnull);/'
+m vm_and_table src/sql/vdbe.c test_sql_vdbe \
+	's/    static const unsigned char and_logic\[\] = {0, 0, 0, 0, 1, 2, 0, 2, 2};/    static const unsigned char and_logic[] = {0, 0, 0, 0, 1, 1, 0, 2, 2};/'
+m vm_isnull_inverted src/sql/vdbe.c test_sql_vdbe \
+	's/            idb_sql_value_set_int(\&m\[o->p2\], o->p5 ? !j : j);/            idb_sql_value_set_int(\&m[o->p2], o->p5 ? j : !j);/'
+m vm_truth_of_null src/sql/vdbe.c test_sql_vdbe \
+	's/            j = idb_sql_value_truth(\&m\[o->p1\], 2);/            j = idb_sql_value_truth(\&m[o->p1], 0);/'
+m vm_mustbeint_truncates src/sql/vdbe.c oracle/test_sql_vm_oracle \
+	's/        idb_sql_apply_affinity(v, IDB_SQL_AFF_NUMERIC);/        idb_sql_cast(v, IDB_SQL_AFF_INTEGER);/'
+m vm_negative_limit_empty src/sql/vdbe.c oracle/test_sql_vm_oracle \
+	's/                m\[o->p1\].i = o->p5 ? 0 : -1;/                m[o->p1].i = 0;/'
+m vm_offset_ignored src/sql/vdbe.c oracle/test_sql_vm_oracle \
+	's/            if (m\[o->p1\].i > 0) {/            if (0) {/'
+m vm_minmax_row_ignored src/sql/vdbe.c oracle/test_sql_vm_oracle \
+	's/            skip = !better;/            skip = 0;/'
+m vm_unique_checks_skipped src/sql/vdbe_cursor.c test_sql_stmt \
+	's/        if (any_null)/        if (any_null || 1)/'
+m vm_rowid_conflict_generic src/sql/vdbe_cursor.c oracle/test_sql_vm_oracle \
+	's/    rc = rowid_exists(vm, w->name, base\[0\].i);/    rc = rowid_exists(vm, w->name, base[0].i) < 0 ? -1 : 0;/'
+m vm_update_moves_counter src/sql/vdbe_cursor.c oracle/test_sql_vm_oracle \
+	's/            r = idb_txn_counter_restore(vm->txn, id, existed, last);/            r = 0;/'
+m vm_seek_rowid_real_missed src/sql/vdbe_cursor.c test_sql_stmt \
+	's/        \*out = (int64_t)t.r;/        *out = (int64_t)t.r + 1;/'
+m vm_idx_end_drops_equal src/sql/vdbe_cursor.c test_sql_stmt \
+	's/    \*past = at_or_past ? cmp >= 0 : cmp > 0;/    *past = at_or_past ? cmp >= 0 : cmp >= 0;/'
+m vm_rowid_seek_skips src/sql/vdbe_cursor.c oracle/test_sql_vm_oracle \
+	's/        double c = ceil(v->r);/        double c = ceil(v->r) + 1;/'
+m sort_desc_ignored src/sql/vdbe_sort.c oracle/test_sql_vm_oracle \
+	"s/        if (desc \&\& desc\[i\] == 'D' \&\& !b->failed) {/        if (desc \&\& desc[i] == 'D' \&\& 0) {/"
+m spill_set_forgets src/sql/vdbe_sort.c test_sql_stmt \
+	's/        \*found = rc == 0;/        *found = 0;/'
+m spill_list_reads_seq src/sql/vdbe_sort.c test_sql_stmt \
+	's/        \*rowid = t->cur\[1\].i;/        *rowid = t->cur[0].i;/'
+m plan_any_affinity src/sql/plan.c test_sql_stmt \
+	's/    if (cmp_aff == col_aff)/    if (1)/'
+m plan_flip_lt src/sql/plan.c test_sql_stmt \
+	's/    case IDB_SQL_CMP_LT: return IDB_SQL_CMP_GT;/    case IDB_SQL_CMP_LT: return IDB_SQL_CMP_LT;/'
+m dml_not_null_skipped src/sql/codegen_dml.c test_sql_stmt \
+	's/        if (!ti->cols\[j\].notnull || j == ti->ipk)/        if (1)/'
+m dml_unique_oldest_first src/sql/codegen_dml.c test_sql_stmt \
+	's/    for (int x = ti->nidx - 1; x >= 0; x--) {/    for (int x = 0; x < ti->nidx; x++) {/'
+m dml_default_ignored src/sql/codegen_dml.c oracle/test_sql_vm_oracle \
+	's/    if (!d) {/    if (1) {/'
+m select_distinct_ignored src/sql/codegen_select.c oracle/test_sql_vm_oracle \
+	's/    open_output(g, \&o, !agg \&\& s->distinct == IDB_SQL_DISTINCT_DISTINCT, desc, end);/    open_output(g, \&o, 0, desc, end);/'
+m select_bare_last_row src/sql/codegen_select.c oracle/test_sql_vm_oracle \
+	's/                idb_cg_op(g, IDB_OP_Once, idb_cg_reg(g, 1), skip, 0);/                (void)0;/'
+m stmt_no_statement_rollback src/sql/stmt.c test_sql_stmt \
+	's/            idb_savepoint_rollback(s->txn, s->sp);/            (void)0;/'
+m stmt_no_reprepare src/sql/stmt.c test_sql_stmt \
+	's/        if (idb_sql_schema_cookie(s->txn) != s->cookie \&\& (rc = compile(s, s->txn)) != 0) {/        if (0) {/'
+m stmt_changes_kept_on_error src/sql/stmt.c test_sql_stmt \
+	's/^        c->env.changes = 0;$/        (void)0;/'
+m ddl_if_not_exists_locks src/sql/codegen.c test_sql_stmt \
+	's/    if (ddl_exists(g, s))/    if (0 \&\& ddl_exists(g, s))/'
 
 echo "redproof: $caught caught, $missed missed, $stale stale or broken"
 [ "$missed" -eq 0 ] && [ "$stale" -eq 0 ]

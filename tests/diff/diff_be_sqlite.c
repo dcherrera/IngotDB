@@ -443,15 +443,19 @@ static void dump_db(sqlite3 *db, dbuf *b)
     sqlite3_finalize(st);
 }
 
-static int sq_dump(diff_conn *dc, char **out, size_t *len)
+int diff_be_sqlite_dump_db(sqlite3 *conn, const char *path, char **out, size_t *len);
+
+/* The dump of the database at path (committed state, through a read-only connection), or of
+ * conn itself for in-memory and temporary databases. The ingotdb backends dump their shadow
+ * with it. */
+int diff_be_sqlite_dump_db(sqlite3 *conn, const char *path, char **out, size_t *len)
 {
-    sq_conn *c = (sq_conn *)dc;
-    sqlite3 *db = c->db;
+    sqlite3 *db = conn;
     sqlite3 *ro = NULL;
     dbuf b = {0};
 
-    if (c->path[0] && strcmp(c->path, ":memory:") != 0 &&
-        sqlite3_open_v2(c->path, &ro, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK)
+    if (path && path[0] && strcmp(path, ":memory:") != 0 &&
+        sqlite3_open_v2(path, &ro, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK)
         db = ro;
     dump_db(db, &b);
     if (ro)
@@ -460,6 +464,13 @@ static int sq_dump(diff_conn *dc, char **out, size_t *len)
     *out = b.p;
     *len = b.n;
     return 0;
+}
+
+static int sq_dump(diff_conn *dc, char **out, size_t *len)
+{
+    sq_conn *c = (sq_conn *)dc;
+
+    return diff_be_sqlite_dump_db(c->db, c->path, out, len);
 }
 
 static void sq_destroy(diff_backend *be)

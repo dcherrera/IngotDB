@@ -35,8 +35,8 @@ idb_difftest [-a BACKEND] [-b BACKEND] [--work DIR] [--dump none|end|txn] [--no-
 idb_difftest --list
 ```
 
-- `-a`/`-b`: backends (default `sqlite` for both). `--list` prints them. `ingotdb` and
-  `ingotdb-planoff` are refused until the SQL engine lands.
+- `-a`/`-b`: backends (default `sqlite` for both). `--list` prints them. `ingotdb` runs the SQL
+  engine (below); `ingotdb-planoff` the same with every table a full scan.
 - Each backend gets its own copy of every database, under `<work>/<corpus>/<a|b>/`.
 - A corpus `-` is read from stdin (`gzip -dc x.sqlrec.gz | idb_difftest -`).
 - `--dump`: when to compare full dumps (default `txn`: after every write transaction; `end`: at
@@ -134,3 +134,22 @@ A store's corpus is recorded in the store's own repository, from its test suites
 data, by a recorder that writes this format (one forced-include header wrapping the `sqlite3_*`
 calls). Its corpora stay there; that repository links this runner and the oracle as test tools
 and runs it on `tests/sqlcorpus/<store>/`. Public corpora here use only public synthetic schemas.
+
+## The ingotdb backends
+
+`tests/diff/diff_be_ingotdb.c` answers every statement the SQL engine runs from IngotDB, and every
+statement it refuses (`unsupported: ...`; `BEGIN` / `COMMIT` / `ROLLBACK` and `PRAGMA` until Phase
+17; views, virtual and TEMP tables) from a private SQLite copy of the database, the shadow. The
+shadow runs every write too (an engine write runs there first, which also gives SQLite's locking:
+a BUSY there is returned as is), so it always holds SQLite's state. After a shadowed write, or an
+engine write whose outcome differed, the store is made the shadow's again: the rows of each table
+that differs are rewritten through the engine's own INSERT inside the connection's transaction, or
+the store is rebuilt from the shadow when the schema moved (`ALTER TABLE` before Phase 17). The
+transaction statements are mirrored on the engine connection. So every engine statement starts
+from SQLite's state and the runner compares what the engine answers. The dump is the shadow's,
+plus an `ingotdb-state` line naming the first table or index whose committed IngotDB content
+differs (so the dump comparison fails there). Counts of engine and shadowed executions, resyncs
+and rebuilds go to stderr at the end.
+
+The store corpora live in the store repos (private): extract them to a scratch directory and run
+`idb_difftest -a sqlite -b ingotdb --work DIR corpus...`; nothing from them is committed here.

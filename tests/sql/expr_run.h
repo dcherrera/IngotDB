@@ -9,7 +9,7 @@
  *
  * @status Test tool; shared by tests/test_sql_expr.c (no SQLite) and tests/sql/expr_oracle.c.
  * @issues None
- * @todo Phase 14b replaces the in-memory table with real SQL tables and the runner with the VM.
+ * @todo None (expr_vm.c runs the same statements over real SQL tables through the VM)
  *
  * Canonical result: "ok" then one "[v,v,...]" per row, then " error: <msg>" if a step failed;
  * or "error@<offset>: <msg>" when the statement did not prepare. Values: n (NULL), i:<decimal>,
@@ -119,6 +119,24 @@ typedef struct {
 
 /** A random table t: 1-5 columns of random declared types, 0-6 rows of random values. */
 void er_gen_table(er_rng *r, er_table *t, const er_table_sink *sink);
+
+/* ---- the same statements through the VM (expr_vm.c, Phase 14b) ---- */
+
+/** A store with the table t in a real SQL table, and a connection on it. */
+typedef struct er_vm er_vm;
+
+/** A VM bench in a fresh store under dir (removed by er_vm_free). NULL on failure. */
+er_vm *er_vm_new(const char *dir);
+void er_vm_free(er_vm *vm);
+/** Run the fixture SQL (CREATE TABLE t + INSERTs) through the VM; 0 or -1 (message in err). */
+int er_vm_load(er_vm *vm, const char *sql, char *err, size_t errcap);
+/** A sink that mirrors each fuzz-stream table into the VM's store (a new store per table). */
+er_table_sink er_vm_sink(er_vm *vm);
+/** Set the connection's changes() / last_insert_rowid() state to t's (as the in-memory bench). */
+void er_vm_env(er_vm *vm, const er_table *t);
+/** Run one statement through the VM; the canonical result (er_run_ingot's form) into out.
+ *  planner flags: 1 = IDB_SQL_PLAN_SCAN. */
+void er_run_vm(er_vm *vm, const char *sql, const idb_sql_value *params, int nparams, er_buf *out);
 
 /** The fuzz stream both the oracle and the golden test walk, statement by statement. */
 typedef struct {
