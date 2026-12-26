@@ -19,6 +19,11 @@
  * increments, none counted twice), the total equals their sum, and logs were frozen and sealed
  * into segments during the run.
  *
+ * Then the upkeep phase (spec §12, maintenance holds): child 0 alone writes, with
+ * lock_timeout_ms < 0 (no wait); children 1-3 read and run seal and compaction steps on their
+ * own handles, so installs of four processes race child 0's writes. Child 0 must never get
+ * IDB_EBUSY: only another writer may make it fail, and there is none.
+ *
  *   test_idb_multiproc                 10 s (make test)
  *   test_idb_multiproc --seconds 60    the spec's 60 s run
  *   test_idb_multiproc --seed N        replay a seed
@@ -72,7 +77,7 @@ static int put_int(idb_txn *t, const char *table, int64_t k, int64_t v)
 /* ---- the child ---- */
 
 typedef struct {
-    long acked, busy, reads, bad, errors, compactions;
+    long acked, busy, reads, bad, errors, compactions, seals;
     int last_error;
 } child_stats;
 
@@ -164,10 +169,11 @@ static int child_read(idb *db, uint64_t *last_seq, int64_t *last_total)
     return bad ? 1 : 0;
 }
 
-/* argv: --idb-child <dir> <index> <seconds> <seed> <result file> */
+/* argv: --idb-child <dir> <index> <seconds> <seed> <result file> <mode: mix | upkeep> */
 static int child_main(int argc, char **argv)
 {
     idb_opts o = {0};
+    int upkeep;
     idb *db = NULL;
     test_rng rng;
     child_stats st = {0};
@@ -177,20 +183,27 @@ static int child_main(int argc, char **argv)
     int me;
     FILE *f;
 
-    if (argc != 7)
+    if (argc != 8 || (strcmp(argv[7], "mix") != 0 && strcmp(argv[7], "upkeep") != 0))
         return 2;
+    upkeep = strcmp(argv[7], "upkeep") == 0;
     me = atoi(argv[3]);
     if (me < 0 || me >= IDB_TEST_MAX_CHILDREN || atoi(argv[4]) < 1 || atoi(argv[4]) > 600)
         return 2;
     until = idb_mono_ns() + (int64_t)atoi(argv[4]) * 1000000000;
     rng.s = (uint64_t)strtoull(argv[5], NULL, 0) * 31u + (uint64_t)(unsigned)me;
+    if (upkeep && me == 0)
+        o.lock_timeout_ms = -1; /* the one writer: never waits for LOCK */
     if (idb_open(argv[2], &o, &db, NULL, 0) != 0)
         return 3;
     db->log_limit = CHILD_LOG_LIMIT;
     while (idb_mono_ns() < until && getppid() == parent) {
         int rc;
 
-        if (rng_next(&rng) % 3) {
+        if (upkeep && me > 0 && rng_next(&rng) % 2) { /* this handle's own installs */
+            rc = rng_next(&rng) % 2 ? idb_seal_step(db) : idb_compact_step(db, 0);
+            st.seals += rc == 1;
+            rc = rc == 1 || rc == IDB_EBUSY ? 0 : rc;
+        } else if ((!upkeep || me == 0) && rng_next(&rng) % 3) {
             rc = child_write(db, me, &rng);
             if (rc == 0)
                 st.acked++;
@@ -209,12 +222,13 @@ static int child_main(int argc, char **argv)
         }
     }
     st.compactions = (long)db->compactions;
+    st.seals += (long)db->seals * !upkeep;
     idb_close(db);
     f = fopen(argv[6], "w");
     if (!f)
         return 4;
-    fprintf(f, "%ld %ld %ld %ld %ld %d %ld\n", st.acked, st.busy, st.reads, st.bad, st.errors,
-            st.last_error, st.compactions);
+    fprintf(f, "%ld %ld %ld %ld %ld %d %ld %ld\n", st.acked, st.busy, st.reads, st.bad, st.errors,
+            st.last_error, st.compactions, st.seals);
     fclose(f);
     return st.bad || st.errors ? 1 : 0;
 }
@@ -260,10 +274,46 @@ static int read_stats(const char *path, child_stats *st)
 
     if (!f)
         return -1;
-    n = fscanf(f, "%ld %ld %ld %ld %ld %d %ld", &st->acked, &st->busy, &st->reads, &st->bad,
-               &st->errors, &st->last_error, &st->compactions);
+    n = fscanf(f, "%ld %ld %ld %ld %ld %d %ld %ld", &st->acked, &st->busy, &st->reads, &st->bad,
+               &st->errors, &st->last_error, &st->compactions, &st->seals);
     fclose(f);
-    return n == 7 ? 0 : -1;
+    return n == 8 ? 0 : -1;
+}
+
+/* Run the 4 children in mode for seconds; their stats into st. */
+static void run_phase(const char *dir, const char *base, const char *mode, unsigned long long seconds,
+                      unsigned long long seed, child_stats *st)
+{
+    char secs[16], seeds[32], idx[IDB_TEST_MAX_CHILDREN][8], res[IDB_TEST_MAX_CHILDREN][700];
+    idb_test_children kids = {{0}, {0}, 0};
+
+    snprintf(secs, sizeof secs, "%llu", seconds);
+    snprintf(seeds, sizeof seeds, "%llu", seed);
+    for (int i = 0; i < IDB_TEST_MAX_CHILDREN; i++) {
+        const char *args[7];
+
+        snprintf(idx[i], sizeof idx[i], "%d", i);
+        snprintf(res[i], sizeof res[i], "%s/child-%s-%d.txt", base, mode, i);
+        args[0] = dir;
+        args[1] = idx[i];
+        args[2] = secs;
+        args[3] = seeds;
+        args[4] = res[i];
+        args[5] = mode;
+        args[6] = NULL;
+        CHECK_EQ_INT(idb_test_spawn(&kids, idb_test_argv[0], args), i);
+    }
+    /* children stop on their own at the deadline; 30 s more, then they are killed */
+    CHECK_EQ_INT(idb_test_wait_all(&kids, (int)seconds + 30), 0);
+    for (int i = 0; i < IDB_TEST_MAX_CHILDREN; i++) {
+        memset(&st[i], 0, sizeof st[i]);
+        CHECK(i < kids.n && idb_test_child_ok(&kids, i));
+        CHECK_EQ_INT(read_stats(res[i], &st[i]), 0);
+        if (st[i].bad || st[i].errors)
+            fprintf(stderr, "%s child %d: %ld broken snapshots, %ld errors (last %s)\n", mode, i,
+                    st[i].bad, st[i].errors, idb_error_name(st[i].last_error));
+        CHECK(st[i].reads > 0);
+    }
 }
 
 IDB_TEST_MAIN_CHILD("test_idb_multiproc", child_main)
@@ -271,11 +321,10 @@ IDB_TEST_MAIN_CHILD("test_idb_multiproc", child_main)
     const char *base = idb_test_dir("test_idb_multiproc");
     unsigned long long seconds = idb_test_arg_u64("--seconds", 10);
     unsigned long long seed = idb_test_arg_u64("--seed", 20261225);
-    char dir[600], secs[16], seeds[32], idx[IDB_TEST_MAX_CHILDREN][8];
-    char res[IDB_TEST_MAX_CHILDREN][700];
-    idb_test_children kids = {{0}, {0}, 0};
-    child_stats st[IDB_TEST_MAX_CHILDREN] = {{0}};
-    long acked = 0, reads = 0, busy = 0, compactions = 0;
+    unsigned long long upkeep_s = seconds / 3 > 2 ? seconds / 3 : 2;
+    char dir[600];
+    child_stats st[IDB_TEST_MAX_CHILDREN] = {{0}}, up[IDB_TEST_MAX_CHILDREN] = {{0}};
+    long acked = 0, reads = 0, busy = 0, compactions = 0, up_installs = 0;
     idb *db = NULL;
     idb_txn *t;
 
@@ -284,35 +333,23 @@ IDB_TEST_MAIN_CHILD("test_idb_multiproc", child_main)
     printf("multiproc: %d processes, %llu s, seed %llu\n", IDB_TEST_MAX_CHILDREN, seconds, seed);
     snprintf(dir, sizeof dir, "%s/store.idb", base);
     CHECK_EQ_INT(setup(dir), 0);
-    snprintf(secs, sizeof secs, "%llu", seconds);
-    snprintf(seeds, sizeof seeds, "%llu", seed);
+    run_phase(dir, base, "mix", seconds, seed, st);
     for (int i = 0; i < IDB_TEST_MAX_CHILDREN; i++) {
-        const char *args[6];
-
-        snprintf(idx[i], sizeof idx[i], "%d", i);
-        snprintf(res[i], sizeof res[i], "%s/child-%d.txt", base, i);
-        args[0] = dir;
-        args[1] = idx[i];
-        args[2] = secs;
-        args[3] = seeds;
-        args[4] = res[i];
-        args[5] = NULL;
-        CHECK_EQ_INT(idb_test_spawn(&kids, idb_test_argv[0], args), i);
-    }
-    /* children stop on their own at the deadline; 30 s more, then they are killed */
-    CHECK_EQ_INT(idb_test_wait_all(&kids, (int)seconds + 30), 0);
-    for (int i = 0; i < kids.n; i++) {
-        CHECK(idb_test_child_ok(&kids, i));
-        CHECK_EQ_INT(read_stats(res[i], &st[i]), 0);
-        if (st[i].bad || st[i].errors)
-            fprintf(stderr, "child %d: %ld broken snapshots, %ld errors (last %s)\n", i, st[i].bad,
-                    st[i].errors, idb_error_name(st[i].last_error));
-        CHECK(st[i].acked > 0 && st[i].reads > 0);
+        CHECK(st[i].acked > 0);
         acked += st[i].acked;
         reads += st[i].reads;
         busy += st[i].busy;
         compactions += st[i].compactions;
     }
+    run_phase(dir, base, "upkeep", upkeep_s, seed + 1, up);
+    CHECK(up[0].acked > 0);
+    CHECK_EQ_INT(up[0].busy, 0); /* the store's upkeep never made the lone writer busy */
+    for (int i = 0; i < IDB_TEST_MAX_CHILDREN; i++) {
+        st[i].acked += up[i].acked;
+        acked += up[i].acked;
+        up_installs += up[i].seals + up[i].compactions;
+    }
+    CHECK(up_installs >= 1);
     {
         idb_opts o = {.flags = IDB_OPEN_READONLY};
 
@@ -329,7 +366,7 @@ IDB_TEST_MAIN_CHILD("test_idb_multiproc", child_main)
             sum += v;
         }
         CHECK_EQ_INT(sum, (int64_t)NACCT * START);
-        for (int i = 0; i < kids.n; i++) {
+        for (int i = 0; i < IDB_TEST_MAX_CHILDREN; i++) {
             CHECK_EQ_INT(get_int(t, "ctr", i, &v), 0);
             CHECK_EQ_INT(v, st[i].acked); /* no lost increments, none twice */
         }
@@ -342,6 +379,8 @@ IDB_TEST_MAIN_CHILD("test_idb_multiproc", child_main)
     printf("multiproc: %ld commits, %ld reader snapshots, %ld busy, %d logs, %d segments, "
            "%ld compactions, %d blob shards, manifest gen %" PRIu64 "\n", acked, reads, busy,
            db->nlogs, db->man.nsegs, compactions, db->man.nblobs, db->man.gen);
+    printf("multiproc upkeep: %llu s, lone no-wait writer %ld commits, %ld busy; %ld installs "
+           "by all 4 handles\n", upkeep_s, up[0].acked, up[0].busy, up_installs);
     idb_close(db);
     {
         char report[4096];

@@ -125,13 +125,30 @@ m auto_key_no_bump src/idb_txn.c test_idb_txn \
 
 # locking (spec §12)
 m no_lock_in_write_txn src/idb_txn.c test_idb_multiproc \
-	's/rc = idb_lock_take(db->io, db->lock_fd\[IDB_LOCK_WRITE\], deadline);/rc = (int)(0 * deadline);/'
+	's/                  : idb_lock_take_writer(db->io, db->lock_fd\[IDB_LOCK_WRITE\],/                  : 0 * idb_lock_take_writer(db->io, -1,/'
 m no_lock_in_write_txn_lock src/idb_txn.c test_idb_lock \
-	's/rc = idb_lock_take(db->io, db->lock_fd\[IDB_LOCK_WRITE\], deadline);/rc = (int)(0 * deadline);/'
+	's/                  : idb_lock_take_writer(db->io, db->lock_fd\[IDB_LOCK_WRITE\],/                  : 0 * idb_lock_take_writer(db->io, -1,/'
 m lock_never_released src/idb_txn.c test_idb_lock \
 	's/idb_lock_release(db->io, db->lock_fd\[IDB_LOCK_WRITE\]);/;/'
 m lock_no_wait src/idb_lock.c test_idb_lock \
-	's/        if (left <= 0)/        if (1)/'
+	's/        if (deadline_ns < 0 || deadline_ns - now <= 0)/        if (1)/'
+# maintenance holds (spec §12): the store's own installs never make a writer IDB_EBUSY
+m writer_ignores_maint src/idb_lock.c test_idb_lock \
+	's/        if (held) { \/\* upkeep/        if (0 \&\& held) { \/* upkeep/'
+m writer_ignores_maint_multiproc src/idb_lock.c test_idb_multiproc \
+	's/        if (held) { \/\* upkeep/        if (0 \&\& held) { \/* upkeep/'
+m slot_ignores_upkeep src/idb_db.c test_idb_lock \
+	's/        int upkeep = !prio \&\& /        int upkeep = 0 \&\& !prio \&\& /'
+m slot_ignores_upkeep_diff src/idb_db.c test_idb_diff \
+	's/        int upkeep = !prio \&\& /        int upkeep = 0 \&\& !prio \&\& /'
+m install_without_maint src/idb_lock.c test_idb_lock \
+	's/        int rc = io->flock(io->ctx, maint_fd, IDB_IO_LOCK_EX | IDB_IO_LOCK_NB);/        int rc = 0 * maint_fd;/'
+m install_without_maint_multiproc src/idb_lock.c test_idb_multiproc \
+	's/        int rc = io->flock(io->ctx, maint_fd, IDB_IO_LOCK_EX | IDB_IO_LOCK_NB);/        int rc = 0 * maint_fd;/'
+m install_sits_on_maint src/idb_lock.c test_idb_lock \
+	's/            io->flock(io->ctx, maint_fd, IDB_IO_LOCK_UN); \/\* a writer/            (void)0; \/* a writer/'
+m install_no_grace src/idb_txn.c test_idb_lock \
+	's/idb_lock_deadline(prio ? IDB_MAINT_GRACE_MS : db->lock_timeout_ms)/idb_lock_deadline(db->lock_timeout_ms)/'
 m no_remote_check src/idb_db.c test_idb_lock \
 	's/rc = idb_lock_check_local(io, db->dir);/rc = 0;/'
 # manifest (spec §7.3, §11)
