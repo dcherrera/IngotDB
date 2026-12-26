@@ -239,9 +239,10 @@ int idb_dict_sample_content(const idb_dict_sample *s, idb_buf *out)
     out->len = 0;
     if (s->nh && !v)
         return IDB_ENOMEM;
-    if (s->nh)
+    if (s->nh) {
         memcpy(v, s->h, s->nh * sizeof(*v));
-    qsort(v, s->nh, sizeof(*v), by_seq);
+        qsort(v, s->nh, sizeof(*v), by_seq);
+    }
     for (size_t i = 0; i < s->nh; i++)
         idb_buf_put(out, v[i].p, v[i].n);
     free(v);

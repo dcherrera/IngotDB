@@ -172,7 +172,8 @@ static int check_live(idb *db, blob_walk *w, report_t *r)
 {
     const idb_manifest *m = &db->man;
 
-    qsort(w->seen.v, (size_t)w->seen.n, sizeof(*w->seen.v), by_ref);
+    if (w->seen.n) /* qsort wants a pointer even for nothing */
+        qsort(w->seen.v, (size_t)w->seen.n, sizeof(*w->seen.v), by_ref);
     for (int i = 0; i < w->seen.n; i++) {
         int rc;
 
