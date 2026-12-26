@@ -195,7 +195,7 @@ typedef struct {
     int readonly;        /* no writes: runs in a read transaction */
     int notxn;           /* SAVEPOINT / RELEASE: manage the transaction themselves */
     int counts_changes;  /* INSERT / UPDATE / DELETE: sets changes() at its end */
-    char *plan;          /* idb_sql_explain's plan lines (NUL-terminated, malloc'ed) */
+    char *plan;          /* idb_sql_prep_explain's plan lines (NUL-terminated, malloc'ed) */
     idb_sql_parsed **keep;     /* parsed texts the program's constants point into */
     int nkeep;
 } idb_vprog;

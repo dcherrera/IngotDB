@@ -15,6 +15,7 @@
 #ifndef IDB_SQL_FUNC_H
 #define IDB_SQL_FUNC_H
 
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <time.h>
@@ -123,6 +124,8 @@ extern const int idb_sql_func_text_count;
 extern const idb_sql_func_def idb_sql_func_agg[];
 extern const int idb_sql_func_agg_count;
 extern const idb_sql_func_def idb_sql_func_printf[];
+/** sqlite3_vmprintf: the same engine reading C arguments (malloc'ed; NULL on NOMEM / TOOBIG). */
+char *idb_sql_printf_c(const char *fmt, va_list ap);
 extern const int idb_sql_func_printf_count;
 extern const idb_sql_func_def idb_sql_func_date[];
 extern const int idb_sql_func_date_count;

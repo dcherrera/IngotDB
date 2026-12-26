@@ -157,20 +157,20 @@ static void rows_idb(idb_sql_conn *c, const char *t, sb *out)
     sb_str(&q, " ORDER BY rowid");
     if (idb_sql_prepare(c, q.z, -1, &st, NULL) == IDB_VM_OK && st) {
         int rc;
-        while ((rc = idb_sql_step(st)) == IDB_VM_ROW) {
-            for (int i = 0; i < idb_sql_column_count(st); i++)
+        while ((rc = idb_sql_prep_step(st)) == IDB_VM_ROW) {
+            for (int i = 0; i < idb_sql_prep_column_count(st); i++)
                 sb_value_idb(out, idb_sql_column_value(st, i));
             sb_str(out, "\n");
         }
         if (rc != IDB_VM_DONE) {
             sb_str(out, "error: ");
-            sb_str(out, idb_sql_errmsg(c));
+            sb_str(out, idb_sql_conn_errmsg(c));
         }
     } else {
         sb_str(out, "error: ");
-        sb_str(out, idb_sql_errmsg(c));
+        sb_str(out, idb_sql_conn_errmsg(c));
     }
-    idb_sql_finalize(st);
+    idb_sql_prep_finalize(st);
     free(q.z);
 }
 
@@ -345,7 +345,7 @@ void ib_close_engines(ib_file *f)
 {
     for (ib_conn *k = f->conns; k; k = k->next) {
         for (ib_stmt *s = k->stmts; s; s = s->next) {
-            idb_sql_finalize(s->en);
+            idb_sql_prep_finalize(s->en);
             s->en = NULL;
             s->gen = -1;
         }
@@ -369,7 +369,7 @@ static int copy_rows(sqlite3 *sq, idb_sql_conn *e, const char *t, int clear)
     if (clear) {
         sb_str(&q, "DELETE FROM ");
         sb_ident(&q, t);
-        rc = idb_sql_exec(e, q.z);
+        rc = idb_sql_conn_exec(e, q.z);
         q.n = 0;
     }
     sb_str(&q, "SELECT rowid, * FROM ");
@@ -393,7 +393,7 @@ static int copy_rows(sqlite3 *sq, idb_sql_conn *e, const char *t, int clear)
     sb_str(&ins, ")");
     if (idb_sql_prepare(e, ins.z, -1, &p, NULL) != IDB_VM_OK || !p) {
         rc = DRC_ERROR;
-        fprintf(stderr, "ingotdb: copying %s: %s\n", t, idb_sql_errmsg(e));
+        fprintf(stderr, "ingotdb: copying %s: %s\n", t, idb_sql_conn_errmsg(e));
     }
     while (!rc && sqlite3_step(st) == SQLITE_ROW) {
         for (int i = 0; i < n; i++) {
@@ -411,13 +411,13 @@ static int copy_rows(sqlite3 *sq, idb_sql_conn *e, const char *t, int clear)
             idb_sql_bind(p, i + 1, &v);
             idb_sql_value_clear(&v);
         }
-        if (idb_sql_step(p) != IDB_VM_DONE) {
+        if (idb_sql_prep_step(p) != IDB_VM_DONE) {
             rc = DRC_ERROR;
-            fprintf(stderr, "ingotdb: copying %s: %s\n", t, idb_sql_errmsg(e));
+            fprintf(stderr, "ingotdb: copying %s: %s\n", t, idb_sql_conn_errmsg(e));
         }
-        idb_sql_reset(p);
+        idb_sql_prep_reset(p);
     }
-    idb_sql_finalize(p);
+    idb_sql_prep_finalize(p);
     sqlite3_finalize(st);
     free(q.z);
     free(ins.z);
@@ -495,14 +495,14 @@ int ib_rebuild(ib_ctx *x, ib_file *f, ib_conn *c)
         for (int i = 0; i < sh.n; i++) { /* tables and their rows, then indexes */
             if (sh.is_index[i])
                 continue;
-            if (idb_sql_exec(c->c, sh.sql[i]) != IDB_VM_OK || copy_rows(c->sq, c->c, sh.name[i], 0) != 0) {
+            if (idb_sql_conn_exec(c->c, sh.sql[i]) != IDB_VM_OK || copy_rows(c->sq, c->c, sh.name[i], 0) != 0) {
                 ref->names = realloc(ref->names, sizeof *ref->names * (size_t)(ref->n + 1));
                 ref->names[ref->n++] = strdup(sh.name[i]);
             }
         }
         for (int i = 0; i < sh.n; i++) {
             if (sh.is_index[i] && sh.sql[i][0] && find(&sh, sh.tbl[i]) >= 0 &&
-                idb_sql_exec(c->c, sh.sql[i]) != IDB_VM_OK) {
+                idb_sql_conn_exec(c->c, sh.sql[i]) != IDB_VM_OK) {
                 ref->names = realloc(ref->names, sizeof *ref->names * (size_t)(ref->n + 1));
                 ref->names[ref->n++] = strdup(sh.name[i]);
             }

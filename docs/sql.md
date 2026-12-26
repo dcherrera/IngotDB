@@ -2,7 +2,7 @@
 
 Status: the front end (tokenizer, parser, printer), expressions (values, affinity, comparison, the binder and
 evaluator, the core functions and aggregates), date/time, printf, the JSON functions, SQL tables on v1 storage and the VM
-with single-table statements are built (see "VM and statements"). Every feature of a later phase is refused at prepare
+with single-table statements are built (see "VM and statements"), with SQLite's C API over them ("Public API"). Every feature of a later phase is refused at prepare
 with `unsupported: <what>` (see "Features" below): never a wrong answer.
 
 ## Parser
@@ -428,3 +428,61 @@ Single-table statements run on a register VM (spec v2 §23.4, Phase 14b). `src/s
   write; every SELECT again with the planner off.
 - The `ingotdb` / `ingotdb-planoff` difftest backends replay the store corpora (`docs/difftest.md`).
 - `make redproof` holds a mutant for each rule above; each must fail its test.
+
+## Public API (`include/idb_sql.h`, `include/idb_sqlite_compat.h`)
+
+SQLite's C calls with the same signatures, meanings and result-code numbers, prefixed `idb_sql_`
+(`src/sql/api.c`, `api_util.c`, over the statement layer `src/sql/stmt.h`). A store moves by including
+`idb_sqlite_compat.h` instead of `<sqlite3.h>`: it maps the `sqlite3_*` names and `SQLITE_*` constants, and the
+public types use SQLite's struct tags (`struct sqlite3`, `struct sqlite3_stmt`), so a store header's own
+`typedef struct sqlite3 sqlite3;` names the same type in either include order.
+
+Calls: `open`, `open_v2` (READONLY, READWRITE, CREATE, NOMUTEX / FULLMUTEX, EXRESCODE), `close`, `prepare_v2`, `step`,
+`reset`, `clear_bindings`, `finalize`, `bind_text|blob|int|int64|double|null`, `bind_parameter_count|index`,
+`column_count|name|type|text|blob|bytes|int|int64|double`, `changes[64]`, `total_changes[64]`, `last_insert_rowid`,
+`exec` (with its row callback), `errmsg`, `errcode`, `extended_errcode`, `errstr`, `extended_result_codes`,
+`busy_timeout`, `db_filename`, `get_autocommit`, `trace_v2`, `sql`, `stmt_readonly`, `db_handle`, `complete`,
+`malloc[64]`, `realloc`, `free`, `mprintf`, `vmprintf`, `libversion[_number]`, `compileoption_used`, `threadsafe`,
+and IngotDB's `explain` (the plan and the program). The backup API is not mapped: `idb_snapshot_copy` replaces it.
+
+### SQLite rules kept
+
+- **Error state**: each call changes the connection's code and message exactly when SQLite's does: prepare, bind (OK
+  or its error), step (ROW 100 "another row available", DONE 101, or the error), reset / finalize of a statement that
+  ran (the run's result), a column read with no row (RANGE), close while statements are live (BUSY), exec.
+- **Codes** are primary unless extended result codes are on (then `step`, `reset`, `exec` return 2067 and so on).
+- **Run state**: a bind is MISUSE once stepped until reset (also after DONE); a step after DONE or an error starts
+  over (auto-reset); reset and finalize return the run's error.
+- **Bindings**: text and blobs are copied; a destructor (not STATIC / TRANSIENT) runs when SQLite's would: when the
+  value is replaced, cleared or finalized, or at once when the bind fails. `bind_blob` with a negative length is
+  MISUSE (no destructor call, as SQLite's API_ARMOR build).
+- **Columns**: conversions as `sqlite3_value_*`; a text pointer lives until the next step / reset / finalize; a
+  zero-length BLOB's pointer is NULL; `column_text` on a BLOB makes `column_type` say TEXT for that row.
+- **trace_v2**: STMT at a run's first step (X = the statement's text), ROW before each row, PROFILE (X = nanoseconds)
+  when a step ends the run or a reset / finalize cuts it short, CLOSE at close.
+- **mprintf** is SQLite's printf (the engine behind SQL `printf()`, reading C arguments): `%q %Q %w %z %c` (a code
+  point as UTF-8), `%n`, `%p`, `l`/`ll`, the `! , #` flags.
+- **complete** is 3.54.0's: a trailing unterminated comment, quote or bracket makes text incomplete.
+
+### Different by design
+
+- **Paths**: `x.db` opens the store directory `x.idb` beside it; a name ending `.idb` is used as is; any other name gets
+  `.idb`. `db_filename` returns the absolute name given. `:memory:`, `""` and `file:` URIs are CANTOPEN
+  ("unsupported: ..."), a VFS name is ERROR "no such vfs".
+- **Locks**: each connection is its own store handle and takes the store's LOCK for a write transaction (two
+  connections in one process behave like two processes). The busy timeout is the LOCK wait (default none: BUSY at once).
+- **Threads**: every connection not opened NOMUTEX has a recursive mutex every call takes (SQLite's serialized mode).
+- `libversion` is IngotDB's (`0.1.0`); `compileoption_used` knows `THREADSAFE=1` and `OMIT_LOAD_EXTENSION`.
+
+### Tests
+
+- `make compattest` (in `make difftest`): `tests/compat/compat_calls.c` uses `sqlite3.h` names and is built twice,
+  against the 3.54.0 oracle and against the compat header; the two transcripts (every call's result, the error state
+  after it, rows, every accessor on every storage class, BUSY between two connections, READONLY, threads on one
+  FULLMUTEX connection, trace events, mprintf, complete, errstr) must be identical.
+- `test_sql_api` (`make test`): what the oracle cannot be compared on: paths, refused names, busy_timeout waiting for
+  the LOCK and giving up, NOMUTEX, explain, PROFILE times.
+- `make compat-redproof`: 15 mutants of the API rules; each must fail one of the two.
+- `make compile-store STORE=<checkout> STORE_REV=<rev> STORE_FILES="..."`: a store's own SQLite sources (from git, never
+  copied here) compile unchanged against the compat header (`tests/compat/shim/sqlite3.h`), reference no `sqlite3_*`
+  symbol, and every `idb_sql_*` call they make is in `libingotdb`.

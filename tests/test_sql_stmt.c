@@ -6,7 +6,7 @@
  *        (a 1-byte budget) gives the same results as memory for ORDER BY, top-N, DISTINCT,
  *        DISTINCT aggregates and UPDATE / DELETE rowid lists, and leaves nothing in tmp/;
  *        planner-on == planner-off (IDB_SQL_PLAN_SCAN) over random WHERE clauses; the plans
- *        idb_sql_explain names; statement atomicity, changes() / last_insert_rowid(), reset and
+ *        idb_sql_prep_explain names; statement atomicity, changes() / last_insert_rowid(), reset and
  *        rebind, re-prepare after another connection's schema change, savepoints, explicit
  *        transactions and their isolation, and the "unsupported: ..." refusals.
  *
@@ -48,11 +48,11 @@ static char *rows(idb_sql_conn *c, const char *sql)
 
     out[0] = 0;
     if (idb_sql_prepare(c, sql, -1, &s, NULL) != IDB_VM_OK || !s) {
-        snprintf(out, cap, "error: %s", idb_sql_errmsg(c));
+        snprintf(out, cap, "error: %s", idb_sql_conn_errmsg(c));
         return out;
     }
-    while ((rc = idb_sql_step(s)) == IDB_VM_ROW) {
-        for (int i = 0; i < idb_sql_column_count(s); i++) {
+    while ((rc = idb_sql_prep_step(s)) == IDB_VM_ROW) {
+        for (int i = 0; i < idb_sql_prep_column_count(s); i++) {
             idb_sql_value *v = idb_sql_column_value(s, i);
             char cell[96];
             int k;
@@ -76,19 +76,19 @@ static char *rows(idb_sql_conn *c, const char *sql)
     }
     if (rc != IDB_VM_DONE) {
         char e[300];
-        snprintf(e, sizeof e, "error: %s", idb_sql_errmsg(c));
+        snprintf(e, sizeof e, "error: %s", idb_sql_conn_errmsg(c));
         out = realloc(out, n + strlen(e) + 1);
         strcpy(out + n, e);
     }
-    idb_sql_finalize(s);
+    idb_sql_prep_finalize(s);
     return out;
 }
 
 static void exec_ok(idb_sql_conn *c, const char *sql)
 {
-    int rc = idb_sql_exec(c, sql);
+    int rc = idb_sql_conn_exec(c, sql);
     if (rc != IDB_VM_OK)
-        fprintf(stderr, "exec %s: %s\n", sql, idb_sql_errmsg(c));
+        fprintf(stderr, "exec %s: %s\n", sql, idb_sql_conn_errmsg(c));
     CHECK_EQ_INT(rc, IDB_VM_OK);
 }
 
@@ -147,11 +147,11 @@ static void spill(void)
     CHECK(before >= sizeof q / sizeof q[0]);
     /* UPDATE / DELETE through a spilled rowid list: the same changes as in memory */
     exec_ok(sp, "UPDATE t SET b = b + 1000 WHERE b % 2 = 0");
-    CHECK_EQ_INT(idb_sql_changes(sp), 1515);
+    CHECK_EQ_INT(idb_sql_conn_changes(sp), 1515);
     exec_ok(mem, "UPDATE t SET b = b - 1000 WHERE b >= 1000");
-    CHECK_EQ_INT(idb_sql_changes(mem), 1515);
+    CHECK_EQ_INT(idb_sql_conn_changes(mem), 1515);
     exec_ok(sp, "DELETE FROM t WHERE b % 5 = 1");
-    CHECK_EQ_INT(idb_sql_changes(sp), 595); /* SQLite 3.54.0 on the same rows: 1515, 1515, 595 */
+    CHECK_EQ_INT(idb_sql_conn_changes(sp), 595); /* SQLite 3.54.0 on the same rows: 1515, 1515, 595 */
     CHECK(idb_sql_conn_spills(sp) > before);
     char *n = rows(mem, "SELECT count(*), sum(b) FROM t");
     CHECK(strcmp(n, "2405,121116|") == 0);
@@ -194,7 +194,7 @@ static void planner(void)
     for (int i = 0; i < 400; i++) {
         snprintf(sql, sizeof sql, "INSERT INTO t VALUES(%d, %s, %s, %d.5)", i % 37, i % 3 ? "'3'" : "'x'",
                  vals[i % 12], i % 9 - 4);
-        int rc = idb_sql_exec(on, sql);
+        int rc = idb_sql_conn_exec(on, sql);
         CHECK(rc == IDB_VM_OK || rc == IDB_VM_CONSTRAINT);
     }
     for (int i = 0; i < 400; i++) {
@@ -229,9 +229,9 @@ static void plan_is(idb_sql_conn *c, const char *sql, const char *want)
         fprintf(stderr, "%s\n  plan %s  want %s", sql, idb_sql_plan(s), want);
     }
     char buf[8192];
-    size_t n = idb_sql_explain(s, buf, sizeof buf);
+    size_t n = idb_sql_prep_explain(s, buf, sizeof buf);
     CHECK(n > strlen(want) && strstr(buf, "Halt") != NULL);
-    idb_sql_finalize(s);
+    idb_sql_prep_finalize(s);
 }
 
 static void plans(void)
@@ -274,11 +274,11 @@ static void api(void)
     idb_sql_conn_open(db, &d);
     exec_ok(c, "CREATE TABLE t(id INTEGER PRIMARY KEY, v NOT NULL, u UNIQUE)");
     /* a multi-row INSERT failing at its third row changes nothing; rowid of row 2 stays */
-    CHECK_EQ_INT(idb_sql_exec(c, "INSERT INTO t VALUES(NULL, 1, 1), (NULL, 2, 2), (NULL, NULL, 3)"), IDB_VM_CONSTRAINT);
-    CHECK_EQ_INT(idb_sql_errcode(c), 1299);
-    CHECK(strcmp(idb_sql_errmsg(c), "NOT NULL constraint failed: t.v") == 0);
-    CHECK_EQ_INT(idb_sql_changes(c), 0);
-    CHECK_EQ_INT(idb_sql_last_insert_rowid(c), 2);
+    CHECK_EQ_INT(idb_sql_conn_exec(c, "INSERT INTO t VALUES(NULL, 1, 1), (NULL, 2, 2), (NULL, NULL, 3)"), IDB_VM_CONSTRAINT);
+    CHECK_EQ_INT(idb_sql_conn_errcode(c), 1299);
+    CHECK(strcmp(idb_sql_conn_errmsg(c), "NOT NULL constraint failed: t.v") == 0);
+    CHECK_EQ_INT(idb_sql_conn_changes(c), 0);
+    CHECK_EQ_INT(idb_sql_conn_last_insert_rowid(c), 2);
     r = rows(c, "SELECT count(*) FROM t");
     CHECK(strcmp(r, "0|") == 0);
     free(r);
@@ -291,34 +291,34 @@ static void api(void)
         idb_sql_value_set_int(&v, i * 10);
         idb_sql_bind(s, 1, &v);
         idb_sql_bind(s, 2, &v);
-        CHECK_EQ_INT(idb_sql_step(s), IDB_VM_DONE);
-        CHECK_EQ_INT(idb_sql_changes(c), 1);
-        CHECK_EQ_INT(idb_sql_last_insert_rowid(c), i + 1);
-        idb_sql_reset(s);
+        CHECK_EQ_INT(idb_sql_prep_step(s), IDB_VM_DONE);
+        CHECK_EQ_INT(idb_sql_conn_changes(c), 1);
+        CHECK_EQ_INT(idb_sql_conn_last_insert_rowid(c), i + 1);
+        idb_sql_prep_reset(s);
     }
-    CHECK_EQ_INT(idb_sql_step(s), IDB_VM_CONSTRAINT); /* u = 40 again */
-    CHECK_EQ_INT(idb_sql_errcode(c), 2067);
-    CHECK(strcmp(idb_sql_errmsg(c), "UNIQUE constraint failed: t.u") == 0);
-    idb_sql_finalize(s);
-    CHECK_EQ_INT(idb_sql_total_changes(c), 5);
+    CHECK_EQ_INT(idb_sql_prep_step(s), IDB_VM_CONSTRAINT); /* u = 40 again */
+    CHECK_EQ_INT(idb_sql_conn_errcode(c), 2067);
+    CHECK(strcmp(idb_sql_conn_errmsg(c), "UNIQUE constraint failed: t.u") == 0);
+    idb_sql_prep_finalize(s);
+    CHECK_EQ_INT(idb_sql_conn_total_changes(c), 5);
     /* re-prepare: d's schema change makes c's prepared statement compile again */
     CHECK_EQ_INT(idb_sql_prepare(c, "SELECT v FROM t WHERE u = 20", -1, &s, NULL), IDB_VM_OK);
     CHECK(strcmp(idb_sql_plan(s), "SCAN t\n") != 0); /* the UNIQUE index */
     exec_ok(d, "CREATE TABLE other(x); CREATE INDEX t_v ON t(v)");
-    CHECK_EQ_INT(idb_sql_step(s), IDB_VM_ROW);
+    CHECK_EQ_INT(idb_sql_prep_step(s), IDB_VM_ROW);
     CHECK(idb_sql_column_value(s, 0) && idb_sql_column_value(s, 0)->i == 20);
-    CHECK_EQ_INT(idb_sql_step(s), IDB_VM_DONE);
-    idb_sql_finalize(s);
+    CHECK_EQ_INT(idb_sql_prep_step(s), IDB_VM_DONE);
+    idb_sql_prep_finalize(s);
     /* SQLite 3.54.0's answers (checked with its shell): changes() is 0 after a failed write; of
      * two UNIQUE indexes a row breaks, the newer one is named; inside a savepoint a failing
      * multi-row INSERT takes back only itself; a REAL rowid key that is an integer finds it */
     exec_ok(c, "CREATE TABLE w(a INTEGER PRIMARY KEY, b UNIQUE, c UNIQUE, d NOT NULL)");
     exec_ok(c, "INSERT INTO w VALUES(1, 1, 1, 1)");
-    CHECK_EQ_INT(idb_sql_changes(c), 1);
-    CHECK_EQ_INT(idb_sql_exec(c, "INSERT INTO w VALUES(2, 2, 2, NULL)"), IDB_VM_CONSTRAINT);
-    CHECK_EQ_INT(idb_sql_changes(c), 0);
-    CHECK_EQ_INT(idb_sql_exec(c, "INSERT INTO w VALUES(3, 1, 1, 1)"), IDB_VM_CONSTRAINT);
-    CHECK(strcmp(idb_sql_errmsg(c), "UNIQUE constraint failed: w.c") == 0);
+    CHECK_EQ_INT(idb_sql_conn_changes(c), 1);
+    CHECK_EQ_INT(idb_sql_conn_exec(c, "INSERT INTO w VALUES(2, 2, 2, NULL)"), IDB_VM_CONSTRAINT);
+    CHECK_EQ_INT(idb_sql_conn_changes(c), 0);
+    CHECK_EQ_INT(idb_sql_conn_exec(c, "INSERT INTO w VALUES(3, 1, 1, 1)"), IDB_VM_CONSTRAINT);
+    CHECK(strcmp(idb_sql_conn_errmsg(c), "UNIQUE constraint failed: w.c") == 0);
     exec_ok(c, "INSERT INTO w VALUES(-9223372036854775808, 9, 9, 9)");
     r = rows(c, "SELECT a FROM w WHERE rowid = -9223372036854775808.0");
     CHECK(strcmp(r, "-9223372036854775808|") == 0);
@@ -327,7 +327,7 @@ static void api(void)
     CHECK(strcmp(r, "1|") == 0);
     free(r);
     exec_ok(c, "SAVEPOINT s");
-    CHECK_EQ_INT(idb_sql_exec(c, "INSERT INTO w VALUES(10, 10, 10, 10), (11, 11, 11, NULL)"), IDB_VM_CONSTRAINT);
+    CHECK_EQ_INT(idb_sql_conn_exec(c, "INSERT INTO w VALUES(10, 10, 10, 10), (11, 11, 11, NULL)"), IDB_VM_CONSTRAINT);
     r = rows(c, "SELECT count(*) FROM w");
     CHECK(strcmp(r, "2|") == 0);
     free(r);
@@ -336,11 +336,11 @@ static void api(void)
      * (and SQLite's message) is the new index's */
     CHECK_EQ_INT(idb_sql_prepare(c, "INSERT INTO t(v) VALUES(7)", -1, &s, NULL), IDB_VM_OK);
     exec_ok(d, "CREATE UNIQUE INDEX t_v_u ON t(v)");
-    CHECK_EQ_INT(idb_sql_step(s), IDB_VM_DONE);
-    idb_sql_reset(s);
-    CHECK_EQ_INT(idb_sql_step(s), IDB_VM_CONSTRAINT);
-    CHECK(strcmp(idb_sql_errmsg(c), "UNIQUE constraint failed: t.v") == 0);
-    idb_sql_finalize(s);
+    CHECK_EQ_INT(idb_sql_prep_step(s), IDB_VM_DONE);
+    idb_sql_prep_reset(s);
+    CHECK_EQ_INT(idb_sql_prep_step(s), IDB_VM_CONSTRAINT);
+    CHECK(strcmp(idb_sql_conn_errmsg(c), "UNIQUE constraint failed: t.v") == 0);
+    idb_sql_prep_finalize(s);
     exec_ok(c, "DELETE FROM t WHERE v = 7");
     /* CREATE ... IF NOT EXISTS of a name taken compiles to nothing: no write lock, so it runs
      * while another connection holds one (SQLite settles it at prepare) */
@@ -360,8 +360,8 @@ static void api(void)
     CHECK(strcmp(r, "5|") == 0);
     free(r);
     exec_ok(c, "ROLLBACK TO b");
-    CHECK_EQ_INT(idb_sql_exec(c, "RELEASE nosuch"), IDB_VM_ERROR);
-    CHECK(strcmp(idb_sql_errmsg(c), "no such savepoint: nosuch") == 0);
+    CHECK_EQ_INT(idb_sql_conn_exec(c, "RELEASE nosuch"), IDB_VM_ERROR);
+    CHECK(strcmp(idb_sql_conn_errmsg(c), "no such savepoint: nosuch") == 0);
     exec_ok(c, "RELEASE A"); /* names match case-insensitively; the outermost commits */
     CHECK_EQ_INT(idb_sql_conn_autocommit(c), 1);
     r = rows(d, "SELECT v FROM t WHERE v >= 100");
@@ -370,7 +370,7 @@ static void api(void)
     /* an explicit transaction rolled back */
     CHECK_EQ_INT(idb_sql_conn_begin(c, IDB_WRITE), IDB_VM_OK);
     exec_ok(c, "DELETE FROM t");
-    CHECK_EQ_INT(idb_sql_changes(c), 6);
+    CHECK_EQ_INT(idb_sql_conn_changes(c), 6);
     idb_sql_conn_rollback(c);
     r = rows(c, "SELECT count(*) FROM t");
     CHECK(strcmp(r, "6|") == 0);

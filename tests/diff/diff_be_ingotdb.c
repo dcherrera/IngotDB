@@ -38,8 +38,8 @@ static ib_ctx *ctx_of(diff_conn *c)
 static void engine_error(ib_conn *c, int rc)
 {
     c->side = 0;
-    c->errcode = idb_sql_errcode(c->c) ? idb_sql_errcode(c->c) : rc;
-    snprintf(c->errmsg, sizeof c->errmsg, "%s", idb_sql_errmsg(c->c));
+    c->errcode = idb_sql_conn_errcode(c->c) ? idb_sql_conn_errcode(c->c) : rc;
+    snprintf(c->errmsg, sizeof c->errmsg, "%s", idb_sql_conn_errmsg(c->c));
 }
 
 static void shadow_error(ib_conn *c)
@@ -162,7 +162,7 @@ static int engine_prepare(ib_conn *c, ib_stmt *s, int shadow_ok)
 {
     ib_ctx *x = ctx_of(&c->base);
     int rc = idb_sql_prepare(c->c, s->sql, (long long)s->nsql, &s->en, NULL);
-    const char *m = idb_sql_errmsg(c->c);
+    const char *m = idb_sql_conn_errmsg(c->c);
 
     s->gen = c->f->gen;
     if (rc == IDB_VM_OK && s->en) {
@@ -224,7 +224,7 @@ static int ib_prepare(diff_conn *dc, const char *sql, size_t n, diff_stmt **out,
         } else {
             if (rc == 0) /* the engine accepted nothing to compare with: SQLite's error */
                 shadow_error(c);
-            idb_sql_finalize(s->en);
+            idb_sql_prep_finalize(s->en);
             sqlite3_finalize(sh);
             free(s->sql);
             free(s);
@@ -316,7 +316,7 @@ static void reprepare(ib_conn *c, ib_stmt *s)
 {
     if (s->mode != IB_ENGINE || (s->en && s->gen == c->f->gen))
         return;
-    idb_sql_finalize(s->en);
+    idb_sql_prep_finalize(s->en);
     s->en = NULL;
     if (engine_prepare(c, s, 1) != 0) {
         s->mode = IB_SHADOW;
@@ -426,7 +426,7 @@ static int ib_step(diff_stmt *ds)
         }
         return rc;
     }
-    rc = idb_sql_step(s->en);
+    rc = idb_sql_prep_step(s->en);
     if (rc != IDB_VM_ROW) {
         if (rc != IDB_VM_DONE)
             engine_error(c, rc);
@@ -442,7 +442,7 @@ static int ib_reset(diff_stmt *ds)
     int rc = sqlite3_reset(s->sh);
 
     if (s->en && !s->run_shadow && s->mode == IB_ENGINE)
-        rc = idb_sql_reset(s->en);
+        rc = idb_sql_prep_reset(s->en);
     s->active = 0;
     s->run_shadow = 0;
     return rc;
@@ -458,7 +458,7 @@ static int ib_clear(diff_stmt *ds)
         s->binds[i] = (diff_value){.cls = DV_NULL};
     }
     if (s->en)
-        idb_sql_clear_bindings(s->en);
+        idb_sql_prep_clear_bindings(s->en);
     return sqlite3_clear_bindings(s->sh);
 }
 
@@ -470,7 +470,7 @@ static int ib_finalize(diff_stmt *ds)
 
     ib_clear(ds);
     rc = sqlite3_finalize(s->sh);
-    idb_sql_finalize(s->en);
+    idb_sql_prep_finalize(s->en);
     s->en = NULL;
     idb_sql_value_clear(&s->tmp);
     free(s->binds);
@@ -492,7 +492,7 @@ static int ib_col_count(diff_stmt *ds)
 {
     ib_stmt *s = (ib_stmt *)ds;
 
-    return s->en && !s->run_shadow ? idb_sql_column_count(s->en) : sqlite3_column_count(s->sh);
+    return s->en && !s->run_shadow ? idb_sql_prep_column_count(s->en) : sqlite3_column_count(s->sh);
 }
 
 static int ib_col(diff_stmt *ds, int i, diff_value *v)
@@ -534,7 +534,7 @@ static const char *ib_col_name(diff_stmt *ds, int i)
 {
     ib_stmt *s = (ib_stmt *)ds;
 
-    return s->en && !s->run_shadow ? idb_sql_column_name(s->en, i) : sqlite3_column_name(s->sh, i);
+    return s->en && !s->run_shadow ? idb_sql_prep_column_name(s->en, i) : sqlite3_column_name(s->sh, i);
 }
 
 static int ib_readonly(diff_stmt *ds)
@@ -566,8 +566,8 @@ static int ib_exec(diff_conn *dc, const char *sql)
     return DRC_OK;
 }
 
-static int64_t ib_changes(diff_conn *dc) { return idb_sql_changes(((ib_conn *)dc)->c); }
-static int64_t ib_last_rowid(diff_conn *dc) { return idb_sql_last_insert_rowid(((ib_conn *)dc)->c); }
+static int64_t ib_changes(diff_conn *dc) { return idb_sql_conn_changes(((ib_conn *)dc)->c); }
+static int64_t ib_last_rowid(diff_conn *dc) { return idb_sql_conn_last_insert_rowid(((ib_conn *)dc)->c); }
 static int ib_errcode(diff_conn *dc) { return ((ib_conn *)dc)->errcode; }
 static const char *ib_errmsg(diff_conn *dc) { return ((ib_conn *)dc)->errmsg; }
 static int ib_autocommit(diff_conn *dc) { return idb_sql_conn_autocommit(((ib_conn *)dc)->c); }

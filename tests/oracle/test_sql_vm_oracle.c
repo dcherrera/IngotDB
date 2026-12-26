@@ -295,13 +295,13 @@ static void run_idb(idb_sql_conn *c, const char *sql, int nparam, int ordered, r
     r->nrows = 0;
     r->prepared = rc == IDB_VM_OK && st;
     if (!r->prepared) {
-        tb_printf(&r->tail, "P%d:%s", rc, idb_sql_errmsg(c));
+        tb_printf(&r->tail, "P%d:%s", rc, idb_sql_conn_errmsg(c));
         return;
     }
     for (int i = 0; i < nparam && i < idb_sql_bind_count(st); i++)
         idb_sql_bind(st, i + 1, &PARAMS[i]);
-    while ((rc = idb_sql_step(st)) == IDB_VM_ROW) {
-        for (int k = 0; k < idb_sql_column_count(st); k++) {
+    while ((rc = idb_sql_prep_step(st)) == IDB_VM_ROW) {
+        for (int k = 0; k < idb_sql_prep_column_count(st); k++) {
             if (k)
                 tb_printf(&r->rows, ",");
             canon_idb(&r->rows, idb_sql_column_value(st, k));
@@ -309,9 +309,9 @@ static void run_idb(idb_sql_conn *c, const char *sql, int nparam, int ordered, r
         tb_printf(&r->rows, "\n");
         r->nrows++;
     }
-    tb_printf(&r->tail, "R%d/%d:%s", rc, rc == IDB_VM_DONE ? 0 : idb_sql_errcode(c),
-              rc == IDB_VM_DONE ? "" : idb_sql_errmsg(c));
-    idb_sql_finalize(st);
+    tb_printf(&r->tail, "R%d/%d:%s", rc, rc == IDB_VM_DONE ? 0 : idb_sql_conn_errcode(c),
+              rc == IDB_VM_DONE ? "" : idb_sql_conn_errmsg(c));
+    idb_sql_prep_finalize(st);
     if (!ordered)
         sort_rows(&r->rows);
 }
@@ -763,13 +763,13 @@ static void round_once(const char *base, int round, long nstmts, counts *n)
         EXPECT(tail_ok && (!rows_cmp || strcmp(ra.rows.z ? ra.rows.z : "", rb.rows.z ? rb.rows.z : "") == 0),
                "round %d stmt %ld: %s\n  sqlite %s%s\n  idb    %s%s\n  sqlite plan: %s", round, i, sql.z,
                ra.rows.z ? ra.rows.z : "", ra.tail.z, rb.rows.z ? rb.rows.z : "", rb.tail.z, eqp(s.sq, sql.z));
-        EXPECT(sqlite3_changes64(s.sq) == idb_sql_changes(s.c) &&
-                   sqlite3_total_changes64(s.sq) == idb_sql_total_changes(s.c) &&
-                   sqlite3_last_insert_rowid(s.sq) == idb_sql_last_insert_rowid(s.c),
+        EXPECT(sqlite3_changes64(s.sq) == idb_sql_conn_changes(s.c) &&
+                   sqlite3_total_changes64(s.sq) == idb_sql_conn_total_changes(s.c) &&
+                   sqlite3_last_insert_rowid(s.sq) == idb_sql_conn_last_insert_rowid(s.c),
                "round %d stmt %ld: %s\n  changes %lld/%lld total %lld/%lld rowid %lld/%lld", round, i, sql.z,
-               (long long)sqlite3_changes64(s.sq), (long long)idb_sql_changes(s.c),
-               (long long)sqlite3_total_changes64(s.sq), (long long)idb_sql_total_changes(s.c),
-               (long long)sqlite3_last_insert_rowid(s.sq), (long long)idb_sql_last_insert_rowid(s.c));
+               (long long)sqlite3_changes64(s.sq), (long long)idb_sql_conn_changes(s.c),
+               (long long)sqlite3_total_changes64(s.sq), (long long)idb_sql_conn_total_changes(s.c),
+               (long long)sqlite3_last_insert_rowid(s.sq), (long long)idb_sql_conn_last_insert_rowid(s.c));
         EXPECT(sqlite3_get_autocommit(s.sq) == idb_sql_conn_autocommit(s.c), "round %d stmt %ld: %s: autocommit %d/%d",
                round, i, sql.z, sqlite3_get_autocommit(s.sq), idb_sql_conn_autocommit(s.c));
         if (strncmp(sql.z, "SELECT", 6) == 0 && idb_sql_conn_autocommit(s.c)) {
