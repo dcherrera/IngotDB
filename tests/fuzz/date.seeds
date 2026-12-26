@@ -1,0 +1,15 @@
+22024-01-31 12:34:56.789	+1 month	floor
+22026-01-15 12:00	localtime	utc
+22024-05-17	weekday 0	start of month
+0#2460000.5	julianday
+2#1766675045	unixepoch	localtime
+2#1766675045	auto	subsec
+1now	+05:30:15.5	subsec
+3-4713-11-24 12:00
+49999-12-31 23:59:59.999	subsec
+5%d|%e|%f|%F|%G|%g|%H|%k|%I|%l|%j|%J|%m|%M|%p|%P|%R|%s|%S|%T|%u|%w|%U|%V|%W|%Y|%%	2021-01-03 13:05:59.5
+6 2024-05-17 13:14:15	2020-02-29 01:02:03
+7
+2 2024-01-01	+0001-02-03 04:05:06	end of year
+22024-01-01T10:00:00+05:30	-1.5 days	ceiling
+0subsec	start of year

@@ -19,8 +19,15 @@
  *                                          scalar and aggregate over random typed tables)
  *   expr_oracle real   SEED N              N random doubles: real -> text, quote(), and text ->
  *                                          REAL / INTEGER / NUMERIC casts of their texts
- *   expr_oracle digest SEED N              the FNV-1a digest of SQLite's fuzz results (the
- *                                          value tests/test_sql_expr.c checks IngotDB against)
+ *   expr_oracle date   SEED N              N random date/time calls (Phase 12b)
+ *   expr_oracle printf SEED N              N random printf() / format() calls
+ *   expr_oracle limit  SEED N              the same with SQLITE_LIMIT_LENGTH = ER_SMALL_LIMIT
+ *   expr_oracle digest KIND SEED N         the FNV-1a digest of SQLite's results for a stream
+ *                                          (fuzz, real, date, printf, limit: the values
+ *                                          tests/test_sql_expr.c checks IngotDB against)
+ * Every mode pins 'now' (ER_NOW_JDMS, through the VFS clock) and TZ (ER_TZ) on both sides, and
+ * local time to the bench's fake zone (SQLite's LOCALTIME_FAULT hook); a leading --real-tz uses
+ * the C library's localtime under ER_TZ on both sides instead.
  * FIXTURE is a file of CREATE TABLE t / INSERT statements, or "-" for none.
  */
 #include <math.h>
@@ -438,6 +445,120 @@ static int cmd_real(uint64_t seed, long n, uint64_t *digest)
     return bad ? 1 : 0;
 }
 
+/* ---- pinned clock and zone (spec §26.2) ---- */
+
+static sqlite3_vfs pin_vfs;
+
+static int pin_time64(sqlite3_vfs *vfs, sqlite3_int64 *out)
+{
+    (void)vfs;
+    *out = ER_NOW_JDMS;
+    return SQLITE_OK;
+}
+
+static int pin_time(sqlite3_vfs *vfs, double *out)
+{
+    (void)vfs;
+    *out = (double)ER_NOW_JDMS / 86400000.0;
+    return SQLITE_OK;
+}
+
+/* SQLite's xAltLocaltime: (const time_t *, struct tm *). */
+static int alt_localtime(const void *t, void *tm)
+{
+    return er_localtime(NULL, t, tm);
+}
+
+/* 'now' through a copy of the default VFS with a fixed clock; TZ; the zone hook. */
+static void pin_sqlite(void)
+{
+    sqlite3_vfs *orig;
+
+    er_pin_time();
+    sqlite3_initialize();
+    orig = sqlite3_vfs_find(NULL);
+    if (!orig || orig->iVersion < 2) {
+        fprintf(stderr, "no default VFS to pin\n");
+        exit(2);
+    }
+    pin_vfs = *orig;
+    pin_vfs.zName = "expr-pinned-clock";
+    pin_vfs.xCurrentTime = pin_time;
+    pin_vfs.xCurrentTimeInt64 = pin_time64;
+    sqlite3_vfs_register(&pin_vfs, 1);
+    if (er_fake_zone)
+        sqlite3_test_control(SQLITE_TESTCTRL_LOCALTIME_FAULT, 2, alt_localtime);
+}
+
+/* ---- date / printf streams ---- */
+
+static void print_params(const idb_sql_value *p, int n)
+{
+    er_buf b = {0};
+
+    for (int i = 0; i < n; i++) {
+        er_buf_printf(&b, "%s?%d=", i ? " " : "", i + 1);
+        er_buf_value(&b, &p[i]);
+    }
+    printf("  params:  %s\n", b.z ? b.z : "");
+    er_buf_free(&b);
+}
+
+/* kind 'd' (date), 'p' (printf) or 'l' (printf with SQLITE_LIMIT_LENGTH 4096 on both sides,
+ * so the limit's edge is reached with small strings); digest != NULL: only hash SQLite's results. */
+static int cmd_stream(int kind, uint64_t seed, long n, uint64_t *digest)
+{
+    sqlite3 *db = open_db();
+    er_rng r = {seed};
+    er_buf sql = {0}, a = {0}, b = {0};
+    idb_sql_value params[6];
+    int np = 0;
+    long bad = 0, errors = 0, values = 0;
+    uint64_t h = 0xcbf29ce484222325u;
+
+    er_max_length = kind == 'l' ? ER_SMALL_LIMIT : 0;
+    if (kind == 'l')
+        sqlite3_limit(db, SQLITE_LIMIT_LENGTH, (int)ER_SMALL_LIMIT);
+    for (int i = 0; i < 6; i++)
+        idb_sql_value_init(&params[i]);
+    for (long i = 0; i < n; i++) {
+        if (kind == 'd')
+            er_gen_date(&r, &sql, params, &np);
+        else
+            er_gen_printf(&r, &sql, params, &np);
+        run_sqlite(db, sql.z, params, np, &a);
+        int err = strncmp(a.z, "ok", 2) != 0 || strstr(a.z, " error: ") != NULL;
+        if (err && !digest && errors < 3)
+            printf("example error: %.200s -> %.200s\n", sql.z, a.z);
+        errors += err;
+        values += strstr(a.z, "[n]") == NULL && strstr(a.z, "[n,n]") == NULL;
+        if (digest) {
+            h = er_fnv(h, sql.z, sql.n);
+            h = er_fnv(h, a.z, a.n);
+            continue;
+        }
+        er_run_ingot(sql.z, NULL, params, np, &b);
+        if (strcmp(a.z, b.z) != 0 && bad++ < 40) {
+            printf("MISMATCH #%ld %s\n  sqlite:  %s\n  ingotdb: %s\n", i, sql.z, a.z, b.z);
+            print_params(params, np);
+        }
+    }
+    if (digest)
+        *digest = h;
+    else
+        printf("%s: seed %llu, %ld calls (%ld not all NULL, %ld errors on both sides), "
+               "%ld mismatches\n",
+               kind == 'd' ? "date" : kind == 'l' ? "limit" : "printf",
+               (unsigned long long)seed, n, values, errors, bad);
+    for (int i = 0; i < 6; i++)
+        idb_sql_value_clear(&params[i]);
+    er_buf_free(&sql);
+    er_buf_free(&a);
+    er_buf_free(&b);
+    sqlite3_close(db);
+    return bad ? 1 : 0;
+}
+
 /* ---- JSON (Phase 13) ---- */
 
 #define JSON_FIXTURE "tests/sql/expr/json_fixture.sql"
@@ -538,14 +659,19 @@ static int cmd_each(uint64_t seed, long n, uint64_t *digest)
 
 static int usage(void)
 {
-    fprintf(stderr, "usage: expr_oracle cases|golden|self FIXTURE FILE... | "
-                    "fuzz|real|json|each SEED N | "
-                    "digest fuzz|real|json|each SEED N\n");
+    fprintf(stderr, "usage: expr_oracle [--real-tz] cases|golden|self FIXTURE FILE... | "
+                    "fuzz|real|date|printf|limit|json|each SEED N | digest KIND SEED N\n");
     return 2;
 }
 
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && strcmp(argv[1], "--real-tz") == 0) {
+        er_fake_zone = 0;
+        argc--;
+        argv++;
+    }
+    pin_sqlite();
     if (argc >= 4 && strcmp(argv[1], "cases") == 0)
         return cmd_cases(argc - 2, argv + 2, 0);
     if (argc == 4 && strcmp(argv[1], "golden") == 0)
@@ -556,6 +682,9 @@ int main(int argc, char **argv)
         return cmd_fuzz(strtoull(argv[2], NULL, 0), strtol(argv[3], NULL, 0), NULL);
     if (argc == 4 && strcmp(argv[1], "real") == 0)
         return cmd_real(strtoull(argv[2], NULL, 0), strtol(argv[3], NULL, 0), NULL);
+    if (argc == 4 && (strcmp(argv[1], "date") == 0 || strcmp(argv[1], "printf") == 0 ||
+                      strcmp(argv[1], "limit") == 0))
+        return cmd_stream(argv[1][0], strtoull(argv[2], NULL, 0), strtol(argv[3], NULL, 0), NULL);
     if (argc == 4 && strcmp(argv[1], "json") == 0)
         return cmd_json(strtoull(argv[2], NULL, 0), strtol(argv[3], NULL, 0), NULL);
     if (argc == 4 && strcmp(argv[1], "each") == 0)
@@ -566,12 +695,17 @@ int main(int argc, char **argv)
         long n = strtol(argv[4], NULL, 0);
         if (strcmp(argv[2], "fuzz") == 0)
             cmd_fuzz(seed, n, &h);
+        else if (strcmp(argv[2], "real") == 0)
+            cmd_real(seed, n, &h);
+        else if (strcmp(argv[2], "date") == 0 || strcmp(argv[2], "printf") == 0 ||
+                 strcmp(argv[2], "limit") == 0)
+            cmd_stream(argv[2][0], seed, n, &h);
         else if (strcmp(argv[2], "json") == 0)
             cmd_json(seed, n, &h);
         else if (strcmp(argv[2], "each") == 0)
             cmd_each(seed, n, &h);
         else
-            cmd_real(seed, n, &h);
+            return usage();
         printf("%s %llu %ld %016llx\n", argv[2], (unsigned long long)seed, n,
                (unsigned long long)h);
         return 0;

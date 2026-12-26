@@ -6,16 +6,18 @@
  *        against, and the call context a scalar function or aggregate step/final receives (the
  *        shape of SQLite's sqlite3_context, so Phase 38's user functions plug into the same slot).
  *
- * @status Complete for 12a: the core scalars and the seven aggregates. Every other SQLite 3.54.0
- *         built-in is listed without an implementation and refused as "unsupported: name()".
+ * @status Complete for 12a and 12b: the core scalars, the seven aggregates, printf/format and the
+ *         date/time functions. Every other SQLite 3.54.0 built-in is listed without an
+ *         implementation and refused as "unsupported: name()".
  * @issues None
- * @todo Phase 12b: printf/format and date/time; Phase 33a: math and the rest.
+ * @todo Phase 33a: math and the rest; Phase 33b: JSONB.
  */
 #ifndef IDB_SQL_FUNC_H
 #define IDB_SQL_FUNC_H
 
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 #include "sql/compare.h"
 #include "sql/value.h"
@@ -44,13 +46,28 @@ typedef struct {
     idb_sql_final_fn final;  /* aggregate finalizer */
 } idb_sql_func_def;
 
-/** The connection state a few functions read (last_insert_rowid(), changes(), random()). */
+/** The connection state a few functions read (last_insert_rowid(), changes(), random(), the
+ *  date functions' 'now' and local time). */
 typedef struct {
     int64_t last_insert_rowid;
     int64_t changes;
     int64_t total_changes;
     uint64_t (*random64)(void *user); /* NULL: a built-in generator seeded per process */
     void *random_user;
+    /* 'now' as SQLite's VFS reports it (xCurrentTimeInt64): julian day * 86400000, i.e. unix ms
+     * + 210866760000000; <= 0 = unavailable. NULL: the system clock. Tests pin it (spec §26.2). */
+    int64_t (*now)(void *user);
+    void *now_user;
+    /* 'now' of the running statement, read once (spec v2 §22.7); 0 = not read yet. Whoever runs
+     * a statement sets it to 0 when the statement starts (SQLite: each sqlite3_step from reset). */
+    int64_t now_jdms;
+    /* localtime_r for the 'localtime' / 'utc' modifiers; non-zero return = "local time
+     * unavailable". NULL: the C library's localtime_r after tzset() (the TZ variable). */
+    int (*localtime)(void *user, const time_t *t, struct tm *out);
+    void *localtime_user;
+    /* SQLITE_LIMIT_LENGTH for the strings printf(), format() and strftime() build; 0 = the
+     * compiled maximum (IDB_SQL_MAX_LENGTH). */
+    int64_t max_length;
     void *json_cache;                 /* the statement's JSON parse cache (json_cache.c): freed by
                                          idb_sql_json_cache_reset when the statement ends */
 } idb_sql_env;
@@ -105,6 +122,10 @@ extern const idb_sql_func_def idb_sql_func_text[];
 extern const int idb_sql_func_text_count;
 extern const idb_sql_func_def idb_sql_func_agg[];
 extern const int idb_sql_func_agg_count;
+extern const idb_sql_func_def idb_sql_func_printf[];
+extern const int idb_sql_func_printf_count;
+extern const idb_sql_func_def idb_sql_func_date[];
+extern const int idb_sql_func_date_count;
 extern const idb_sql_func_def idb_sql_func_json[];
 extern const int idb_sql_func_json_count;
 extern const idb_sql_func_def idb_sql_func_later[];

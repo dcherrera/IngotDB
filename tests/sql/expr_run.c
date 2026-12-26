@@ -294,6 +294,9 @@ static void run_select(const idb_sql_parsed *p, const er_table *t, const idb_sql
 
     if (t)
         env = t->env;
+    env.now = er_clock;
+    env.localtime = er_fake_zone ? er_localtime : NULL;
+    env.max_length = er_max_length;
     if (n > ER_MAX_COLS || s->where || s->group_by || s->prior || s->order_by || s->limit ||
         (s->from && !from_t) || (from_t && !t)) {
         er_buf_printf(out, "error@-1: bench: unsupported statement shape");

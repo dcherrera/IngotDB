@@ -58,6 +58,8 @@ const idb_sql_func_def *idb_sql_func_lookup(const char *name, int nargs, int *na
     scan(idb_sql_func_core, idb_sql_func_core_count, name, nargs, &best, &score, &known);
     scan(idb_sql_func_text, idb_sql_func_text_count, name, nargs, &best, &score, &known);
     scan(idb_sql_func_agg, idb_sql_func_agg_count, name, nargs, &best, &score, &known);
+    scan(idb_sql_func_printf, idb_sql_func_printf_count, name, nargs, &best, &score, &known);
+    scan(idb_sql_func_date, idb_sql_func_date_count, name, nargs, &best, &score, &known);
     scan(idb_sql_func_json, idb_sql_func_json_count, name, nargs, &best, &score, &known);
     scan(idb_sql_func_later, idb_sql_func_later_count, name, nargs, &best, &score, &known);
     if (name_known)
@@ -155,10 +157,6 @@ uint64_t idb_sql_func_random64(idb_sql_env *env)
  * no body, so a call is "unsupported: name()" rather than "no such function". */
 #define LATER(n) {n, 0, -1, 0, 0, NULL, NULL}
 const idb_sql_func_def idb_sql_func_later[] = {
-    LATER("printf"), LATER("format"),                                    /* 12b */
-    LATER("date"), LATER("time"), LATER("datetime"), LATER("julianday"), /* 12b */
-    LATER("unixepoch"), LATER("strftime"), LATER("current_date"), LATER("current_time"),
-    LATER("current_timestamp"), LATER("timediff"),
     LATER("json_array_insert"), LATER("json_error_position"), LATER("json_pretty"), /* 33b */
     LATER("json_each"), LATER("json_tree"), /* table-valued: the cursor is Phase 13, FROM is 14b */
     LATER("jsonb"),

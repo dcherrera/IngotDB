@@ -66,17 +66,23 @@ SQL_SRC += src/sql/num.c src/sql/fmt_real.c src/sql/value.c src/sql/affinity.c s
            src/sql/value_ops.c src/sql/func.c src/sql/func_core.c src/sql/func_text.c \
            src/sql/func_agg.c src/sql/expr_bind.c src/sql/expr_bind_call.c src/sql/expr_eval.c \
            src/sql/expr_agg.c src/sql/keyenc.c src/sql/table.c
+# Date/time and printf/format (spec v2 §21.4, Phase 12b).
+SQL_SRC += src/sql/str.c src/sql/func_printf.c src/sql/func_date.c src/sql/func_date_mod.c \
+           src/sql/func_date_fn.c
 # JSON functions (spec v2 §21.4, Phase 13).
 SQL_SRC += src/sql/json_blob.c src/sql/json_text.c src/sql/json_render.c src/sql/json_path.c \
            src/sql/json_cache.c src/sql/json_each.c src/sql/func_json.c
 IDB_SRC += $(SQL_SRC)
+# What the SQL fuzz targets link: the SQL sources without the two that call into v1 storage.
+FUZZ_SQL_SRC := $(filter-out src/sql/table.c src/sql/keyenc.c,$(SQL_SRC))
 IDB_OBJ := $(addprefix $(B)/,$(IDB_SRC:.c=.o))
 
 TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_idb_row test_idb_log test_idb_mem test_idb_txn test_idb_recover test_idb_diff test_idb_threads test_fts_unicode61 \
          test_idb_lock test_idb_manifest test_idb_refresh test_idb_multiproc \
          test_idb_cache test_idb_seg test_idb_seal test_idb_iter test_idb_index test_idb_undo \
          test_sql_tok test_sql_parse test_sql_features test_sql_golden test_sql_expr test_sql_value \
-         test_sql_keyenc test_sql_table
+         test_sql_keyenc test_sql_table \
+         test_sql_date
 TEST_BINS := $(addprefix $(B)/tests/,$(TESTS))
 # Test tools: built with the tests, not run by make test.
 TOOLS := sql/sqlparse
@@ -88,8 +94,8 @@ LIB_ITS := $(B)/libingotts.a
 
 .PHONY: all lib test bench redproof clean submodule-check fts-tables fts-tables-check fts-oracle \
         sql-oracle sql-golden sql-golden-ast sql-diff sql-redproof fuzz-sql fuzz-sql-driver \
-        expr-oracle expr-diff expr-golden expr-fuzz expr-real expr-redproof json-diff json-redproof \
-        fuzz-sql-json fuzz-sql-json-driver
+        expr-oracle expr-diff expr-golden expr-fuzz expr-real expr-date expr-printf expr-redproof \
+        json-diff json-redproof fuzz-sql-json fuzz-sql-json-driver
 .SECONDARY: $(TEST_BINS:=.o) $(TOOL_BINS:=.o) $(B)/tests/bench_idb.o
 .DEFAULT_GOAL := all
 
@@ -188,9 +194,12 @@ sql-diff: $(ORACLE_BIN)
 #                                        unsupported.expect is IngotDB's own refusals)
 #   make expr-fuzz EXPR_SEED=1 EXPR_N=100000
 #   make expr-real EXPR_SEED=1 EXPR_N=10000000
+#   make expr-date EXPR_SEED=1 EXPR_N=100000     date/time calls (Phase 12b); EXPR_TZ=--real-tz
+#                                                uses the C library's localtime (bench TZ)
+#   make expr-printf EXPR_SEED=1 EXPR_N=100000   printf() / format() calls
 #   make expr-redproof                   every break in tests/sql/expr_redproof.sh fails the test
-EXPR_BENCH_SRC := tests/sql/expr_run.c tests/sql/expr_gen.c tests/sql/expr_stream.c tests/sql/json_gen.c \
-                  tests/sql/json_stream.c
+EXPR_BENCH_SRC := tests/sql/expr_run.c tests/sql/expr_gen.c tests/sql/expr_stream.c \
+                  tests/sql/expr_gen_fmt.c tests/sql/json_gen.c tests/sql/json_stream.c
 EXPR_BENCH_OBJ := $(addprefix $(B)/,$(EXPR_BENCH_SRC:.c=.o))
 EXPR_ORACLE := $(B)/tests/sql/expr_oracle
 EXPR_CASES := $(sort $(wildcard tests/sql/expr/*.sql))
@@ -203,6 +212,9 @@ JSON_N ?= 200000
 JSON_EACH_N ?= 50000
 
 $(B)/tests/test_sql_expr: $(B)/tests/test_sql_expr.o $(EXPR_BENCH_OBJ) $(LIB_IDB) $(LIB_ITS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+$(B)/tests/test_sql_date: $(B)/tests/test_sql_date.o $(EXPR_BENCH_OBJ) $(LIB_IDB) $(LIB_ITS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 $(EXPR_ORACLE): tests/sql/expr_oracle.c $(EXPR_BENCH_OBJ) $(B)/oracle/sqlite3_parser.o $(LIB_IDB)
@@ -232,6 +244,13 @@ expr-fuzz: $(EXPR_ORACLE)
 expr-real: $(EXPR_ORACLE)
 	$(EXPR_ORACLE) real $(EXPR_SEED) $(EXPR_N)
 
+EXPR_TZ ?=
+expr-date: $(EXPR_ORACLE)
+	$(EXPR_ORACLE) $(EXPR_TZ) date $(EXPR_SEED) $(EXPR_N)
+
+expr-printf: $(EXPR_ORACLE)
+	$(EXPR_ORACLE) printf $(EXPR_SEED) $(EXPR_N)
+
 # JSON (Phase 13): random JSON calls and json_each / json_tree scans against the oracle.
 #   make json-diff JSON_SEED=1 JSON_N=200000       make json-redproof
 json-diff: $(EXPR_ORACLE)
@@ -254,9 +273,9 @@ FUZZ_FLAGS += $(if $(FUZZ_SDK),-isysroot $(FUZZ_SDK))
 FUZZ_LLD := $(firstword $(wildcard $(dir $(FUZZ_CC))ld64.lld /opt/homebrew/opt/lld/bin/ld64.lld))
 FUZZ_FLAGS += $(if $(FUZZ_LLD),--ld-path=$(FUZZ_LLD))
 
-$(FUZZ_DIR)/fuzz_sql_parse: tests/fuzz/fuzz_sql_parse.c $(SQL_SRC) $(wildcard src/sql/*.h src/sql/*.def)
+$(FUZZ_DIR)/fuzz_sql_parse: tests/fuzz/fuzz_sql_parse.c $(FUZZ_SQL_SRC) $(wildcard src/sql/*.h src/sql/*.def)
 	@mkdir -p $(dir $@)/tmp
-	TMPDIR=$(abspath $(dir $@)tmp) $(FUZZ_CC) $(FUZZ_FLAGS) -o $@ tests/fuzz/fuzz_sql_parse.c $(SQL_SRC)
+	TMPDIR=$(abspath $(dir $@)tmp) $(FUZZ_CC) $(FUZZ_FLAGS) -o $@ tests/fuzz/fuzz_sql_parse.c $(FUZZ_SQL_SRC)
 
 # Seeds: one file per corpus statement.
 $(FUZZ_DIR)/seeds/.done: $(SQL_CORPUS)
@@ -276,11 +295,11 @@ fuzz-sql: $(FUZZ_DIR)/fuzz_sql_parse $(FUZZ_DIR)/seeds/.done
 DRIVER_BIN := $(FUZZ_DIR)/fuzz_sql_driver-$(CONFIG)
 FUZZ_SEED ?= 1
 
-$(DRIVER_BIN): tests/fuzz/fuzz_sql_parse.c tests/fuzz/fuzz_driver.c $(SQL_SRC) $(wildcard src/sql/*.h src/sql/*.def)
+$(DRIVER_BIN): tests/fuzz/fuzz_sql_parse.c tests/fuzz/fuzz_driver.c $(FUZZ_SQL_SRC) $(wildcard src/sql/*.h src/sql/*.def)
 	@mkdir -p $(dir $@)
 	$(CC) -std=c11 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
 	    -D_DARWIN_C_SOURCE -D_DEFAULT_SOURCE -Iinclude -Isrc -o $@ tests/fuzz/fuzz_driver.c \
-	    tests/fuzz/fuzz_sql_parse.c $(SQL_SRC)
+	    tests/fuzz/fuzz_sql_parse.c $(FUZZ_SQL_SRC)
 
 fuzz-sql-driver: $(DRIVER_BIN) $(FUZZ_DIR)/seeds/.done
 	$(DRIVER_BIN) $(FUZZ_SEED) $(FUZZ_SECONDS) tests/fuzz/sql.dict \
@@ -290,9 +309,9 @@ fuzz-sql-driver: $(DRIVER_BIN) $(FUZZ_DIR)/seeds/.done
 # json_tree on random documents, paths and values, ASan + UBSan, with the invariants in the
 # target. make fuzz-sql-json FUZZ_SECONDS=1800; fuzz-sql-json-driver is the same without
 # libFuzzer (gcc boxes). Seeds: the string literals of tests/sql/expr/json.sql.
-$(FUZZ_DIR)/fuzz_sql_json: tests/fuzz/fuzz_sql_json.c $(SQL_SRC) $(wildcard src/sql/*.h src/sql/*.def)
+$(FUZZ_DIR)/fuzz_sql_json: tests/fuzz/fuzz_sql_json.c $(FUZZ_SQL_SRC) $(wildcard src/sql/*.h src/sql/*.def)
 	@mkdir -p $(dir $@)/tmp
-	TMPDIR=$(abspath $(dir $@)tmp) $(FUZZ_CC) $(FUZZ_FLAGS) -o $@ tests/fuzz/fuzz_sql_json.c $(SQL_SRC)
+	TMPDIR=$(abspath $(dir $@)tmp) $(FUZZ_CC) $(FUZZ_FLAGS) -o $@ tests/fuzz/fuzz_sql_json.c $(FUZZ_SQL_SRC)
 
 $(FUZZ_DIR)/json_seeds/.done: tests/sql/expr/json.sql
 	@rm -rf $(dir $@) && mkdir -p $(dir $@)
@@ -308,11 +327,11 @@ fuzz-sql-json: $(FUZZ_DIR)/fuzz_sql_json $(FUZZ_DIR)/json_seeds/.done
 
 JSON_DRIVER_BIN := $(FUZZ_DIR)/fuzz_sql_json_driver-$(CONFIG)
 
-$(JSON_DRIVER_BIN): tests/fuzz/fuzz_sql_json.c tests/fuzz/fuzz_driver.c $(SQL_SRC) $(wildcard src/sql/*.h src/sql/*.def)
+$(JSON_DRIVER_BIN): tests/fuzz/fuzz_sql_json.c tests/fuzz/fuzz_driver.c $(FUZZ_SQL_SRC) $(wildcard src/sql/*.h src/sql/*.def)
 	@mkdir -p $(dir $@)
 	$(CC) -std=c11 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
 	    -D_DARWIN_C_SOURCE -D_DEFAULT_SOURCE -Iinclude -Isrc -o $@ tests/fuzz/fuzz_driver.c \
-	    tests/fuzz/fuzz_sql_json.c $(SQL_SRC)
+	    tests/fuzz/fuzz_sql_json.c $(FUZZ_SQL_SRC)
 
 fuzz-sql-json-driver: $(JSON_DRIVER_BIN) $(FUZZ_DIR)/json_seeds/.done
 	$(JSON_DRIVER_BIN) $(FUZZ_SEED) $(FUZZ_SECONDS) tests/fuzz/json.dict $(FUZZ_DIR)/json_seeds/s*
@@ -425,3 +444,39 @@ difftest: $(DIFF_BIN) $(TABLE_ORACLE)
 	$(RUN) $(TABLE_ORACLE)
 
 -include $(DIFF_OBJ:.o=.d) $(B)/oracle/test_sql_table_oracle.d
+
+# ---- date/time and printf fuzz targets (Phase 12b) ---------------------------------------
+# The same shape as fuzz-sql: libFuzzer (clang) or the seeded driver (gcc), ASan + UBSan, seeds
+# one per line of tests/fuzz/<name>.seeds (TAB-separated fields).
+#   make fuzz-sql-date FUZZ_SECONDS=600      make fuzz-sql-printf FUZZ_SECONDS=600
+#   make fuzz-sql-date-driver                make fuzz-sql-printf-driver
+FUZZ_FN := date printf
+.PHONY: $(FUZZ_FN:%=fuzz-sql-%) $(FUZZ_FN:%=fuzz-sql-%-driver)
+
+$(FUZZ_FN:%=$(FUZZ_DIR)/fuzz_sql_%): $(FUZZ_DIR)/fuzz_sql_%: tests/fuzz/fuzz_sql_%.c $(FUZZ_SQL_SRC) \
+        $(wildcard src/sql/*.h src/sql/*.def)
+	@mkdir -p $(dir $@)/tmp
+	TMPDIR=$(abspath $(dir $@)tmp) $(FUZZ_CC) $(FUZZ_FLAGS) -o $@ $< $(FUZZ_SQL_SRC)
+
+$(FUZZ_FN:%=$(FUZZ_DIR)/seeds-%/.done): $(FUZZ_DIR)/seeds-%/.done: tests/fuzz/%.seeds
+	@rm -rf $(dir $@) && mkdir -p $(dir $@)
+	@split -l 1 $< $(dir $@)s
+	@for f in $(dir $@)s*; do printf '%s' "$$(cat $$f)" > $$f; done
+	@touch $@
+
+$(FUZZ_FN:%=fuzz-sql-%): fuzz-sql-%: $(FUZZ_DIR)/fuzz_sql_% $(FUZZ_DIR)/seeds-%/.done
+	@mkdir -p $(FUZZ_DIR)/corpus-$*
+	ASAN_OPTIONS=detect_leaks=1:allocator_may_return_null=1 \
+	LSAN_OPTIONS=suppressions=$(abspath tests/fuzz/lsan.supp) $(FUZZ_DIR)/fuzz_sql_$* \
+	    -max_total_time=$(FUZZ_SECONDS) -max_len=1024 -print_final_stats=1 \
+	    $(FUZZ_DIR)/corpus-$* $(FUZZ_DIR)/seeds-$*
+
+$(FUZZ_FN:%=$(FUZZ_DIR)/fuzz_sql_%_driver-$(CONFIG)): $(FUZZ_DIR)/fuzz_sql_%_driver-$(CONFIG): \
+        tests/fuzz/fuzz_sql_%.c tests/fuzz/fuzz_driver.c $(FUZZ_SQL_SRC) $(wildcard src/sql/*.h src/sql/*.def)
+	@mkdir -p $(dir $@)
+	$(CC) -std=c11 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+	    -D_DARWIN_C_SOURCE -D_DEFAULT_SOURCE -Iinclude -Isrc -o $@ tests/fuzz/fuzz_driver.c $< $(FUZZ_SQL_SRC)
+
+$(FUZZ_FN:%=fuzz-sql-%-driver): fuzz-sql-%-driver: $(FUZZ_DIR)/fuzz_sql_%_driver-$(CONFIG) \
+        $(FUZZ_DIR)/seeds-%/.done
+	$< $(FUZZ_SEED) $(FUZZ_SECONDS) tests/fuzz/sql.dict $(FUZZ_DIR)/seeds-$*/s*
