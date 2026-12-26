@@ -8,7 +8,9 @@ name: ci
 #   fts-tables        src/fts/tok_unicode61_tables.c regenerated from Unicode 6.1.0 must match
 # Every build uses -Werror: a new warning fails the job. Each job also runs make difftest
 # (the differential harness against the fetched SQLite oracle, docs/difftest.md).
-# The clang and macOS jobs also run make fts-oracle (unicode61 vs the same oracle).
+# The clang and macOS jobs also run make fts-oracle (unicode61 vs the same oracle) and make
+# fts-query-oracle (the text index: postings, MATCH, bm25 vs FTS5); the sanitizer job runs
+# fts-query-oracle too.
 
 on:
   push:
@@ -51,6 +53,8 @@ jobs:
         run: make -j2 CC=clang MARCH=x86-64-v2 difftest
       - name: make fts-oracle (clang, x86-64-v2)
         run: make -j2 CC=clang MARCH=x86-64-v2 fts-oracle
+      - name: make fts-query-oracle (clang, x86-64-v2)
+        run: make -j2 CC=clang MARCH=x86-64-v2 fts-query-oracle
 
   linux-sanitizers:
     runs-on: ubuntu-latest
@@ -62,6 +66,8 @@ jobs:
         run: make -j2 CC=clang SAN=1 test
       - name: make difftest (ASan + UBSan)
         run: make -j2 CC=clang SAN=1 difftest
+      - name: make fts-query-oracle (ASan + UBSan)
+        run: make -j2 CC=clang SAN=1 fts-query-oracle FTS_ROUNDS=50
 
   macos:
     runs-on: macos-latest
@@ -77,6 +83,8 @@ jobs:
         run: make -j3 CC=clang difftest
       - name: make fts-oracle (Apple clang)
         run: make -j3 CC=clang fts-oracle
+      - name: make fts-query-oracle (Apple clang)
+        run: make -j3 CC=clang fts-query-oracle
 
   fts-tables:
     runs-on: ubuntu-latest
