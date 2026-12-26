@@ -54,6 +54,19 @@ static void sb_str(sb *b, const char *z)
     sb_add(b, z, strlen(z));
 }
 
+/* Bytes as hex: the digests compare as C strings, and a TEXT or BLOB may hold NULs. */
+static void sb_hex(sb *b, const char *p, int n)
+{
+    static const char hx[] = "0123456789abcdef";
+    char two[2];
+
+    for (int k = 0; k < n; k++) {
+        two[0] = hx[(unsigned char)p[k] >> 4];
+        two[1] = hx[(unsigned char)p[k] & 15];
+        sb_add(b, two, 2);
+    }
+}
+
 static void sb_value_sq(sb *b, sqlite3_stmt *st, int i)
 {
     char num[64];
@@ -73,8 +86,7 @@ static void sb_value_sq(sb *b, sqlite3_stmt *st, int i)
         int n = sqlite3_column_bytes(st, i);
         snprintf(num, sizeof num, "%c%d:", t == SQLITE_TEXT ? 't' : 'b', n);
         sb_str(b, num);
-        if (n)
-            sb_add(b, p, (size_t)n);
+        sb_hex(b, p, n);
         sb_str(b, ",");
         return;
     }
@@ -96,8 +108,7 @@ static void sb_value_idb(sb *b, const idb_sql_value *v)
     } else {
         snprintf(num, sizeof num, "%c%d:", v->type == IDB_SQL_TEXT ? 't' : 'b', v->n);
         sb_str(b, num);
-        if (v->n)
-            sb_add(b, v->z, (size_t)v->n);
+        sb_hex(b, v->z, v->n);
         sb_str(b, ",");
         return;
     }

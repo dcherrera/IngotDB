@@ -6,7 +6,9 @@
  *        print each result in a canonical form (the same one tests/oracle/test_sql_vm_oracle.c
  *        prints for SQLite), for debugging and hand comparison.
  *
- *   sqlrun [--explain] [--scan] [--spill BYTES] STORE_DIR < statements.sql
+ *   sqlrun [--explain] [--scan] [--spill BYTES] [--prepare] STORE_DIR < statements.sql
+ *
+ * --prepare: only prepare each statement (one line: "prepared" or the error); nothing runs.
  *
  * @status Test tool.
  * @issues None
@@ -95,13 +97,15 @@ int main(int argc, char **argv)
             explain = 1;
         else if (strcmp(argv[i], "--scan") == 0)
             explain |= 2;
+        else if (strcmp(argv[i], "--prepare") == 0)
+            explain |= 8;
         else if (strcmp(argv[i], "--spill") == 0 && i + 1 < argc)
             explain |= 4, spill = (size_t)strtoull(argv[++i], NULL, 10);
         else
             break;
     }
     if (i + 1 != argc) {
-        fprintf(stderr, "usage: sqlrun [--explain] [--scan] [--spill BYTES] STORE_DIR < sql\n");
+        fprintf(stderr, "usage: sqlrun [--explain] [--scan] [--spill BYTES] [--prepare] STORE_DIR < sql\n");
         return 2;
     }
     o.flags = IDB_OPEN_CREATE;
@@ -130,6 +134,11 @@ int main(int argc, char **argv)
         off += used ? used : len - off;
         if (!s)
             continue;
+        if (explain & 8) {
+            printf("prepared\n");
+            idb_sql_finalize(s);
+            continue;
+        }
         if (explain & 1) {
             static char buf[1 << 16];
             idb_sql_explain(s, buf, sizeof buf);
