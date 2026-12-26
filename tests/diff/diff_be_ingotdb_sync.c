@@ -295,6 +295,14 @@ static refusal *refused_of(const char *store, int reset)
 
 /* ---- engine side open / close ---- */
 
+/* The engine's 'now', pinned to the corpus's time as the oracle's VFS is (spec v2 §26.2). */
+static int64_t pinned_now(void *user)
+{
+    const ib_ctx *x = user;
+
+    return x->now_ms + INT64_C(210866760000000); /* unix ms -> julian day ms */
+}
+
 int ib_open_engine(ib_ctx *x, ib_conn *c)
 {
     idb_opts o = {0};
@@ -315,6 +323,10 @@ int ib_open_engine(ib_ctx *x, ib_conn *c)
     if (idb_sql_conn_open(c->db, &c->c) != IDB_VM_OK)
         return DRC_ERROR;
     idb_sql_conn_set_plan(c->c, x->plan);
+    if (x->now_ms) {
+        idb_sql_conn_env(c->c)->now = pinned_now;
+        idb_sql_conn_env(c->c)->now_user = x;
+    }
     return DRC_OK;
 }
 
@@ -499,10 +511,12 @@ int ib_rebuild(ib_ctx *x, ib_file *f, ib_conn *c)
     for (ib_conn *k = f->conns; k; k = k->next, n++) {
         if (!k->c && ib_open_engine(x, k) != 0)
             rc = DRC_ERROR;
-        if (k->c && k != c)
-            *idb_sql_conn_env(k->c) = envs[n];
-        else if (k->c)
-            *idb_sql_conn_env(k->c) = envs[n];
+        if (k->c) { /* the connection state carries over; the clock is the new handle's */
+            idb_sql_env *e = idb_sql_conn_env(k->c);
+            e->changes = envs[n].changes;
+            e->total_changes = envs[n].total_changes;
+            e->last_insert_rowid = envs[n].last_insert_rowid;
+        }
     }
     free(envs);
     f->gen++;

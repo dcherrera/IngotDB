@@ -136,6 +136,7 @@ IDB_TEST_MAIN("test_sql_vdbe")
     int cases = 0;
     long nseeds = (long)idb_test_arg_u64("--seeds", 4);
 
+    er_pin_time();
     CHECK(vm != NULL);
     er_table_init(&t);
     CHECK(fixture != NULL);

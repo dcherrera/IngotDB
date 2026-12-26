@@ -625,6 +625,7 @@ diff_backend *diff_be_ingotdb_new(const char *name, const diff_env *env, unsigne
         return NULL;
     }
     x->plan = plan;
+    x->now_ms = env->now_ms;
     const char *seal = getenv("IDB_DIFF_SEAL");
     x->seal = seal && strcmp(seal, "sync") == 0 ? IB_SEAL_SYNC : seal && strcmp(seal, "off") == 0 ? IB_SEAL_OFF : IB_SEAL_AUTO;
     snprintf(x->workdir, sizeof x->workdir, "%s", env->work && env->work[0] ? env->work : "build/difftest");

@@ -449,6 +449,7 @@ static int start(idb_sql_prep *s)
 
     s->txn = NULL;
     s->own_txn = 0;
+    c->env.now_jdms = 0; /* 'now' is read once per execution (spec v2 §22.7) */
     if (!s->prog.notxn) {
         if (c->txn) {
             s->txn = c->txn;

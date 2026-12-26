@@ -132,6 +132,9 @@ void er_vm_env(er_vm *vm, const er_table *t)
     e->last_insert_rowid = t->env.last_insert_rowid;
     e->changes = t->env.changes;
     e->total_changes = t->env.total_changes;
+    e->now = er_clock; /* the same pinned clock and zone as er_run_ingot */
+    e->localtime = er_fake_zone ? er_localtime : NULL;
+    e->max_length = er_max_length;
 }
 
 void er_run_vm(er_vm *vm, const char *sql, const idb_sql_value *params, int nparams, er_buf *out)

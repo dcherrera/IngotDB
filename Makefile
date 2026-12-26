@@ -410,6 +410,8 @@ $(VM_ORACLE): $(B)/oracle/test_sql_vm_oracle.o $(B)/oracle/sqlite3.o $(LIB_IDB) 
 difftest: $(DIFF_BIN) $(TABLE_ORACLE) $(VM_ORACLE)
 	@mkdir -p $(DIFF_WORK) $(TEST_TMP)
 	$(RUN) $(DIFF_BIN) --work $(DIFF_WORK) --expect green tests/diff/corpus/*.sqlrec
+	$(RUN) $(DIFF_BIN) -b ingotdb --work $(DIFF_WORK)/ingotdb --expect green tests/diff/corpus/*.sqlrec
+	$(RUN) $(DIFF_BIN) -b ingotdb-planoff --work $(DIFF_WORK)/planoff --expect green tests/diff/corpus/*.sqlrec
 	sh tests/diff/redproof.sh $(DIFF_BIN) $(DIFF_WORK) "$(RUN)"
 	$(RUN) $(TABLE_ORACLE)
 	$(RUN) $(VM_ORACLE)

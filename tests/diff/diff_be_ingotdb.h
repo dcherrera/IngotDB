@@ -48,6 +48,7 @@ enum { IB_SEAL_AUTO = 0, IB_SEAL_SYNC, IB_SEAL_OFF };
 typedef struct {
     unsigned plan;       /* IDB_SQL_PLAN_SCAN for ingotdb-planoff */
     int seal;            /* IB_SEAL_* */
+    int64_t now_ms;      /* the corpus's pinned 'now' (unix ms; 0 = the real clock) */
     ib_file *files;
     int memseq;
     char workdir[1100];
