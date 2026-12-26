@@ -338,9 +338,12 @@ static const struct { const char *name; unsigned sq; int kind; } table[] = {
 
 const char *const *diff_backend_names(void)
 {
-    static const char *names[sizeof table / sizeof table[0] + 1];
-    for (size_t i = 0; i < sizeof table / sizeof table[0]; i++)
+    static const char *names[sizeof table / sizeof table[0] + 3];
+    size_t i;
+    for (i = 0; i < sizeof table / sizeof table[0]; i++)
         names[i] = table[i].name;
+    names[i++] = "ingotdb";
+    names[i++] = "ingotdb-planoff";
     return names;
 }
 
@@ -352,10 +355,10 @@ diff_backend *diff_backend_new(const char *name, const diff_env *env)
         diff_backend *sq = diff_be_sqlite_new(table[i].kind ? "sqlite" : name, env, table[i].sq);
         return table[i].kind ? diff_be_perturb_new(name, sq, table[i].kind) : sq;
     }
-    if (strncmp(name, "ingotdb", 7) == 0)
-        fprintf(stderr, "idb_difftest: backend %s is not built yet (it arrives with the SQL engine)\n",
-                name);
-    else
-        fprintf(stderr, "idb_difftest: unknown backend %s\n", name);
+    if (strcmp(name, "ingotdb") == 0)
+        return diff_be_ingotdb_new("ingotdb", env, 0);
+    if (strcmp(name, "ingotdb-planoff") == 0)
+        return diff_be_ingotdb_new("ingotdb-planoff", env, 1); /* IDB_SQL_PLAN_SCAN */
+    fprintf(stderr, "idb_difftest: unknown backend %s\n", name);
     return NULL;
 }

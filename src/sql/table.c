@@ -190,6 +190,7 @@ typedef struct {
     int has_pk;
     colset idx[64];   /* implicit indexes in creation order */
     int nidx;
+    colset pk;        /* a PRIMARY KEY that is not the rowid: its declared columns */
     char *msg;
     size_t cap;
 } tbuild;
@@ -256,6 +257,8 @@ static int constraint(tbuild *b, int pk, const idb_sql_list *items, int col, int
     if (autoinc)
         return fail(b->msg, b->cap, IDB_ESCHEMA,
                     "AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY");
+    if (pk)
+        b->pk = c;
     return add_auto_index(b, &c);
 }
 
@@ -382,9 +385,10 @@ static int create_table(idb_txn *t, const idb_sql_parsed *p, char *msg, size_t c
     return rc;
 }
 
-/* The declared column of tab that aliases the rowid (-1 = none), from its stored text (the
- * text is the truth; storage keeps no copy of it). */
-static int table_ipk(const idb_stable *tab, int *ipk)
+/* The declared column of tab that aliases the rowid (-1 = none) and the declared columns of a
+ * PRIMARY KEY that is not the rowid, from its stored text (the text is the truth; storage keeps
+ * no copy of them). */
+static int table_keys(const idb_stable *tab, int *ipk, int *pk, int *npk)
 {
     idb_sql_parse_opts o = {.legacy_schema = 1};
     idb_sql_parsed p = {0};
@@ -393,6 +397,8 @@ static int table_ipk(const idb_stable *tab, int *ipk)
     int rc;
 
     *ipk = -1;
+    if (npk)
+        *npk = 0;
     if (!tab->sql)
         return IDB_ECORRUPT;
     rc = idb_sql_parse(tab->sql, -1, &o, &p, &e);
@@ -406,10 +412,31 @@ static int table_ipk(const idb_stable *tab, int *ipk)
         *b = (tbuild){.ct = &p.stmt->u.create_table, .ipk = -1};
         rc = table_constraints(b) ? IDB_ECORRUPT : 0;
         *ipk = b->ipk;
+        if (npk) {
+            for (int i = 0; i < b->pk.n; i++)
+                pk[i] = b->pk.cols[i];
+            *npk = b->pk.n;
+        }
     }
     free(b);
     idb_sql_parsed_free(&p);
     return rc;
+}
+
+static int table_ipk(const idb_stable *tab, int *ipk)
+{
+    return table_keys(tab, ipk, NULL, NULL);
+}
+
+int idb_sql_table_keys(const idb_txn *t, const char *table, int *ipk, int *pk, int *npk)
+{
+    const idb_stable *tab = t && table ? find_table(t->schema, table) : NULL;
+
+    if (!tab)
+        return IDB_ENOTFOUND;
+    if (!(tab->flags & IDB_TABLE_SQL))
+        return IDB_EARG;
+    return table_keys(tab, ipk, pk, npk);
 }
 
 /* ---- CREATE INDEX ---- */

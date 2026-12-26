@@ -153,6 +153,26 @@ int idb_txn_counter_set(idb_txn *t, uint64_t table_id, int64_t last)
     return rc;
 }
 
+int idb_txn_counter_restore(idb_txn *t, uint64_t table_id, int existed, int64_t last)
+{
+    int64_t *p = idb_counter_find(&t->counters, table_id);
+    idb_undo_ent *e = NULL;
+
+    if (existed)
+        return idb_txn_counter_set(t, table_id, last);
+    if (!p)
+        return 0;
+    if (logging(t)) {
+        e = push(t);
+        if (!e)
+            return IDB_ENOMEM;
+        *e = (idb_undo_ent){.kind = UNDO_COUNTER, .table_id = table_id, .existed = 1, .last = *p};
+        t->undo.n++;
+    }
+    counter_remove(&t->counters, table_id);
+    return 0;
+}
+
 int idb_txn_schema_edit(idb_txn *t, idb_schema **edit)
 {
     idb_undo *u = &t->undo;

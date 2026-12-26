@@ -696,11 +696,12 @@ static int start_backends(replay *rp)
     if (rp->o->pin_clock == 0)
         rp->env.now_ms = 0;
     for (int i = 0; i < 2; i++) {
+        snprintf(rp->dir[i], sizeof rp->dir[i], "%s/%s/%s", rp->o->work, base, i ? "b" : "a");
+        mkdirs(rp->dir[i]);
+        rp->env.work = rp->dir[i]; /* where a backend may keep its own files */
         rp->be[i] = diff_backend_new(i ? rp->o->b : rp->o->a, &rp->env);
         if (!rp->be[i])
             return -1;
-        snprintf(rp->dir[i], sizeof rp->dir[i], "%s/%s/%s", rp->o->work, base, i ? "b" : "a");
-        mkdirs(rp->dir[i]);
     }
     return 0;
 }
