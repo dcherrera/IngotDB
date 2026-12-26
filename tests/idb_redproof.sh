@@ -353,6 +353,8 @@ m vm_coalesce_stops_early src/sql/codegen_expr.c test_sql_vdbe \
 	's/                idb_cg_op(g, IDB_OP_NotNull, target, end, 0);/                idb_cg_op(g, IDB_OP_Goto, 0, end, 0);/'
 m vm_and_jump_null src/sql/codegen_expr.c oracle/test_sql_vm_oracle \
 	's/            idb_cg_if_false(g, e->a, skip, !jnull);/            idb_cg_if_false(g, e->a, skip, jnull);/'
+m vm_json_cache_kept src/sql/vdbe.c test_sql_vdbe \
+	's/^    idb_sql_json_cache_reset(vm->env);.*$//'
 m vm_and_table src/sql/vdbe.c test_sql_vdbe \
 	's/    static const unsigned char and_logic\[\] = {0, 0, 0, 0, 1, 2, 0, 2, 2};/    static const unsigned char and_logic[] = {0, 0, 0, 0, 1, 1, 0, 2, 2};/'
 m vm_isnull_inverted src/sql/vdbe.c test_sql_vdbe \
@@ -407,6 +409,27 @@ m stmt_changes_kept_on_error src/sql/stmt.c test_sql_stmt \
 	's/^        c->env.changes = 0;$/        (void)0;/'
 m ddl_if_not_exists_locks src/sql/codegen.c test_sql_stmt \
 	's/    if (ddl_exists(g, s))/    if (0 \&\& ddl_exists(g, s))/'
+# shard file I/O through idb_io (IngotTS its_io)
+m its_io_create_bypass src/idb_ingotts.c test_idb_its_io \
+	's/dict ? dict->d : NULL, block_target, \&w->io.its,/dict ? dict->d : NULL, block_target, NULL,/'
+m its_io_open_bypass src/idb_ingotts.c test_idb_its_io \
+	's/rc = its_shard_open_io(path, ds, n, \&r->io.its, \&r->s, NULL, 0);/rc = its_shard_open_io(path, ds, n, NULL, \&r->s, NULL, 0);/'
+m its_io_no_full src/idb_ingotts.c test_idb_its_io \
+	's/return x->full ? x->io->full_fsync(x->io->ctx, fd) : x->io->fsync(x->io->ctx, fd);/return x->io->fsync(x->io->ctx, fd);/'
+m its_io_mode_0644 src/idb_ingotts.c test_idb_its_io \
+	's/return x->io->open(x->io->ctx, path, f, 0600);/return x->io->open(x->io->ctx, path, f, (uint32_t)mode);/'
+m its_io_dir_as_file src/idb_ingotts.c test_idb_its_io \
+	's/f = S_ISDIR(st.mode) ? IDB_IO_DIR : IDB_IO_RDONLY;/f = IDB_IO_RDONLY;/'
+m seal_shard_posix src/idb_seal.c test_idb_its_io \
+	's/^                        .io = io,$/                        .io = NULL,/'
+m seal_shard_no_full src/idb_seal.c test_idb_its_io \
+	's/^                        .full_sync = db->sync == IDB_SYNC_FULL};$/                        .full_sync = 0};/'
+m blob_shard_no_full src/idb_extent.c test_idb_its_io \
+	's/db->sync == IDB_SYNC_FULL, w)/0, w)/'
+m compact_shard_posix src/idb_compact.c test_idb_its_io \
+	's/^                       .io = x->db->io,$/                       .io = NULL,/'
+m compact_shard_no_full src/idb_compact.c test_idb_its_io \
+	's/^                       .full_sync = x->db->sync == IDB_SYNC_FULL};$/                       .full_sync = 0};/'
 
 echo "redproof: $caught caught, $missed missed, $stale stale or broken"
 [ "$missed" -eq 0 ] && [ "$stale" -eq 0 ]

@@ -84,7 +84,7 @@ static void craft(int t, idb_seg_expect *e, char *path, size_t cap)
         b1[1].seq = 1; /* below seq_lo = 2 */
     seg_file(path, cap, 20);
     unlink(path);
-    CHECK_EQ_INT(idb_its_create(path, IDB_SEG_BLOCK_TARGET, NULL, 1, &w), 0);
+    CHECK_EQ_INT(idb_its_create(path, IDB_SEG_BLOCK_TARGET, NULL, 1, NULL, 0, &w), 0);
     put_block(&blk, B0, 2, t == T_BLK_MAGIC || t == T_BLK_OFFSET ? t : T_NONE);
     CHECK_EQ_INT(idb_its_add(w, blk.p, blk.len, NULL, NULL), 0);
     blk.len = 0;

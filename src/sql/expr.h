@@ -96,7 +96,7 @@ typedef struct {
     idb_sql_resolve_fn resolve; /* NULL: no tables (every name is "no such column") */
     void *resolve_user;
     int allow_agg;              /* aggregates allowed here (result columns, HAVING) */
-    int built_phase;            /* features above this phase are "unsupported" (12 for 12a) */
+    int built_phase;            /* features above this phase are "unsupported" (13 now) */
     /* filled by binding */
     idb_sql_bx **aggs;          /* aggregate nodes, slot order */
     int naggs, cap_aggs;
@@ -107,7 +107,7 @@ typedef struct {
     char late_msg[200];
 } idb_sql_binder;
 
-/** Start a binder; built_phase 0 means 12. */
+/** Start a binder (built_phase: the phases built so far, 13). */
 void idb_sql_binder_init(idb_sql_binder *b, idb_sql_arena *arena, const char *sql,
                          idb_sql_resolve_fn resolve, void *resolve_user, int allow_agg);
 
@@ -130,10 +130,15 @@ typedef struct {
     idb_sql_env *env;
     int rc;                      /* first error */
     const char *errmsg;
+    char *errbuf;                /* errmsg when a function built it at run time (freed by
+                                    idb_sql_eval_free) */
 } idb_sql_eval;
 
 /** Evaluate e into out (out is overwritten). Returns IDB_SQL_OK or the error (also in ev). */
 int idb_sql_eval_expr(idb_sql_eval *ev, const idb_sql_bx *e, idb_sql_value *out);
+
+/** Free what an evaluation holds (a run-time error text); ev can be used again. */
+void idb_sql_eval_free(idb_sql_eval *ev);
 
 /** The running state of a binder's aggregates over a group of rows. */
 typedef struct {

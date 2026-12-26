@@ -109,7 +109,7 @@ struct idb_blob_writer {
     int failed;
 };
 
-int idb_blob_writer_new(const struct idb_io *io, const char *dir, uint64_t number,
+int idb_blob_writer_new(const struct idb_io *io, const char *dir, uint64_t number, int full_sync,
                         idb_blob_writer **out)
 {
     idb_blob_writer *w = calloc(1, sizeof(*w));
@@ -133,7 +133,7 @@ int idb_blob_writer_new(const struct idb_io *io, const char *dir, uint64_t numbe
         return idb_io_err(rc);
     }
     io->unlink(io->ctx, w->path); /* a leftover: nothing names it (see idb_file.h) */
-    rc = idb_its_create(w->path, IDB_BLOB_FRAME, NULL, 1, &w->its);
+    rc = idb_its_create(w->path, IDB_BLOB_FRAME, NULL, 1, io, full_sync, &w->its);
     if (rc) {
         free(w);
         return rc;
@@ -348,7 +348,7 @@ int idb_blobshard_open(const struct idb_io *io, const char *dir, uint64_t number
     rc = io->stat(io->ctx, path, &st); /* a named shard that is missing is corruption */
     rc = rc == -ENOENT ? IDB_ECORRUPT : rc ? idb_io_err(rc) : 0;
     if (rc == 0)
-        rc = idb_its_open(path, NULL, 0, &s->its); /* its_io: the shard's own open + mmap */
+        rc = idb_its_open(path, NULL, 0, io, &s->its);
     if (rc) {
         free(s);
         return rc;

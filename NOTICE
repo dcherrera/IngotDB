@@ -27,7 +27,7 @@ The signature roster is .cla/signatures.md.
 
 Third-party code
 ----------------
-IngotDB builds on IngotTS from Foundry (https://github.com/dcherrera/Foundry),
+IngotDB builds on IngotTS from Ingot (https://github.com/dcherrera/Ingot),
 which is under the same AGPL-3.0 terms and the same copyright holder.
 
 

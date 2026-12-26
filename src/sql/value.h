@@ -38,6 +38,7 @@ typedef struct {
     uint8_t own;       /* z is malloc'ed by this value */
     uint8_t zero;      /* BLOB of n zero bytes, not materialized */
     uint8_t numtext;   /* num[] holds the text of the INTEGER / FLOAT */
+    uint8_t subtype;   /* SQLite's value subtype (74 = JSON text); 0 = none */
     int n;             /* TEXT / BLOB bytes */
     int cap;           /* bytes malloc'ed at z when own */
     int numlen;        /* length of num[] when numtext */
@@ -80,6 +81,11 @@ void idb_sql_value_move(idb_sql_value *dst, idb_sql_value *src);
 /* ---- accessors (sqlite3_value_* semantics) ---- */
 
 static inline int idb_sql_value_type(const idb_sql_value *v) { return v->type; }
+
+/** sqlite3_value_subtype / sqlite3_result_subtype. Every setter clears it; copy and move keep
+ *  it (a value passed through nullif, coalesce, CASE, min ... keeps its subtype, as in SQLite). */
+static inline int idb_sql_value_subtype(const idb_sql_value *v) { return v->subtype; }
+static inline void idb_sql_value_set_subtype(idb_sql_value *v, int st) { v->subtype = (uint8_t)st; }
 
 /** INTEGER as is, REAL truncated (saturating), TEXT/BLOB by their leading integer, NULL 0. */
 int64_t idb_sql_value_int64(const idb_sql_value *v);

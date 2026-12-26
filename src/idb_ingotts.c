@@ -3,22 +3,34 @@
 /**
  * @file idb_ingotts.c
  * @brief Implementation of the IngotTS seam: shards through IngotTS v2's public API
- *        (its_shard_create/add/append/seal/open/block/decode, its_block_decode, its_enc,
- *        its_dict, its_zstd_ctx).
+ *        (its_shard_create_io/add/append/seal/open_io/block/decode, its_block_decode, its_enc,
+ *        its_dict, its_zstd_ctx), with IngotTS's its_io mapped onto idb_io.
  *
  * @status Complete
- * @issues IngotTS's own file I/O bypasses idb_io (see idb_ingotts.h).
+ * @issues None
  * @todo None
  */
 #include "idb_ingotts.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
+#include "idb_io.h"
 #include "ingot/ingotts/ingotts.h"
 #include "ingotdb.h"
 
+/* its_io over idb_io. Each writer and reader holds one, so it outlives its shard. */
+typedef struct {
+    its_io its; /* its.ctx = this */
+    const struct idb_io *io;
+    int full;   /* fsync and fdatasync are full_fsync */
+} idb_its_io;
+
 struct idb_its_writer {
+    idb_its_io io;
     its_wshard *w;
     its_enc *enc;
     size_t enc_max; /* the largest block enc takes */
@@ -26,6 +38,7 @@ struct idb_its_writer {
 };
 
 struct idb_its_reader {
+    idb_its_io io;
     its_shard *s;
     uint32_t n;
     int has_dict;
@@ -39,6 +52,116 @@ struct idb_its_dctx {
 struct idb_its_dict {
     its_dict *d;
 };
+
+/* IngotTS opens with O_RDONLY (a sealed shard, or the parent directory it syncs after a
+ * create), O_RDWR (reopen) or O_RDWR | O_CREAT | O_EXCL (create); any other flag is refused so
+ * a new one can't be dropped unseen. A directory is opened as one (IDB_IO_DIR). */
+static int io_open(void *ctx, const char *path, int flags, int mode)
+{
+    const idb_its_io *x = ctx;
+    int acc = flags & O_ACCMODE;
+    uint32_t f = 0;
+
+    (void)mode; /* new shards are 0600, like the store's other files */
+    if (flags & ~(O_ACCMODE | O_CREAT | O_EXCL))
+        return -EINVAL;
+    if (acc == O_RDONLY) {
+        idb_io_stat_t st;
+        int rc = x->io->stat(x->io->ctx, path, &st);
+
+        if (rc < 0)
+            return rc;
+        f = S_ISDIR(st.mode) ? IDB_IO_DIR : IDB_IO_RDONLY;
+    } else {
+        f = IDB_IO_RDWR;
+    }
+    f |= (flags & O_CREAT ? IDB_IO_CREATE : 0u) | (flags & O_EXCL ? IDB_IO_EXCL : 0u);
+    return x->io->open(x->io->ctx, path, f, 0600);
+}
+
+static int io_close(void *ctx, int fd)
+{
+    const idb_its_io *x = ctx;
+
+    return x->io->close(x->io->ctx, fd);
+}
+
+static int64_t io_pwrite(void *ctx, int fd, const void *buf, size_t len, uint64_t off)
+{
+    const idb_its_io *x = ctx;
+
+    return (int64_t)x->io->pwrite(x->io->ctx, fd, buf, len, off);
+}
+
+static int io_fsync(void *ctx, int fd)
+{
+    const idb_its_io *x = ctx;
+
+    return x->full ? x->io->full_fsync(x->io->ctx, fd) : x->io->fsync(x->io->ctx, fd);
+}
+
+static int io_fdatasync(void *ctx, int fd)
+{
+    const idb_its_io *x = ctx;
+
+    return x->full ? x->io->full_fsync(x->io->ctx, fd) : x->io->fdatasync(x->io->ctx, fd);
+}
+
+static int io_ftruncate(void *ctx, int fd, uint64_t len)
+{
+    const idb_its_io *x = ctx;
+
+    return x->io->ftruncate(x->io->ctx, fd, len);
+}
+
+static int io_fsize(void *ctx, int fd, uint64_t *size)
+{
+    const idb_its_io *x = ctx;
+    idb_io_stat_t st;
+    int rc = x->io->fstat(x->io->ctx, fd, &st);
+
+    if (rc == 0)
+        *size = st.size;
+    return rc;
+}
+
+static int io_mmap_ro(void *ctx, int fd, size_t len, const void **out)
+{
+    const idb_its_io *x = ctx;
+
+    return x->io->mmap(x->io->ctx, fd, len, out);
+}
+
+static int io_munmap(void *ctx, const void *addr, size_t len)
+{
+    const idb_its_io *x = ctx;
+
+    return x->io->munmap(x->io->ctx, addr, len);
+}
+
+static int io_unlink(void *ctx, const char *path)
+{
+    const idb_its_io *x = ctx;
+
+    return x->io->unlink(x->io->ctx, path);
+}
+
+static void io_init(idb_its_io *x, const struct idb_io *io, int full)
+{
+    x->its = (its_io){.ctx = x,
+                      .open = io_open,
+                      .close = io_close,
+                      .pwrite = io_pwrite,
+                      .fsync = io_fsync,
+                      .fdatasync = io_fdatasync,
+                      .ftruncate = io_ftruncate,
+                      .fsize = io_fsize,
+                      .mmap_ro = io_mmap_ro,
+                      .munmap = io_munmap,
+                      .unlink = io_unlink};
+    x->io = io ? io : idb_io_posix();
+    x->full = full;
+}
 
 static int write_err(int rc)
 {
@@ -97,7 +220,7 @@ void idb_its_dict_free(idb_its_dict *d)
 }
 
 int idb_its_create(const char *path, uint32_t block_target, const idb_its_dict *dict, int level,
-                   idb_its_writer **out)
+                   const struct idb_io *io, int full_sync, idb_its_writer **out)
 {
     idb_its_writer *w = calloc(1, sizeof(*w));
     int rc;
@@ -110,7 +233,9 @@ int idb_its_create(const char *path, uint32_t block_target, const idb_its_dict *
         return IDB_EARG;
     }
     w->level = level;
-    rc = its_shard_create(path, ITS_SEP_NONE, dict ? dict->d : NULL, block_target, &w->w);
+    io_init(&w->io, io, full_sync);
+    rc = its_shard_create_io(path, ITS_SEP_NONE, dict ? dict->d : NULL, block_target, &w->io.its,
+                             &w->w);
     if (rc) {
         free(w);
         return write_err(rc);
@@ -163,7 +288,7 @@ void idb_its_abandon(idb_its_writer *w)
 }
 
 int idb_its_open(const char *path, const idb_its_dict *const *dicts, int n,
-                 idb_its_reader **out)
+                 const struct idb_io *io, idb_its_reader **out)
 {
     idb_its_reader *r = calloc(1, sizeof(*r));
     its_dict *ds[64];
@@ -177,7 +302,8 @@ int idb_its_open(const char *path, const idb_its_dict *const *dicts, int n,
     }
     for (int i = 0; i < n; i++)
         ds[i] = dicts[i]->d;
-    rc = its_shard_open(path, ds, n, &r->s, NULL, 0);
+    io_init(&r->io, io, 0);
+    rc = its_shard_open_io(path, ds, n, &r->io.its, &r->s, NULL, 0);
     if (rc) {
         free(r);
         return read_err(rc);

@@ -22,6 +22,7 @@
 #include <string.h>
 
 #include "sql/affinity.h"
+#include "sql/json.h"
 #include "sql/parse.h"
 #include "sql/table.h"
 #include "sql/value_ops.h"
@@ -192,6 +193,7 @@ void idb_vm_free(idb_vm *vm)
     vm->agg_best = NULL;
     vm->agg_best_set = NULL;
     idb_vt_spill_drop(vm);
+    idb_sql_json_cache_reset(vm->env); /* the JSON parse cache lives one statement */
     free(vm->mem);
     free(vm->cur);
     free(vm->agg);

@@ -166,6 +166,33 @@ double er_gen_double(er_rng *r);
 /** A random numeric-looking text (for text -> number casts), from d's rendering, mutated. */
 int er_gen_numtext(er_rng *r, double d, char *out, int cap);
 
+/* ---- JSON (Phase 13: json_gen.c, json_stream.c) ---- */
+
+/** A random "SELECT <json call>[, typeof(<json call>)]": literals only (table 0), or also the
+ *  columns of the json fixture table and its aggregates, FROM t (table 1). */
+void er_gen_json_select(er_rng *r, er_buf *out, int table);
+/** A random JSON document as raw bytes: text (*is_blob 0) or JSONB (1). */
+void er_gen_json_doc(er_rng *r, er_buf *out, int *is_blob);
+/** A random JSON path (raw text, sometimes malformed). */
+void er_gen_json_path(er_rng *r, er_buf *out);
+
+/** One json_each / json_tree scan: the document, and no root (root_kind 0), a root path (1) or
+ *  a NULL root (2). */
+typedef struct {
+    er_buf doc, root;
+    int is_blob, root_kind, recursive;
+} er_each_case;
+
+/** Scan i of the stream (the first ones are fixed cases). */
+void er_each_next(er_rng *r, long i, er_each_case *c);
+/** The SQL SQLite runs: every column, then json_array(value) (the value's JSON subtype). */
+void er_each_sql(const er_each_case *c, er_buf *sql);
+/** The bound parameters (?1, ?2); returns their count. */
+int er_each_params(const er_each_case *c, idb_sql_value *params);
+/** The same scan on IngotDB's cursor, canonical. */
+void er_run_each_ingot(const er_each_case *c, er_buf *out);
+void er_each_free(er_each_case *c);
+
 /** FNV-1a 64 over bytes (result digests). */
 uint64_t er_fnv(uint64_t h, const char *z, size_t n);
 

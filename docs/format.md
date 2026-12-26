@@ -302,8 +302,17 @@ fsync `dict/` before any segment names it, never changed, and checked against it
 ## I/O seam
 
 Every file, directory, lock and map call IngotDB makes goes through `struct idb_io` (`src/idb_io.h`), so tests can swap in
-recording and fault-injecting backends. The exception is inside IngotTS: its shard calls open, write, sync and map segment files
-themselves (segments and blob shards). All of them are in one file, `src/idb_ingotts.c`; the IngotTS I/O hook that routes them
-through `idb_io` comes with the Ingot repository split. IngotDB's own I/O does go through `idb_io`: the segment size and hash
-check at open, the hash after writing, `mkdir seg/ blob/ dict/`, their fsyncs, dictionary files, blob read-back of an unsealed
-shard, snapshot copies and the unlinks.
+recording and fault-injecting backends. That includes the calls IngotTS makes inside its shard functions (segments and blob
+shards): `src/idb_ingotts.c` passes IngotTS an `its_io` table that maps each call onto the store's `idb_io`:
+
+| IngotTS `its_io` | `idb_io` |
+|---|---|
+| `open(O_RDONLY)` | `stat`, then `open(IDB_IO_DIR)` for a directory (the parent-directory sync after a create) or `open(IDB_IO_RDONLY)` |
+| `open(O_RDWR [\| O_CREAT \| O_EXCL])` | `open(IDB_IO_RDWR [\| IDB_IO_CREATE \| IDB_IO_EXCL], 0600)` (IngotTS asks for 0644); any other flag is `-EINVAL` |
+| `fsync`, `fdatasync` | `full_fsync` in an `IDB_SYNC_FULL` store, else `fsync`, `fdatasync` |
+| `close`, `pwrite`, `ftruncate`, `mmap_ro`, `munmap`, `unlink` | the same call |
+| `fsize` | `fstat` (`size`) |
+
+`tests/test_idb_its_io.c` counts these calls per file kind with a recording backend and injects write and sync faults into
+shard files. IngotDB's own I/O: the segment size and hash check at open, the hash after writing, `mkdir seg/ blob/ dict/`, their
+fsyncs, dictionary files, blob read-back of an unsealed shard, snapshot copies and the unlinks.

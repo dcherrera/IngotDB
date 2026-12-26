@@ -51,6 +51,8 @@ idb_sql_bx *idb_sql_bind_between(bind_state *s, const idb_sql_expr *e);
 idb_sql_bx *idb_sql_bind_in(bind_state *s, const idb_sql_expr *e);
 idb_sql_bx *idb_sql_bind_case(bind_state *s, const idb_sql_expr *e);
 idb_sql_bx *idb_sql_bind_function(bind_state *s, const idb_sql_expr *e);
+/* a -> b and a ->> b: calls of the functions named "->" and "->>" (parse.y) */
+idb_sql_bx *idb_sql_bind_arrow(bind_state *s, const idb_sql_expr *e);
 
 /* expr_eval.c: a condition as SQLite's jump code tests it (sqlite3ExprIfTrue / IfFalse). */
 int idb_sql_eval_if_true(idb_sql_eval *ev, const idb_sql_bx *e, int jump_if_null);

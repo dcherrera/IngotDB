@@ -427,3 +427,26 @@ idb_sql_bx *idb_sql_bind_case(bind_state *s, const idb_sql_expr *e)
     }
     return x;
 }
+
+idb_sql_bx *idb_sql_bind_arrow(bind_state *s, const idb_sql_expr *e)
+{
+    const char *name = e->op == IDB_SQL_OP_PTR ? "->" : "->>";
+    const idb_sql_expr *in[2] = {e->left, e->right};
+    int is_agg;
+
+    if (idb_sql_bind_unsupported(s, IDB_SQL_FEAT_EXPR_JSON_ARROW, e->off))
+        return NULL;
+    const idb_sql_func_def *def = check_call(s, name, 2, NULL, e->off, &is_agg);
+    if (s->fatal)
+        return NULL;
+    idb_sql_bx **args = new_args(s, 2);
+    if (!args) {
+        s->oom = 1;
+        return NULL;
+    }
+    if (!bind_args(s, in, 2, 0, args))
+        return NULL;
+    if (s->b->err.code)
+        return idb_sql_bind_new(s, IDB_SQL_BX_FUNCTION, e->off); /* already an error */
+    return make_call(s, def, name, e->off, args, 2, 0, 0);
+}

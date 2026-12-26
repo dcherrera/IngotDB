@@ -139,7 +139,7 @@ int idb_blob_externalize(idb *db, idb_blob_writer **w, uint64_t number, const id
         if ((v->type != IDB_TEXT && v->type != IDB_BLOB) || v->len <= limit)
             continue;
         if (!*w) {
-            rc = idb_blob_writer_new(db->io, db->dir, number, w);
+            rc = idb_blob_writer_new(db->io, db->dir, number, db->sync == IDB_SYNC_FULL, w);
             if (rc)
                 return rc;
         }

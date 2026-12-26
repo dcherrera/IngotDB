@@ -1,9 +1,9 @@
 # IngotDB SQL
 
 Status: the front end (tokenizer, parser, printer), expressions (values, affinity, comparison, the binder and
-evaluator, the core functions and aggregates), SQL tables on v1 storage and the VM with single-table statements are
-built (see "VM and statements"). Every feature of a later phase is refused at prepare with `unsupported: <what>`
-(see "Features" below): never a wrong answer.
+evaluator, the core functions and aggregates), date/time, printf, the JSON functions, SQL tables on v1 storage and the VM
+with single-table statements are built (see "VM and statements"). Every feature of a later phase is refused at prepare
+with `unsupported: <what>` (see "Features" below): never a wrong answer.
 
 ## Parser
 
@@ -157,8 +157,8 @@ Scalars: abs, changes, char, coalesce, concat, concat_ws, glob, hex, if, ifnull,
 like, likelihood, likely, lower, ltrim, max, min, nullif, octet_length, quote, random, randomblob, replace, round, rtrim,
 sign, substr, substring, total_changes, trim, typeof, unhex, unicode, unlikely, upper, zeroblob. Aggregates: avg, count,
 count(*), group_concat (1 and 2 arguments), max, min, sum, total, each with `DISTINCT`. Date/time and printf (Phase
-12b, below). Every other SQLite built-in (JSON, math, window functions, ...) is refused with `unsupported: name()` until
-its phase.
+12b) and JSON (Phase 13) are below. Every other SQLite built-in (math, window functions, ...) is refused with
+`unsupported: name()` until its phase.
 
 ### Tests
 
@@ -271,6 +271,78 @@ SQLite 3.54.0's `date.c` and SQL `printf` (`sqlite3_str_vappendf` in its SQL-arg
 - `test_sql_date`: `'now'` read once per statement, the C library's local time under the bench `TZ`, and round trips
   (julian day, unix time, `strftime`, `timediff`, `end of month`; printf against CAST, `,`, widths).
 - `make fuzz-sql-date`, `fuzz-sql-printf` (libFuzzer, ASan + UBSan; `-driver` variants for gcc).
+
+## JSON
+
+The text JSON functions of SQLite 3.54.0, value for value and error for error (`tests/sql/expr_oracle.c` checks them
+against SQLite itself). JSONB results (`jsonb_*`), `json_pretty`, `json_error_position` and `json_array_insert` are
+Phase 33b; `FROM json_each(...)` needs table-valued functions in the VM (Phase 31), which drive the cursor below.
+
+| File | What |
+|---|---|
+| `json.h` | the JSON layer's API |
+| `json_text.c` | JSON text → JSONB: RFC 8259 and the JSON5 SQLite accepts |
+| `json_blob.c` | JSONB header codec, validity check, "is this BLOB JSONB", the output string |
+| `json_render.c` | JSONB → minified text; SQL values in and out; a function argument as JSON |
+| `json_path.c` | paths, edits (delete / replace / insert / set), RFC 7396 merge patch, path errors |
+| `json_cache.c` | SQLite's per-statement parse cache |
+| `json_each.c` | the json_each / json_tree cursor (every column, ids included) |
+| `func_json.c` | the SQL functions |
+
+### Functions
+
+`json`, `json_array`, `json_array_length` (1, 2 args), `json_extract`, `->`, `->>`, `json_insert`, `json_object`,
+`json_patch`, `json_quote`, `json_remove`, `json_replace`, `json_set`, `json_type` (1, 2), `json_valid` (1, 2), the
+aggregates `json_group_array` and `json_group_object`, and the json_each / json_tree cursor.
+
+### How it works (SQLite's design, kept)
+
+- JSON is parsed into SQLite's JSONB format (a 1-9 byte header per element, number and string payloads in their
+  source spelling) and rendered back as minified RFC 8259 text: `json(' [1, 0x1F, .5, ''a''] ')` is `[1,31,0.5,"a"]`.
+- JSON5 input is accepted (comments, Unicode spaces, single quotes, unquoted keys, hex, `+1`, `.5`, `5.`, `Infinity`,
+  `NaN`, trailing commas, `\x41` / `\v` / `\0` / `\'` / line-continuation escapes); `json_valid(x)` is 0 for it,
+  `json_valid(x, 2)` 1. Nesting deeper than 1000 is `malformed JSON` (parsing) or `JSON nested too deep`.
+- A BLOB argument is JSONB when its outer header spans the whole blob (blobs of 7 payload bytes or fewer get the full
+  validity check); otherwise its bytes are read as JSON text. A BLOB value inside JSON is `JSON cannot hold BLOB values`.
+- Paths: `$`, `.key`, `."quoted key"`, `[N]`, `[#]`, `[#-N]`; keys compare after unescaping. `->` and `->>` also take
+  `5` (= `$[5]`), `-1` (= `$[#-1]`), `key` (= `$.key`), `[5]`, and anything else as `$."anything else"`.
+- Results that are JSON text carry the JSON subtype, so an outer JSON function embeds them as JSON
+  (`json_array(json('[1]'), '[1]')` is `[[1],"[1]"]`). The subtype follows SQLite: kept through `nullif`, `coalesce`,
+  `ifnull`, `iif`, `CASE`, `+x`, `likely`, `min` / `max`, `CAST(x AS TEXT)`; dropped by `||`, the text functions,
+  `CAST(x AS BLOB)` and storage. `idb_sql_value.subtype` holds it.
+- Errors: `malformed JSON`, `bad JSON path: '<path>'`, `JSON path too deep`, `JSON nested too deep`,
+  `json_object() requires an even number of arguments`, `json_object() labels must be TEXT`,
+  `json_insert() / json_replace() / json_set() needs an odd number of arguments`,
+  `FLAGS parameter to json_valid() must be between 1 and 15`.
+
+### The parse cache is part of the result
+
+SQLite keeps a 4-entry, oldest-evicted cache per statement mapping a JSON text to its parse, and caches the output of
+`json_set` / `json_insert` / `json_replace` / `json_remove` / `json_patch` together with the edited JSONB of their input
+when the output outgrew SQLite's 100-byte static string buffer. A later argument with the same text gets the cached
+parse, including its "used JSON5" flag and any malformed number the JSONB held. So in one statement
+`json_insert('-0x10', '$.a', 1)` returns `-16` and a later `json_valid('-16')` returns 0. IngotDB keeps the same cache
+(`json_cache.c`, in `idb_sql_env`, ended by `idb_sql_json_cache_reset` per statement) with SQLite's exact growth checks,
+so these results match too. One gap remains: SQLite also matches the very buffer of a value it produced, which differs
+from matching by text only when two entries hold equal texts.
+
+### json_each / json_tree
+
+`idb_json_each_open` / `_next` / `_eof` / `_column` / `_rowid` / `_close` mirror the virtual table's xFilter, xNext,
+xEof, xColumn and xRowid. Columns: key, value (JSON subtype for containers), type, atom, id (the JSONB byte offset, as
+SQLite reports it), parent, fullkey, path, json, root; a root argument as `json_each(x, '$.a')`.
+
+### Tests
+
+- `tests/sql/expr/json.sql`: every call shape and edge (golden `json.expect` from SQLite), checked by `test_sql_expr`.
+- Streams (`tests/sql/json_gen.c`, `json_stream.c`): random JSON calls with JSON5, near-misses, hand-built JSONB (padded
+  headers, corruptions), good and bad paths, nested calls, columns and aggregates of `json_fixture.sql`; random
+  json_each / json_tree scans. `test_sql_expr` checks their digests; `make json-diff JSON_SEED=S JSON_N=N` runs them
+  against SQLite.
+- `make fuzz-sql-json` (libFuzzer, ASan + UBSan + LSan) and `make fuzz-sql-json-driver` (gcc): every function and both
+  scans on random input; parsed JSONB must pass the validity check, `json()` must be idempotent and its output strict RFC 8259, every
+  error has text.
+- `make json-redproof` breaks the JSON layer 32 ways and requires `test_sql_expr` to fail each time.
 
 ## VM and statements
 

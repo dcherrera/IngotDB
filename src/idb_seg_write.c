@@ -92,7 +92,7 @@ int idb_seg_writer_open(const char *path, const idb_seg_wopts *o, idb_seg_writer
         memcpy(w->dict_sha, o->dict->sha, 32);
     }
     rc = idb_its_create(path, w->target, o->dict ? o->dict->its : NULL, o->level ? o->level : 1,
-                        &w->its);
+                        o->io, o->full_sync, &w->its);
     if (rc) {
         free(w);
         return rc;
