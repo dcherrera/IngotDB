@@ -67,6 +67,9 @@ SQL_SRC += src/sql/num.c src/sql/fmt_real.c src/sql/value.c src/sql/affinity.c s
            src/sql/value_ops.c src/sql/func.c src/sql/func_core.c src/sql/func_text.c \
            src/sql/func_agg.c src/sql/expr_bind.c src/sql/expr_bind_call.c src/sql/expr_eval.c \
            src/sql/expr_agg.c src/sql/keyenc.c src/sql/table.c
+# Date/time and printf/format (spec v2 §21.4, Phase 12b).
+SQL_SRC += src/sql/str.c src/sql/func_printf.c src/sql/func_date.c src/sql/func_date_mod.c \
+           src/sql/func_date_fn.c
 IDB_SRC += $(SQL_SRC)
 IDB_OBJ := $(addprefix $(B)/,$(IDB_SRC:.c=.o))
 
@@ -75,7 +78,8 @@ TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_
          test_idb_cache test_idb_seg test_idb_seal test_idb_iter test_idb_index test_idb_undo \
          test_idb_blob test_idb_compact test_cli \
          test_sql_tok test_sql_parse test_sql_features test_sql_golden test_sql_expr test_sql_value \
-         test_sql_keyenc test_sql_table
+         test_sql_keyenc test_sql_table \
+         test_sql_date
 TEST_BINS := $(addprefix $(B)/tests/,$(TESTS))
 # Test tools: built with the tests, not run by make test.
 TOOLS := sql/sqlparse
@@ -87,7 +91,7 @@ LIB_ITS := $(B)/libingotts.a
 
 .PHONY: all lib test bench redproof clean submodule-check fts-tables fts-tables-check fts-oracle \
         sql-oracle sql-golden sql-golden-ast sql-diff sql-redproof fuzz-sql fuzz-sql-driver \
-        expr-oracle expr-diff expr-golden expr-fuzz expr-real expr-redproof
+        expr-oracle expr-diff expr-golden expr-fuzz expr-real expr-date expr-printf expr-redproof
 .SECONDARY: $(TEST_BINS:=.o) $(TOOL_BINS:=.o) $(B)/tests/bench_idb.o
 .DEFAULT_GOAL := all
 
@@ -186,8 +190,12 @@ sql-diff: $(ORACLE_BIN)
 #                                        unsupported.expect is IngotDB's own refusals)
 #   make expr-fuzz EXPR_SEED=1 EXPR_N=100000
 #   make expr-real EXPR_SEED=1 EXPR_N=10000000
+#   make expr-date EXPR_SEED=1 EXPR_N=100000     date/time calls (Phase 12b); EXPR_TZ=--real-tz
+#                                                uses the C library's localtime (bench TZ)
+#   make expr-printf EXPR_SEED=1 EXPR_N=100000   printf() / format() calls
 #   make expr-redproof                   every break in tests/sql/expr_redproof.sh fails the test
-EXPR_BENCH_SRC := tests/sql/expr_run.c tests/sql/expr_gen.c tests/sql/expr_stream.c
+EXPR_BENCH_SRC := tests/sql/expr_run.c tests/sql/expr_gen.c tests/sql/expr_stream.c \
+                  tests/sql/expr_gen_fmt.c
 EXPR_BENCH_OBJ := $(addprefix $(B)/,$(EXPR_BENCH_SRC:.c=.o))
 EXPR_ORACLE := $(B)/tests/sql/expr_oracle
 EXPR_CASES := $(sort $(wildcard tests/sql/expr/*.sql))
@@ -196,6 +204,9 @@ EXPR_SEED ?= 1
 EXPR_N ?= 100000
 
 $(B)/tests/test_sql_expr: $(B)/tests/test_sql_expr.o $(EXPR_BENCH_OBJ) $(LIB_IDB) $(LIB_ITS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+$(B)/tests/test_sql_date: $(B)/tests/test_sql_date.o $(EXPR_BENCH_OBJ) $(LIB_IDB) $(LIB_ITS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 $(EXPR_ORACLE): tests/sql/expr_oracle.c $(EXPR_BENCH_OBJ) $(B)/oracle/sqlite3_parser.o $(LIB_IDB)
@@ -224,6 +235,13 @@ expr-fuzz: $(EXPR_ORACLE)
 
 expr-real: $(EXPR_ORACLE)
 	$(EXPR_ORACLE) real $(EXPR_SEED) $(EXPR_N)
+
+EXPR_TZ ?=
+expr-date: $(EXPR_ORACLE)
+	$(EXPR_ORACLE) $(EXPR_TZ) date $(EXPR_SEED) $(EXPR_N)
+
+expr-printf: $(EXPR_ORACLE)
+	$(EXPR_ORACLE) printf $(EXPR_SEED) $(EXPR_N)
 
 # libFuzzer target for the SQL parser (ASan + UBSan). Needs a clang with libFuzzer (Linux clang;
 # on macOS the Homebrew llvm clang). make fuzz-sql FUZZ_SECONDS=1800 runs it for 30 minutes.
@@ -422,3 +440,39 @@ cli-sqlite: $(CLI_SQLITE_BIN)
 cli-sqlite-test: $(CLI_SQLITE_TEST)
 	@mkdir -p $(TEST_TMP)
 	$(RUN) $(CLI_SQLITE_TEST)
+
+# ---- date/time and printf fuzz targets (Phase 12b) ---------------------------------------
+# The same shape as fuzz-sql: libFuzzer (clang) or the seeded driver (gcc), ASan + UBSan, seeds
+# one per line of tests/fuzz/<name>.seeds (TAB-separated fields).
+#   make fuzz-sql-date FUZZ_SECONDS=600      make fuzz-sql-printf FUZZ_SECONDS=600
+#   make fuzz-sql-date-driver                make fuzz-sql-printf-driver
+FUZZ_FN := date printf
+.PHONY: $(FUZZ_FN:%=fuzz-sql-%) $(FUZZ_FN:%=fuzz-sql-%-driver)
+
+$(FUZZ_FN:%=$(FUZZ_DIR)/fuzz_sql_%): $(FUZZ_DIR)/fuzz_sql_%: tests/fuzz/fuzz_sql_%.c $(SQL_SRC) \
+        $(wildcard src/sql/*.h src/sql/*.def)
+	@mkdir -p $(dir $@)/tmp
+	TMPDIR=$(abspath $(dir $@)tmp) $(FUZZ_CC) $(FUZZ_FLAGS) -o $@ $< $(SQL_SRC)
+
+$(FUZZ_FN:%=$(FUZZ_DIR)/seeds-%/.done): $(FUZZ_DIR)/seeds-%/.done: tests/fuzz/%.seeds
+	@rm -rf $(dir $@) && mkdir -p $(dir $@)
+	@split -l 1 $< $(dir $@)s
+	@for f in $(dir $@)s*; do printf '%s' "$$(cat $$f)" > $$f; done
+	@touch $@
+
+$(FUZZ_FN:%=fuzz-sql-%): fuzz-sql-%: $(FUZZ_DIR)/fuzz_sql_% $(FUZZ_DIR)/seeds-%/.done
+	@mkdir -p $(FUZZ_DIR)/corpus-$*
+	ASAN_OPTIONS=detect_leaks=1:allocator_may_return_null=1 \
+	LSAN_OPTIONS=suppressions=$(abspath tests/fuzz/lsan.supp) $(FUZZ_DIR)/fuzz_sql_$* \
+	    -max_total_time=$(FUZZ_SECONDS) -max_len=1024 -print_final_stats=1 \
+	    $(FUZZ_DIR)/corpus-$* $(FUZZ_DIR)/seeds-$*
+
+$(FUZZ_FN:%=$(FUZZ_DIR)/fuzz_sql_%_driver-$(CONFIG)): $(FUZZ_DIR)/fuzz_sql_%_driver-$(CONFIG): \
+        tests/fuzz/fuzz_sql_%.c tests/fuzz/fuzz_driver.c $(SQL_SRC) $(wildcard src/sql/*.h src/sql/*.def)
+	@mkdir -p $(dir $@)
+	$(CC) -std=c11 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+	    -D_DARWIN_C_SOURCE -D_DEFAULT_SOURCE -Iinclude -Isrc -o $@ tests/fuzz/fuzz_driver.c $< $(SQL_SRC)
+
+$(FUZZ_FN:%=fuzz-sql-%-driver): fuzz-sql-%-driver: $(FUZZ_DIR)/fuzz_sql_%_driver-$(CONFIG) \
+        $(FUZZ_DIR)/seeds-%/.done
+	$< $(FUZZ_SEED) $(FUZZ_SECONDS) tests/fuzz/sql.dict $(FUZZ_DIR)/seeds-$*/s*

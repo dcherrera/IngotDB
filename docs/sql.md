@@ -155,8 +155,9 @@ text and offset); `tests/sql/expr_oracle.c` checks it against SQLite itself.
 Scalars: abs, changes, char, coalesce, concat, concat_ws, glob, hex, if, ifnull, iif, instr, last_insert_rowid, length,
 like, likelihood, likely, lower, ltrim, max, min, nullif, octet_length, quote, random, randomblob, replace, round, rtrim,
 sign, substr, substring, total_changes, trim, typeof, unhex, unicode, unlikely, upper, zeroblob. Aggregates: avg, count,
-count(*), group_concat (1 and 2 arguments), max, min, sum, total, each with `DISTINCT`. Every other SQLite built-in
-(printf, date/time, JSON, math, window functions, ...) is refused with `unsupported: name()` until its phase.
+count(*), group_concat (1 and 2 arguments), max, min, sum, total, each with `DISTINCT`. Date/time and printf (Phase
+12b, below). Every other SQLite built-in (JSON, math, window functions, ...) is refused with `unsupported: name()` until
+its phase.
 
 ### Tests
 
@@ -210,3 +211,60 @@ SQL tables live on v1 storage (spec v2 §23.5-§23.6, Phase 14a; the byte format
   by position; DDL outcomes, messages and `sqlite_schema` rows vs SQLite; random write transactions with savepoints (SQL on
   SQLite, storage calls on IngotDB), tables and index order compared after every statement.
 - `make redproof` holds a mutant for each rule above; each must fail its test.
+
+## Date/time and printf
+
+SQLite 3.54.0's `date.c` and SQL `printf` (`sqlite3_str_vappendf` in its SQL-argument mode), ported step for step
+(`src/sql/func_date*.c`, `func_printf.c`, `fmt_real.c`, `str.c`); results are bit-identical to the oracle.
+
+### Date/time functions
+
+- `date`, `time`, `datetime`, `julianday` (REAL), `unixepoch` (INTEGER; REAL with `subsec`), `strftime(FORMAT, ...)`,
+  `timediff(A, B)` (`±YYYY-MM-DD HH:MM:SS.SSS`, the time to add to B to reach A), and `CURRENT_DATE`, `CURRENT_TIME`,
+  `CURRENT_TIMESTAMP` (keywords; `current_date()` is a syntax error, as in SQLite). No arguments means `'now'`.
+- Time values: `[-]YYYY-MM-DD`, then optionally `[ |T]HH:MM[:SS[.F...]]` and a zone (`Z`, `±HH:MM`); a time alone
+  (date 2000-01-01); `now`; `subsec` / `subsecond` (now, with milliseconds); a number (julian day when in
+  0..5373484.5, kept raw for `unixepoch` / `auto`). Years -4713..9999; anything else is NULL. Fractions past 3 digits
+  are truncated, not rounded.
+- Modifiers, applied left to right: `±N second|minute|hour|day|month|year[s]` (fractional N; months and years by
+  calendar, overflowing days roll forward), `±HH:MM[:SS[.FFF]]`, `±YYYY-MM-DD[ HH:MM[:SS[.FFF]]]` (months 0-11, days
+  0-30), `start of day|month|year`, `end of day|month|year`, `weekday N` (`-N` backward), `unixepoch`, `julianday`,
+  `auto` (these three only as the first modifier), `localtime`, `utc`, `subsec`, `subsecond`, `ceiling`, `floor`
+  (resolve day overflow back to the month end). Case-insensitive. An unknown modifier makes the result NULL.
+- `strftime` specifiers: `%d %e %f %F %G %g %H %k %I %l %j %J %m %M %p %P %R %s %S %T %u %w %U %V %W %Y %%`; any
+  other (or a trailing `%`) makes the result NULL.
+- `'now'` is read once per statement (`idb_sql_env.now`, julian day ms; NULL = the system clock; `now_jdms` caches it
+  and whoever runs a statement clears it at the start). Local time: `idb_sql_env.localtime`, or `localtime_r` after
+  `tzset()` (the `TZ` variable); a failure raises `local time unavailable`. Dates outside 1970-2037 are mapped into
+  that range for the zone lookup, as SQLite does.
+- One deliberate definition: a seconds field of 300+ fraction digits makes SQLite cast a NaN to an integer
+  (undefined in C; 0 on arm64, the reference Mac; INT64_MIN on x86). IngotDB uses the arm64 values everywhere.
+
+### printf / format
+
+- `printf(FORMAT, ...)` = `format(...)`; NULL format or no arguments: NULL; `''`: `''`. Arguments are read as the
+  conversion needs them (`sqlite3_value_int64` / `_double` / `_text`); missing ones are 0, 0.0 or NULL.
+- Conversions: `d i u x X o p r` (integers; `r` ordinal), `f e E g G` (SQLite's own float digits, not libc's),
+  `s z` (text), `c` (first character; precision repeats it), `q Q w` (SQL quoting; `#` adds `unistr()` escapes),
+  `j J` (JSON string), `n` (nothing, consumes nothing), `%%`. `T`, `S` and unknown conversions end the output there.
+- Flags `- + space # ! 0 ,`; width and precision literal or `*` (from an argument: 32-bit wrap, negative width =
+  left-justify, negative precision = its absolute value); `l` / `ll` accepted. `!` counts characters, not bytes, for
+  strings and `%c`; `,` groups thousands in `%d` and the float conversions.
+- The result is limited by `idb_sql_env.max_length` (SQLite's `SQLITE_LIMIT_LENGTH`, default 1,000,000,000): any step
+  that would reach it raises `string or blob too big`, with SQLite's exact accounting (floats reserve their full
+  field first). `strftime` uses the same limit.
+
+### Date/time and printf tests
+
+- `tests/sql/expr/date.sql`, `printf.sql`: every catalogued call shape (`strftime('%s','now')`,
+  `datetime(x,'unixepoch','localtime')`, `date(x,'unixepoch')`, `printf('%.1f', x)`, ...), every modifier, specifier,
+  conversion and flag, and the limits; golden from SQLite. The bench pins `'now'` (2026-12-25 15:04:05.678 UTC, the
+  oracle's VFS clock) and `TZ`, and uses a C-coded fake zone on both sides (SQLite's `LOCALTIME_FAULT` hook), so the
+  goldens are the same on every platform.
+- Seeded streams in `digests.txt`: `date` (random time values, modifier chains, formats, timediff), `printf` (random
+  formats and arguments), `limit` (printf under `SQLITE_LIMIT_LENGTH` 4096, reaching the limit with small strings).
+  `make expr-date`, `expr-printf` (and `expr_oracle limit SEED N`) run them against SQLite; `EXPR_TZ=--real-tz` uses
+  the C library's local time on both sides.
+- `test_sql_date`: `'now'` read once per statement, the C library's local time under the bench `TZ`, and round trips
+  (julian day, unix time, `strftime`, `timediff`, `end of month`; printf against CAST, `,`, widths).
+- `make fuzz-sql-date`, `fuzz-sql-printf` (libFuzzer, ASan + UBSan; `-driver` variants for gcc).
