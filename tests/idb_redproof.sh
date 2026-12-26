@@ -167,7 +167,7 @@ m log_gap_accepted src/idb_refresh.c test_idb_refresh \
 m log_dropped_accepted src/idb_refresh.c test_idb_refresh \
 	's/    return rows ? IDB_ECORRUPT : 0;/    return 0 * rows;/'
 m gen_back_accepted src/idb_refresh.c test_idb_refresh \
-	's/    else if (m.gen < db->man.gen || /    else if ((0 \&\& m.gen < db->man.gen) || /'
+	's/    if (m.gen < db->man.gen || /    if ((0 \&\& m.gen < db->man.gen) || /'
 m freeze_no_old_sync src/idb_refresh.c test_idb_refresh \
 	's/        rc = sync_file(db, db->log_fd); /        rc = 0; /'
 m freeze_no_log_dir_sync src/idb_refresh.c test_idb_refresh \
