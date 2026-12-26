@@ -157,6 +157,55 @@ static uint64_t call_digest(int kind, uint64_t seed, long n)
     return h;
 }
 
+static uint64_t json_digest(uint64_t seed, long n)
+{
+    er_rng r = {seed};
+    er_table t;
+    er_buf sql = {0}, out = {0};
+    uint64_t h = 0xcbf29ce484222325u;
+    char err[512];
+    char *fixture = slurp(EXPR_DIR "/json_fixture.sql");
+
+    er_table_init(&t);
+    CHECK(fixture != NULL);
+    if (fixture && er_table_load(&t, fixture, err, sizeof err) != 0) {
+        CHECK(0);
+        fprintf(stderr, "json_fixture: %s\n", err);
+    }
+    free(fixture);
+    for (long i = 0; i < n; i++) {
+        er_gen_json_select(&r, &sql, i % 3 == 2);
+        er_run_ingot(sql.z, &t, NULL, 0, &out);
+        h = er_fnv(h, sql.z, sql.n);
+        h = er_fnv(h, out.z, out.n);
+    }
+    er_buf_free(&sql);
+    er_buf_free(&out);
+    er_table_free(&t);
+    return h;
+}
+
+static uint64_t each_digest(uint64_t seed, long n)
+{
+    er_rng r = {seed};
+    er_each_case c = {0};
+    er_buf sql = {0}, out = {0};
+    uint64_t h = 0xcbf29ce484222325u;
+
+    for (long i = 0; i < n; i++) {
+        er_each_next(&r, i, &c);
+        er_each_sql(&c, &sql);
+        er_run_each_ingot(&c, &out);
+        h = er_fnv(h, sql.z, sql.n);
+        h = er_fnv(h, c.doc.z, c.doc.n);
+        h = er_fnv(h, out.z, out.n);
+    }
+    er_each_free(&c);
+    er_buf_free(&sql);
+    er_buf_free(&out);
+    return h;
+}
+
 static void check_digests(void)
 {
     char *text = slurp(EXPR_DIR "/digests.txt");
@@ -172,6 +221,8 @@ static void check_digests(void)
             continue;
         uint64_t got = strcmp(kind, "fuzz") == 0   ? fuzz_digest(seed, n)
                        : strcmp(kind, "real") == 0 ? real_digest(seed, n)
+                       : strcmp(kind, "json") == 0 ? json_digest(seed, n)
+                       : strcmp(kind, "each") == 0 ? each_digest(seed, n)
                                                    : call_digest(kind[0], seed, n);
         if (got != want) {
             CHECK(0);

@@ -559,10 +559,108 @@ static int cmd_stream(int kind, uint64_t seed, long n, uint64_t *digest)
     return bad ? 1 : 0;
 }
 
+/* ---- JSON (Phase 13) ---- */
+
+#define JSON_FIXTURE "tests/sql/expr/json_fixture.sql"
+
+/* Random JSON calls (every third over the json fixture table); digest != NULL: only hash
+ * SQLite's results. */
+static int cmd_json(uint64_t seed, long n, uint64_t *digest)
+{
+    sqlite3 *db = open_db();
+    er_rng r = {seed};
+    er_table t;
+    er_buf sql = {0}, a = {0}, b = {0};
+    long bad = 0, errors = 0;
+    uint64_t h = 0xcbf29ce484222325u;
+    int have;
+
+    er_table_init(&t);
+    if (load_fixture(JSON_FIXTURE, db, &t, &have))
+        return 2;
+    for (long i = 0; i < n; i++) {
+        er_gen_json_select(&r, &sql, i % 3 == 2);
+        run_sqlite(db, sql.z, NULL, 0, &a);
+        errors += strstr(a.z, "error") != NULL;
+        if (digest) {
+            h = er_fnv(h, sql.z, sql.n);
+            h = er_fnv(h, a.z, a.n);
+            continue;
+        }
+        er_run_ingot(sql.z, &t, NULL, 0, &b);
+        if (strcmp(a.z, b.z) != 0 && bad++ < 40)
+            printf("MISMATCH #%ld %s\n  sqlite:  %s\n  ingotdb: %s\n", i, sql.z, a.z, b.z);
+    }
+    if (digest)
+        *digest = h;
+    else
+        printf("json: seed %llu, %ld statements (%ld with errors), %ld mismatches\n",
+               (unsigned long long)seed, n, errors, bad);
+    er_buf_free(&sql);
+    er_buf_free(&a);
+    er_buf_free(&b);
+    er_table_free(&t);
+    sqlite3_close(db);
+    return bad ? 1 : 0;
+}
+
+/* Random json_each / json_tree scans: every column, row by row. */
+static int cmd_each(uint64_t seed, long n, uint64_t *digest)
+{
+    sqlite3 *db = open_db();
+    er_rng r = {seed};
+    er_each_case c = {0};
+    er_buf sql = {0}, a = {0}, b = {0};
+    long bad = 0;
+    uint64_t h = 0xcbf29ce484222325u;
+
+    for (long i = 0; i < n; i++) {
+        idb_sql_value params[2];
+        er_each_next(&r, i, &c);
+        er_each_sql(&c, &sql);
+        int np = er_each_params(&c, params);
+        run_sqlite(db, sql.z, params, np, &a);
+        idb_sql_value_clear(&params[0]);
+        idb_sql_value_clear(&params[1]);
+        if (digest) {
+            h = er_fnv(h, sql.z, sql.n);
+            h = er_fnv(h, c.doc.z, c.doc.n);
+            h = er_fnv(h, a.z, a.n);
+            continue;
+        }
+        er_run_each_ingot(&c, &b);
+        if (strcmp(a.z, b.z) != 0 && bad++ < 20) {
+            er_buf d = {0};
+            idb_sql_value v;
+            idb_sql_value_init(&v);
+            if (c.is_blob)
+                idb_sql_value_set_blob(&v, c.doc.z, (int64_t)c.doc.n);
+            else
+                idb_sql_value_set_text(&v, c.doc.z, (int64_t)c.doc.n);
+            er_buf_value(&d, &v);
+            idb_sql_value_clear(&v);
+            printf("MISMATCH #%ld %s\n  doc:     %s\n  root:    %s\n  sqlite:  %s\n  ingotdb: %s\n",
+                   i, sql.z, d.z, c.root_kind == 1 ? c.root.z : c.root_kind ? "NULL" : "-", a.z,
+                   b.z);
+            er_buf_free(&d);
+        }
+    }
+    if (digest)
+        *digest = h;
+    else
+        printf("each: seed %llu, %ld scans, %ld mismatches\n", (unsigned long long)seed, n, bad);
+    er_each_free(&c);
+    er_buf_free(&sql);
+    er_buf_free(&a);
+    er_buf_free(&b);
+    sqlite3_close(db);
+    return bad ? 1 : 0;
+}
+
 static int usage(void)
 {
     fprintf(stderr, "usage: expr_oracle [--real-tz] cases|golden|self FIXTURE FILE... | "
-                    "fuzz|real|date|printf|limit SEED N | digest KIND SEED N\n");
+                    "fuzz|real|date|printf|limit|json|each SEED N | digest KIND SEED N\n");
     return 2;
 }
 
@@ -587,6 +685,10 @@ int main(int argc, char **argv)
     if (argc == 4 && (strcmp(argv[1], "date") == 0 || strcmp(argv[1], "printf") == 0 ||
                       strcmp(argv[1], "limit") == 0))
         return cmd_stream(argv[1][0], strtoull(argv[2], NULL, 0), strtol(argv[3], NULL, 0), NULL);
+    if (argc == 4 && strcmp(argv[1], "json") == 0)
+        return cmd_json(strtoull(argv[2], NULL, 0), strtol(argv[3], NULL, 0), NULL);
+    if (argc == 4 && strcmp(argv[1], "each") == 0)
+        return cmd_each(strtoull(argv[2], NULL, 0), strtol(argv[3], NULL, 0), NULL);
     if (argc == 5 && strcmp(argv[1], "digest") == 0) {
         uint64_t h = 0;
         uint64_t seed = strtoull(argv[3], NULL, 0);
@@ -598,6 +700,10 @@ int main(int argc, char **argv)
         else if (strcmp(argv[2], "date") == 0 || strcmp(argv[2], "printf") == 0 ||
                  strcmp(argv[2], "limit") == 0)
             cmd_stream(argv[2][0], seed, n, &h);
+        else if (strcmp(argv[2], "json") == 0)
+            cmd_json(seed, n, &h);
+        else if (strcmp(argv[2], "each") == 0)
+            cmd_each(seed, n, &h);
         else
             return usage();
         printf("%s %llu %ld %016llx\n", argv[2], (unsigned long long)seed, n,

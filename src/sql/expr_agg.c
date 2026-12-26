@@ -149,6 +149,8 @@ void idb_sql_agg_free(idb_sql_agg_run *run)
             idb_sql_value_clear(&run->seen[i][j]);
         if (run->seen)
             free(run->seen[i]);
+        if (run->ctx)
+            free(run->ctx[i].errfree);
     }
     free(run->ctx);
     free(run->results);

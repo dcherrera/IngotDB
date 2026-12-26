@@ -17,6 +17,7 @@
 
 #include "sql/affinity.h"
 #include "sql/expr.h"
+#include "sql/json.h"
 #include "sql/parse.h"
 
 #include "sql/expr_run.h"
@@ -48,7 +49,8 @@ void er_buf_add(er_buf *b, const char *z, size_t n)
         b->z = nz;
         b->cap = cap;
     }
-    memcpy(b->z + b->n, z, n);
+    if (n) /* z may be NULL with n == 0 (an empty buffer's bytes) */
+        memcpy(b->z + b->n, z, n);
     b->n += n;
     b->z[b->n] = 0;
 }
@@ -144,6 +146,7 @@ int er_table_add_row(er_table *t, const idb_sql_value *vals)
             return -1;
         idb_sql_value_expand(&row[i]);
         idb_sql_store_affinity(&row[i], t->aff[i]);
+        idb_sql_value_set_subtype(&row[i], 0); /* a stored value has no subtype */
         if (row[i].type != IDB_SQL_TEXT && row[i].type != IDB_SQL_BLOB) /* own the bytes */
             continue;
         idb_sql_value tmp;
@@ -204,6 +207,7 @@ static int load_insert(er_table *t, const idb_sql_parsed *p, char *err, size_t e
                          b.err.msg ? b.err.msg : ev.errmsg ? ev.errmsg : "?");
                 rc = -1;
             }
+            idb_sql_eval_free(&ev);
         }
         if (!rc && er_table_add_row(t, vals))
             rc = -1;
@@ -365,6 +369,8 @@ static void run_select(const idb_sql_parsed *p, const er_table *t, const idb_sql
         er_buf_printf(out, " error: %s", ev.errmsg ? ev.errmsg : "?");
     if (agg)
         idb_sql_agg_free(&run);
+    idb_sql_eval_free(&ev);
+    idb_sql_json_cache_reset(&env);
     idb_sql_arena_free(&a);
 }
 
