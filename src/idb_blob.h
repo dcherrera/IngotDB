@@ -67,8 +67,9 @@ void idb_unshuffle(uint8_t *dst, const uint8_t *src, size_t n, int k);
 typedef struct idb_blob_writer idb_blob_writer;
 
 /** Start blob shard number in dir (a leftover file of that name, which no manifest or commit
- *  names, is replaced; blob/ is created and synced if missing). @return 0 or IDB_E* */
-int idb_blob_writer_new(const struct idb_io *io, const char *dir, uint64_t number,
+ *  names, is replaced; blob/ is created and synced if missing). The shard's own file I/O goes
+ *  through io; full_sync: its fsyncs are full_fsync (IDB_SYNC_FULL). @return 0 or IDB_E* */
+int idb_blob_writer_new(const struct idb_io *io, const char *dir, uint64_t number, int full_sync,
                         idb_blob_writer **out);
 uint64_t idb_blob_writer_number(const idb_blob_writer *w);
 /** Bytes of frames written so far. */

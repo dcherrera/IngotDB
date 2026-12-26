@@ -324,7 +324,7 @@ int idb_seg_open(const struct idb_io *io, const char *dir, const idb_seg_expect 
 
         for (int i = 0; i < nd; i++)
             ds[i] = e->dicts[i]->its;
-        rc = idb_its_open(path, ds, nd, &s->its); /* its_io: the shard's own open + mmap */
+        rc = idb_its_open(path, ds, nd, io, &s->its);
         for (int i = 0; rc == 0 && i < nd && !s->dict && idb_its_dict_of(s->its, sha); i++) {
             if (memcmp(e->dicts[i]->sha, sha, 32) == 0) {
                 s->dict = e->dicts[i]; /* the shard reads it: it must outlive the mapping */

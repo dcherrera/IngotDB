@@ -392,7 +392,7 @@ static void bad_hash(void)
 
     new_dir("hash");
     CHECK_EQ_INT(mkdir(SDIR, 0700), 0);
-    CHECK_EQ_INT(idb_blob_writer_new(idb_io_posix(), SDIR, 7, &w), 0);
+    CHECK_EQ_INT(idb_blob_writer_new(idb_io_posix(), SDIR, 7, 0, &w), 0);
     if (!w || !b || !out)
         return;
     CHECK_EQ_INT(idb_blob_writer_put(w, b, 3000000, IDB_XF_SHUF4, &e), 0);
