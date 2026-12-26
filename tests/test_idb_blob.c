@@ -415,6 +415,57 @@ static void bad_hash(void)
     free(out);
 }
 
+/* A dynamic (SQL table, type 0) column: the ref keeps text vs blob through extents. */
+static void dynamic(void)
+{
+    idb_col_def c[2] = {{.name = "k", .type = IDB_INT, .flags = IDB_COL_NOT_NULL},
+                        {.name = "v", .type = 0}};
+    idb_table_def def = {.name = "d", .cols = c, .ncols = 2, .nkey = 1, .flags = IDB_TABLE_SQL};
+    uint8_t *b = make_blob(200000, 6);
+    idb_txn *t;
+    idb *db;
+
+    new_dir("dyn");
+    db = open_db();
+    if (!db || !b)
+        return;
+    CHECK_EQ_INT(idb_table_create(db, &def), 0);
+    for (int k = 0; k < 2; k++) {
+        idb_val row[2] = {{.type = IDB_INT, .i = k},
+                          {.type = k ? IDB_BLOB : IDB_TEXT, .p = b, .len = 200000}};
+
+        CHECK_EQ_INT(idb_begin(db, IDB_WRITE, &t), 0);
+        CHECK_EQ_INT(idb_put(t, "d", row, 2), 0);
+        CHECK_EQ_INT(idb_commit(t, NULL), 0);
+    }
+    CHECK_EQ_INT(count_files("blob", "b-"), 2);
+    for (int pass = 0; pass < 2; pass++) {
+        for (int k = 0; k < 2; k++) {
+            idb_val key = {.type = IDB_INT, .i = k}, row[2];
+
+            CHECK_EQ_INT(idb_begin(db, IDB_READ, &t), 0);
+            CHECK_EQ_INT(idb_get(t, "d", &key, row, 2), 0);
+            CHECK(row[1].type == (k ? IDB_BLOB : IDB_TEXT) && row[1].len == 200000 &&
+                  memcmp(row[1].p, b, 200000) == 0);
+            idb_rollback(t);
+        }
+        db->log_limit = 1;
+        CHECK_EQ_INT(idb_begin(db, IDB_WRITE, &t), 0);
+        {
+            idb_val row[2] = {{.type = IDB_INT, .i = 9}, {.type = IDB_INT, .i = 1}};
+
+            CHECK_EQ_INT(idb_put(t, "d", row, 2), 0);
+        }
+        CHECK_EQ_INT(idb_commit(t, NULL), 0);
+        db->log_limit = 64u << 20;
+        while (idb_seal_step(db) == 1)
+            ;
+        CHECK_EQ_INT(idb_compact_step(db, 1), 1); /* the refs move to level 1 untouched */
+    }
+    idb_close(db);
+    free(b);
+}
+
 static void codec(void)
 {
     idb_extent e = {.shard = 7, .first = 3, .nblocks = 2, .len = (1u << 20) + 1, .stored = 99,
@@ -452,6 +503,7 @@ IDB_TEST_MAIN("test_idb_blob")
     idb_compact_default = 0;
     codec();
     bad_hash();
+    dynamic();
     round_trip(0);
     round_trip(IDB_COL_SHUFFLE2);
     round_trip(IDB_COL_SHUFFLE4);

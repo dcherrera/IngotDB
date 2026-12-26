@@ -294,7 +294,7 @@ m blob_no_unshuffle src/idb_blob.c test_idb_blob \
 m blob_commit_unsealed src/idb_txn.c test_idb_blob \
 	's/    if (rc == 0 \&\& t->blobw) {/    if (0) {/'
 m blob_never_external src/idb_extent.c test_idb_blob \
-	's/        if ((v->type != IDB_TEXT \&\& v->type != IDB_BLOB) || v->len <= limit)/        if (limit || (v->type != IDB_TEXT \&\& v->type != IDB_BLOB) || v->len <= limit)/'
+	's/        if ((v->type != IDB_TEXT \&\& v->type != IDB_BLOB) || v->len <= limit ||/        if (limit || (v->type != IDB_TEXT \&\& v->type != IDB_BLOB) || v->len <= limit ||/'
 m blob_seal_no_fold src/idb_seal.c test_idb_blob \
 	's/        if (own_shard(sb, s->number))/        if (0)/'
 m blob_seal_no_live src/idb_seal.c test_idb_blob \
@@ -307,6 +307,8 @@ m blob_get_ref_not_value src/idb_txn.c test_idb_blob \
 	's/        rc = idb_blob_load_row(\&bs, full, ncols, \&t->scratch);/        rc = 0 * (bs.db != NULL);/'
 m blob_rollback_keeps_shard src/idb_txn.c test_idb_blob \
 	's/    idb_blob_writer_abort(t->blobw);/    idb_its_abandon(NULL);/'
+m blob_text_bit_lost src/idb_extent.c test_idb_blob \
+	's/        e.text = v->type == IDB_TEXT;/        e.text = 0 * (v->type == IDB_TEXT);/'
 m blob_diff_no_extents src/idb_extent.c test_idb_diff \
 	's/    if (!(v->type \& IDB_VAL_EXTENT))/    if (1)/'
 # compaction (spec §10)

@@ -13,7 +13,8 @@
  *
  * Extent ref (the payload of row tag 5, docs/format.md "Blob extents"):
  *   uvarint shard ‖ uvarint first block ‖ uvarint nblocks ‖ uvarint len ‖ uvarint stored ‖
- *   u8 transform (0 none, 2 / 4 byte shuffle) ‖ u64 xxh64 of the value (before the transform)
+ *   u8 transform (bits 0-6: 0 none, 2 / 4 byte shuffle; bit 7: the value is text) ‖
+ *   u64 xxh64 of the value (before the transform)
  * Frames hold the transformed value in 1 MiB pieces; a shuffle works inside each frame (the
  * whole k-byte elements, then the remaining bytes as they are), so every frame decodes alone.
  *
@@ -45,7 +46,8 @@ typedef struct {
     uint32_t first, nblocks;
     uint64_t len;      /* the value's bytes */
     uint64_t stored;   /* its frames' bytes in the shard (dead-byte accounting) */
-    uint8_t xf;
+    uint8_t xf;        /* the transform */
+    uint8_t text;      /* 1 = the value is text (the type a dynamic SQL column hands back) */
     uint64_t xxh64;
 } idb_extent;
 

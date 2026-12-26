@@ -136,9 +136,8 @@ int idb_blob_externalize(idb *db, idb_blob_writer **w, uint64_t number, const id
         uint8_t *p;
         int rc;
 
-        if ((v->type != IDB_TEXT && v->type != IDB_BLOB) || v->len <= limit ||
-            tab->cols[c].type != v->type)
-            continue; /* a dynamic (SQL) column keeps its value inline: a ref has no type */
+        if ((v->type != IDB_TEXT && v->type != IDB_BLOB) || v->len <= limit)
+            continue;
         if (!*w) {
             rc = idb_blob_writer_new(db->io, db->dir, number, w);
             if (rc)
@@ -147,6 +146,7 @@ int idb_blob_externalize(idb *db, idb_blob_writer **w, uint64_t number, const id
         rc = idb_blob_writer_put(*w, v->p, v->len, col_xf(tab->cols[c].flags), &e);
         if (rc)
             return rc;
+        e.text = v->type == IDB_TEXT;
         idb_extent_encode(&ref, &e);
         p = ref.failed ? NULL : idb_arena_dup(a, ref.p, ref.len);
         v->len = ref.len;

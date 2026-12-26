@@ -33,7 +33,7 @@ void idb_extent_encode(idb_buf *b, const idb_extent *e)
     idb_buf_put_uvarint(b, e->nblocks);
     idb_buf_put_uvarint(b, e->len);
     idb_buf_put_uvarint(b, e->stored);
-    idb_buf_put_u8(b, e->xf);
+    idb_buf_put_u8(b, (uint8_t)(e->xf | (e->text ? 0x80 : 0)));
     idb_buf_put_u64le(b, e->xxh64);
 }
 
@@ -48,6 +48,8 @@ int idb_extent_decode(const uint8_t *p, size_t n, idb_extent *e)
     e->len = idb_rd_uvarint(&r);
     e->stored = idb_rd_uvarint(&r);
     e->xf = idb_rd_u8(&r);
+    e->text = e->xf >> 7;
+    e->xf &= 0x7F;
     e->xxh64 = idb_rd_u64le(&r);
     if (r.bad || idb_rd_left(&r) || e->len == 0 || first > UINT32_MAX ||
         nblocks != (e->len + IDB_BLOB_FRAME - 1) / IDB_BLOB_FRAME ||

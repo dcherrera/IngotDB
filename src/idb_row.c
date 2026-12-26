@@ -126,9 +126,8 @@ int idb_row_decode(const idb_stable *t, const uint8_t *v, size_t n, idb_val *row
         }
         if (r.p < r.end && *r.p == IDB_RTAG_EXTENT) {
             if (idb_row_get_extent(&r, &row[c]) != 0 ||
-                (t->cols[c].type != IDB_TEXT && t->cols[c].type != IDB_BLOB))
-                return IDB_ECORRUPT;
-            row[c].type = t->cols[c].type | IDB_VAL_EXTENT;
+                (t->cols[c].type && (row[c].type & ~IDB_VAL_EXTENT) != t->cols[c].type))
+                return IDB_ECORRUPT; /* a dynamic (SQL) column takes the ref's own type */
             continue;
         }
         if (idb_row_get_val(&r, &row[c]) != 0)
@@ -236,7 +235,7 @@ int idb_row_get_extent(idb_rd *r, idb_val *v)
     p = idb_rd_str(r, &n);
     if (r->bad || idb_extent_decode(p, n, &e) != 0)
         return IDB_ECORRUPT;
-    v->type = IDB_VAL_EXTENT;
+    v->type = IDB_VAL_EXTENT | (e.text ? IDB_TEXT : IDB_BLOB);
     v->p = p;
     v->len = n;
     return 0;

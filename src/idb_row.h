@@ -43,7 +43,8 @@ enum { IDB_RTAG_NULL = 0, IDB_RTAG_INT = 1, IDB_RTAG_REAL = 2, IDB_RTAG_TEXT = 3
 void idb_row_put_val(idb_buf *b, const idb_val *v);
 /** @return 0 or IDB_ECORRUPT; text/blob point into the reader's input */
 int idb_row_get_val(idb_rd *r, idb_val *v);
-/** A tag-5 value at r: v->type = IDB_VAL_EXTENT, p/len = the ref. @return 0 or IDB_ECORRUPT */
+/** A tag-5 value at r: v->type = IDB_VAL_EXTENT | IDB_TEXT or IDB_BLOB (the ref's text bit),
+ *  p/len = the ref. @return 0 or IDB_ECORRUPT */
 int idb_row_get_extent(idb_rd *r, idb_val *v);
 
 /** Check a full or leading row[0..n) against t: types (a type 0 column takes any), NOT NULL,
