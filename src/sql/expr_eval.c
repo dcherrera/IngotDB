@@ -27,6 +27,12 @@ static int fail(idb_sql_eval *ev, int rc, const char *msg)
     return ev->rc;
 }
 
+void idb_sql_eval_free(idb_sql_eval *ev)
+{
+    free(ev->errbuf);
+    ev->errbuf = NULL;
+}
+
 static int eval_tmp(idb_sql_eval *ev, const idb_sql_bx *e, idb_sql_value *t)
 {
     idb_sql_value_init(t);
@@ -221,8 +227,14 @@ static int eval_function(idb_sql_eval *ev, const idb_sql_bx *e, idb_sql_value *o
         e->func->fn(&c, e->nargs, argv);
         if (c.rc) {
             idb_sql_value_set_null(out);
+            if (c.errfree) { /* ev->rc is 0 here: this error is the first */
+                free(ev->errbuf);
+                ev->errbuf = c.errfree;
+                c.errfree = NULL;
+            }
             fail(ev, c.rc, c.errmsg);
         }
+        free(c.errfree);
     }
     while (i-- > 0)
         idb_sql_value_clear(&vals[i]);

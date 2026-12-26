@@ -3,3 +3,5 @@
 # a deliberate stream change, and run the full differential (make expr-fuzz / expr-real) first.
 fuzz 1 10000 ffed500f8258c77a
 real 1 300000 71abdf8214537c0d
+json 1 20000 4f8fa9b5116d4a86
+each 1 5000 f8f4d27fcd5bf905

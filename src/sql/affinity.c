@@ -95,6 +95,7 @@ int idb_sql_cast(idb_sql_value *v, int aff)
             rc = idb_sql_value_stringify(v);
             if (v->type == IDB_SQL_TEXT)
                 v->type = IDB_SQL_BLOB;
+            v->subtype = 0; /* MemSetTypeFlag clears MEM_Subtype */
         }
         break;
     case IDB_SQL_AFF_NUMERIC:

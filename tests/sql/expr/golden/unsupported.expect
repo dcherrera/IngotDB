@@ -1,7 +1,7 @@
 error@7: unsupported: scalar subqueries	SELECT (SELECT 1)
 error@7: unsupported: COLLATE	SELECT 1 COLLATE BINARY
 error@7: unsupported: row values	SELECT (1, 2)
-error@7: unsupported: -> / ->>	SELECT 1 -> 'a'
+error@7: unsupported: jsonb()	SELECT jsonb('1')
 error@7: unsupported: REGEXP	SELECT 'a' REGEXP 'b'
 error@7: unsupported: MATCH	SELECT 'a' MATCH 'b'
 error@7: unsupported: FILTER	SELECT count(*) FILTER (WHERE 1)
@@ -12,5 +12,5 @@ error@7: unsupported: IN (SELECT ...)	SELECT 1 IN (SELECT 1)
 error@7: unsupported: printf()	SELECT printf('%d', 1)
 error@7: unsupported: date()	SELECT date('now')
 error@7: unsupported: CURRENT_DATE()	SELECT CURRENT_DATE
-error@7: unsupported: json()	SELECT json('1')
+error@7: unsupported: json_pretty()	SELECT json_pretty('1')
 error@7: unsupported: sqrt()	SELECT sqrt(4)

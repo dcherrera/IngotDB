@@ -29,7 +29,7 @@
 #include "sql/num.h"
 #include "sql/value_ops.h"
 
-#define BUILT_PHASE_12A 12
+#define BUILT_PHASE 13 /* Phases 12a and 13 (the JSON arrows) */
 
 void idb_sql_binder_init(idb_sql_binder *b, idb_sql_arena *arena, const char *sql,
                          idb_sql_resolve_fn resolve, void *resolve_user, int allow_agg)
@@ -40,7 +40,7 @@ void idb_sql_binder_init(idb_sql_binder *b, idb_sql_arena *arena, const char *sq
     b->resolve = resolve;
     b->resolve_user = resolve_user;
     b->allow_agg = allow_agg;
-    b->built_phase = BUILT_PHASE_12A;
+    b->built_phase = BUILT_PHASE;
     b->err.offset = -1;
 }
 
@@ -425,10 +425,8 @@ static idb_sql_bx *bind_binary(bind_state *s, const idb_sql_expr *e)
         return bind_andor(s, e);
     if (e->op == IDB_SQL_OP_IS || e->op == IDB_SQL_OP_ISNOT)
         return bind_is(s, e);
-    if (e->op == IDB_SQL_OP_PTR || e->op == IDB_SQL_OP_PTR2) {
-        idb_sql_bind_unsupported(s, IDB_SQL_FEAT_EXPR_JSON_ARROW, e->off);
-        return NULL;
-    }
+    if (e->op == IDB_SQL_OP_PTR || e->op == IDB_SQL_OP_PTR2)
+        return idb_sql_bind_arrow(s, e);
     idb_sql_bx *l = idb_sql_bind_node(s, e->left);
     idb_sql_bx *r = s->abort ? NULL : idb_sql_bind_node(s, e->right);
     if (s->abort || e->op >= sizeof map / sizeof map[0] || !map[e->op].kind)

@@ -66,6 +66,9 @@ SQL_SRC += src/sql/num.c src/sql/fmt_real.c src/sql/value.c src/sql/affinity.c s
            src/sql/value_ops.c src/sql/func.c src/sql/func_core.c src/sql/func_text.c \
            src/sql/func_agg.c src/sql/expr_bind.c src/sql/expr_bind_call.c src/sql/expr_eval.c \
            src/sql/expr_agg.c src/sql/keyenc.c src/sql/table.c
+# JSON functions (spec v2 §21.4, Phase 13).
+SQL_SRC += src/sql/json_blob.c src/sql/json_text.c src/sql/json_render.c src/sql/json_path.c \
+           src/sql/json_cache.c src/sql/json_each.c src/sql/func_json.c
 IDB_SRC += $(SQL_SRC)
 IDB_OBJ := $(addprefix $(B)/,$(IDB_SRC:.c=.o))
 
@@ -85,7 +88,8 @@ LIB_ITS := $(B)/libingotts.a
 
 .PHONY: all lib test bench redproof clean submodule-check fts-tables fts-tables-check fts-oracle \
         sql-oracle sql-golden sql-golden-ast sql-diff sql-redproof fuzz-sql fuzz-sql-driver \
-        expr-oracle expr-diff expr-golden expr-fuzz expr-real expr-redproof
+        expr-oracle expr-diff expr-golden expr-fuzz expr-real expr-redproof json-diff json-redproof \
+        fuzz-sql-json fuzz-sql-json-driver
 .SECONDARY: $(TEST_BINS:=.o) $(TOOL_BINS:=.o) $(B)/tests/bench_idb.o
 .DEFAULT_GOAL := all
 
@@ -185,13 +189,18 @@ sql-diff: $(ORACLE_BIN)
 #   make expr-fuzz EXPR_SEED=1 EXPR_N=100000
 #   make expr-real EXPR_SEED=1 EXPR_N=10000000
 #   make expr-redproof                   every break in tests/sql/expr_redproof.sh fails the test
-EXPR_BENCH_SRC := tests/sql/expr_run.c tests/sql/expr_gen.c tests/sql/expr_stream.c
+EXPR_BENCH_SRC := tests/sql/expr_run.c tests/sql/expr_gen.c tests/sql/expr_stream.c tests/sql/json_gen.c \
+                  tests/sql/json_stream.c
 EXPR_BENCH_OBJ := $(addprefix $(B)/,$(EXPR_BENCH_SRC:.c=.o))
 EXPR_ORACLE := $(B)/tests/sql/expr_oracle
 EXPR_CASES := $(sort $(wildcard tests/sql/expr/*.sql))
-EXPR_CASE_FILES := $(filter-out tests/sql/expr/fixture.sql tests/sql/expr/unsupported.sql,$(EXPR_CASES))
+EXPR_CASE_FILES := $(filter-out tests/sql/expr/fixture.sql tests/sql/expr/json_fixture.sql \
+                   tests/sql/expr/unsupported.sql,$(EXPR_CASES))
 EXPR_SEED ?= 1
 EXPR_N ?= 100000
+JSON_SEED ?= 1
+JSON_N ?= 200000
+JSON_EACH_N ?= 50000
 
 $(B)/tests/test_sql_expr: $(B)/tests/test_sql_expr.o $(EXPR_BENCH_OBJ) $(LIB_IDB) $(LIB_ITS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
@@ -222,6 +231,15 @@ expr-fuzz: $(EXPR_ORACLE)
 
 expr-real: $(EXPR_ORACLE)
 	$(EXPR_ORACLE) real $(EXPR_SEED) $(EXPR_N)
+
+# JSON (Phase 13): random JSON calls and json_each / json_tree scans against the oracle.
+#   make json-diff JSON_SEED=1 JSON_N=200000       make json-redproof
+json-diff: $(EXPR_ORACLE)
+	$(EXPR_ORACLE) json $(JSON_SEED) $(JSON_N)
+	$(EXPR_ORACLE) each $(JSON_SEED) $(JSON_EACH_N)
+
+json-redproof:
+	CFG=$(B) sh tests/sql/json_redproof.sh
 
 # libFuzzer target for the SQL parser (ASan + UBSan). Needs a clang with libFuzzer (Linux clang;
 # on macOS the Homebrew llvm clang). make fuzz-sql FUZZ_SECONDS=1800 runs it for 30 minutes.
@@ -267,6 +285,37 @@ $(DRIVER_BIN): tests/fuzz/fuzz_sql_parse.c tests/fuzz/fuzz_driver.c $(SQL_SRC) $
 fuzz-sql-driver: $(DRIVER_BIN) $(FUZZ_DIR)/seeds/.done
 	$(DRIVER_BIN) $(FUZZ_SEED) $(FUZZ_SECONDS) tests/fuzz/sql.dict \
 	    $(FUZZ_DIR)/seeds/s*
+
+# libFuzzer target for the JSON functions (Phase 13): every JSON function and json_each /
+# json_tree on random documents, paths and values, ASan + UBSan, with the invariants in the
+# target. make fuzz-sql-json FUZZ_SECONDS=1800; fuzz-sql-json-driver is the same without
+# libFuzzer (gcc boxes). Seeds: the string literals of tests/sql/expr/json.sql.
+$(FUZZ_DIR)/fuzz_sql_json: tests/fuzz/fuzz_sql_json.c $(SQL_SRC) $(wildcard src/sql/*.h src/sql/*.def)
+	@mkdir -p $(dir $@)/tmp
+	TMPDIR=$(abspath $(dir $@)tmp) $(FUZZ_CC) $(FUZZ_FLAGS) -o $@ tests/fuzz/fuzz_sql_json.c $(SQL_SRC)
+
+$(FUZZ_DIR)/json_seeds/.done: tests/sql/expr/json.sql
+	@rm -rf $(dir $@) && mkdir -p $(dir $@)
+	@grep -o "'[^']*'" tests/sql/expr/json.sql | sed "s/^'//; s/'$$//" | split -l 1 - $(dir $@)s
+	@touch $@
+
+fuzz-sql-json: $(FUZZ_DIR)/fuzz_sql_json $(FUZZ_DIR)/json_seeds/.done
+	@mkdir -p $(FUZZ_DIR)/json_corpus
+	ASAN_OPTIONS=detect_leaks=1:allocator_may_return_null=1 \
+	LSAN_OPTIONS=suppressions=$(abspath tests/fuzz/lsan.supp) $(FUZZ_DIR)/fuzz_sql_json \
+	    -max_total_time=$(FUZZ_SECONDS) -dict=tests/fuzz/json.dict -max_len=4096 \
+	    -print_final_stats=1 $(FUZZ_DIR)/json_corpus $(FUZZ_DIR)/json_seeds
+
+JSON_DRIVER_BIN := $(FUZZ_DIR)/fuzz_sql_json_driver-$(CONFIG)
+
+$(JSON_DRIVER_BIN): tests/fuzz/fuzz_sql_json.c tests/fuzz/fuzz_driver.c $(SQL_SRC) $(wildcard src/sql/*.h src/sql/*.def)
+	@mkdir -p $(dir $@)
+	$(CC) -std=c11 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+	    -D_DARWIN_C_SOURCE -D_DEFAULT_SOURCE -Iinclude -Isrc -o $@ tests/fuzz/fuzz_driver.c \
+	    tests/fuzz/fuzz_sql_json.c $(SQL_SRC)
+
+fuzz-sql-json-driver: $(JSON_DRIVER_BIN) $(FUZZ_DIR)/json_seeds/.done
+	$(JSON_DRIVER_BIN) $(FUZZ_SEED) $(FUZZ_SECONDS) tests/fuzz/json.dict $(FUZZ_DIR)/json_seeds/s*
 
 clean:
 	rm -rf build

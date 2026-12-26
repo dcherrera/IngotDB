@@ -35,6 +35,7 @@ static void release(idb_sql_value *v)
     v->n = 0;
     v->zero = 0;
     v->numtext = 0;
+    v->subtype = 0;
 }
 
 void idb_sql_value_clear(idb_sql_value *v)
@@ -74,6 +75,7 @@ static int reserve(idb_sql_value *v, int64_t n)
     if (v->own && v->cap > n) {
         v->zero = 0;
         v->numtext = 0;
+        v->subtype = 0;
         return IDB_SQL_OK;
     }
     release(v);
@@ -97,6 +99,7 @@ static int set_bytes(idb_sql_value *v, int type, const void *z, int64_t n)
         v->type = (uint8_t)type;
         v->zero = 0;
         v->numtext = 0;
+        v->subtype = 0;
         return IDB_SQL_OK;
     }
     int rc = reserve(v, n);
@@ -179,8 +182,12 @@ int idb_sql_value_copy(idb_sql_value *dst, const idb_sql_value *src)
 {
     if (dst == src)
         return IDB_SQL_OK;
-    if (src->own && (src->type == IDB_SQL_TEXT || src->type == IDB_SQL_BLOB))
-        return set_bytes(dst, src->type, src->z, src->n);
+    if (src->own && (src->type == IDB_SQL_TEXT || src->type == IDB_SQL_BLOB)) {
+        int rc = set_bytes(dst, src->type, src->z, src->n);
+        if (!rc)
+            dst->subtype = src->subtype;
+        return rc;
+    }
     release(dst);
     *dst = *src;
     dst->own = 0;

@@ -3,7 +3,7 @@
 SELECT (SELECT 1)
 SELECT 1 COLLATE BINARY
 SELECT (1, 2)
-SELECT 1 -> 'a'
+SELECT jsonb('1')
 SELECT 'a' REGEXP 'b'
 SELECT 'a' MATCH 'b'
 SELECT count(*) FILTER (WHERE 1)
@@ -14,5 +14,5 @@ SELECT 1 IN (SELECT 1)
 SELECT printf('%d', 1)
 SELECT date('now')
 SELECT CURRENT_DATE
-SELECT json('1')
+SELECT json_pretty('1')
 SELECT sqrt(4)

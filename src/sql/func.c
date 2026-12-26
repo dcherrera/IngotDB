@@ -11,6 +11,7 @@
  * @todo None
  */
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 #include "sql/func.h"
@@ -57,6 +58,7 @@ const idb_sql_func_def *idb_sql_func_lookup(const char *name, int nargs, int *na
     scan(idb_sql_func_core, idb_sql_func_core_count, name, nargs, &best, &score, &known);
     scan(idb_sql_func_text, idb_sql_func_text_count, name, nargs, &best, &score, &known);
     scan(idb_sql_func_agg, idb_sql_func_agg_count, name, nargs, &best, &score, &known);
+    scan(idb_sql_func_json, idb_sql_func_json_count, name, nargs, &best, &score, &known);
     scan(idb_sql_func_later, idb_sql_func_later_count, name, nargs, &best, &score, &known);
     if (name_known)
         *name_known = known;
@@ -67,6 +69,21 @@ void idb_sql_func_error(idb_sql_func_ctx *c, int rc, const char *msg)
 {
     c->rc = rc;
     c->errmsg = msg;
+}
+
+void idb_sql_func_error_text(idb_sql_func_ctx *c, int rc, const char *msg)
+{
+    size_t n = strlen(msg);
+    char *z = malloc(n + 1);
+
+    if (!z) {
+        idb_sql_func_error(c, IDB_SQL_NOMEM, "out of memory");
+        return;
+    }
+    memcpy(z, msg, n + 1);
+    free(c->errfree);
+    c->errfree = z;
+    idb_sql_func_error(c, rc, z);
 }
 
 const char *idb_sql_func_arg_text(idb_sql_func_ctx *c, idb_sql_value *v)
@@ -142,12 +159,9 @@ const idb_sql_func_def idb_sql_func_later[] = {
     LATER("date"), LATER("time"), LATER("datetime"), LATER("julianday"), /* 12b */
     LATER("unixepoch"), LATER("strftime"), LATER("current_date"), LATER("current_time"),
     LATER("current_timestamp"), LATER("timediff"),
-    LATER("json"), LATER("json_array"), LATER("json_array_insert"),      /* 13, 33b */
-    LATER("json_array_length"), LATER("json_error_position"), LATER("json_extract"),
-    LATER("json_insert"), LATER("json_object"), LATER("json_patch"), LATER("json_pretty"),
-    LATER("json_quote"), LATER("json_remove"), LATER("json_replace"), LATER("json_set"),
-    LATER("json_type"), LATER("json_valid"), LATER("json_group_array"),
-    LATER("json_group_object"), LATER("json_each"), LATER("json_tree"), LATER("jsonb"),
+    LATER("json_array_insert"), LATER("json_error_position"), LATER("json_pretty"), /* 33b */
+    LATER("json_each"), LATER("json_tree"), /* table-valued: the cursor is Phase 13, FROM is 14b */
+    LATER("jsonb"),
     LATER("jsonb_array"), LATER("jsonb_array_insert"), LATER("jsonb_extract"),
     LATER("jsonb_insert"), LATER("jsonb_object"), LATER("jsonb_patch"), LATER("jsonb_remove"),
     LATER("jsonb_replace"), LATER("jsonb_set"), LATER("jsonb_group_array"),

@@ -9,7 +9,7 @@
  * @status Complete for 12a: the core scalars and the seven aggregates. Every other SQLite 3.54.0
  *         built-in is listed without an implementation and refused as "unsupported: name()".
  * @issues None
- * @todo Phase 12b: printf/format and date/time; Phase 13: JSON; Phase 33a: math and the rest.
+ * @todo Phase 12b: printf/format and date/time; Phase 33a: math and the rest.
  */
 #ifndef IDB_SQL_FUNC_H
 #define IDB_SQL_FUNC_H
@@ -51,6 +51,8 @@ typedef struct {
     int64_t total_changes;
     uint64_t (*random64)(void *user); /* NULL: a built-in generator seeded per process */
     void *random_user;
+    void *json_cache;                 /* the statement's JSON parse cache (json_cache.c): freed by
+                                         idb_sql_json_cache_reset when the statement ends */
 } idb_sql_env;
 
 struct idb_sql_func_ctx {
@@ -60,7 +62,8 @@ struct idb_sql_func_ctx {
     idb_sql_env *env;
     void *agg;                       /* aggregate state (idb_sql_func_agg_context) */
     int rc;                          /* IDB_SQL_OK, or the error code */
-    const char *errmsg;              /* static text with rc */
+    const char *errmsg;              /* text with rc: static, or errfree */
+    char *errfree;                   /* malloc'ed errmsg (idb_sql_func_error_text); the caller frees */
 };
 
 /**
@@ -72,6 +75,9 @@ const idb_sql_func_def *idb_sql_func_lookup(const char *name, int nargs, int *na
 
 /** Raise an error from a function (msg static). */
 void idb_sql_func_error(idb_sql_func_ctx *c, int rc, const char *msg);
+
+/** Raise an error whose text is built at run time (msg is copied; out of memory: NOMEM). */
+void idb_sql_func_error_text(idb_sql_func_ctx *c, int rc, const char *msg);
 
 /** argv's text form (idb_sql_value_text); NULL for NULL, or NULL with an out-of-memory error. */
 const char *idb_sql_func_arg_text(idb_sql_func_ctx *c, idb_sql_value *v);
@@ -92,13 +98,15 @@ void idb_sql_func_agg_finish(idb_sql_func_ctx *c);
 /** The built-in pseudo-random source (SQLite's random() has no reproducible sequence). */
 uint64_t idb_sql_func_random64(idb_sql_env *env);
 
-/* Registry tables, one per function file (func_core.c, func_text.c, func_agg.c). */
+/* Registry tables, one per function file (func_core.c, func_text.c, func_agg.c, func_json.c). */
 extern const idb_sql_func_def idb_sql_func_core[];
 extern const int idb_sql_func_core_count;
 extern const idb_sql_func_def idb_sql_func_text[];
 extern const int idb_sql_func_text_count;
 extern const idb_sql_func_def idb_sql_func_agg[];
 extern const int idb_sql_func_agg_count;
+extern const idb_sql_func_def idb_sql_func_json[];
+extern const int idb_sql_func_json_count;
 extern const idb_sql_func_def idb_sql_func_later[];
 extern const int idb_sql_func_later_count;
 
