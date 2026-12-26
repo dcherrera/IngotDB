@@ -25,10 +25,10 @@
 
 #include <stdint.h>
 
+#include "idb_sql.h"
 #include "sql/fmt_real.h"
 
-/* Storage classes: SQLite's SQLITE_INTEGER .. SQLITE_NULL numbers (typeof() order). */
-enum { IDB_SQL_INTEGER = 1, IDB_SQL_FLOAT = 2, IDB_SQL_TEXT = 3, IDB_SQL_BLOB = 4, IDB_SQL_NULL = 5 };
+/* Storage classes IDB_SQL_INTEGER .. IDB_SQL_NULL: SQLite's numbers (idb_sql.h). */
 
 /** SQLITE_MAX_LENGTH: the largest TEXT or BLOB, in bytes. */
 #define IDB_SQL_MAX_LENGTH 1000000000

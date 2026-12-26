@@ -3,7 +3,7 @@
 /**
  * @file vdbe_explain.c
  * @brief The program listing (vdbe.h): one line per op, "addr opcode p1 p2 p3 p4 p5", for
- *        idb_sql_explain and the tests that check a program's shape.
+ *        idb_sql_prep_explain and the tests that check a program's shape.
  *
  * @status Complete.
  * @issues None

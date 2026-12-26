@@ -79,6 +79,8 @@ SQL_SRC += src/sql/json_blob.c src/sql/json_text.c src/sql/json_render.c src/sql
 VM_SRC := src/sql/vdbe.c src/sql/vdbe_cursor.c src/sql/vdbe_sort.c src/sql/vdbe_explain.c \
           src/sql/tabinfo.c src/sql/codegen.c src/sql/codegen_expr.c src/sql/codegen_select.c \
           src/sql/codegen_dml.c src/sql/plan.c src/sql/stmt.c
+# Phase 18: the public SQL API (include/idb_sql.h)
+VM_SRC += src/sql/api.c src/sql/api_util.c
 IDB_SRC += $(SQL_SRC) $(VM_SRC)
 # What the SQL fuzz targets link: the SQL sources without the two that call into v1 storage.
 FUZZ_SQL_SRC := $(filter-out src/sql/table.c src/sql/keyenc.c,$(SQL_SRC))
@@ -90,7 +92,7 @@ TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_
          test_idb_blob test_idb_compact test_idb_its_io test_cli \
          test_sql_tok test_sql_parse test_sql_features test_sql_golden test_sql_expr test_sql_value \
          test_sql_keyenc test_sql_table \
-         test_sql_date test_sql_vdbe test_sql_stmt
+         test_sql_date test_sql_vdbe test_sql_stmt test_sql_api
 TEST_BINS := $(addprefix $(B)/tests/,$(TESTS))
 # Test tools: built with the tests, not run by make test.
 TOOLS := sql/sqlparse sql/sqlrun
@@ -468,6 +470,7 @@ difftest: $(DIFF_BIN) $(TABLE_ORACLE) $(VM_ORACLE)
 	$(RUN) $(TABLE_ORACLE)
 	$(RUN) $(VM_ORACLE)
 	$(MAKE) --no-print-directory cli-sqlite-test
+	$(MAKE) --no-print-directory compattest
 
 -include $(DIFF_OBJ:.o=.d) $(B)/oracle/test_sql_table_oracle.d $(B)/oracle/test_sql_vm_oracle.d
 
@@ -549,3 +552,40 @@ $(FUZZ_FN:%=$(FUZZ_DIR)/fuzz_sql_%_driver-$(CONFIG)): $(FUZZ_DIR)/fuzz_sql_%_dri
 $(FUZZ_FN:%=fuzz-sql-%-driver): fuzz-sql-%-driver: $(FUZZ_DIR)/fuzz_sql_%_driver-$(CONFIG) \
         $(FUZZ_DIR)/seeds-%/.done
 	$< $(FUZZ_SEED) $(FUZZ_SECONDS) tests/fuzz/sql.dict $(FUZZ_DIR)/seeds-$*/s*
+
+# ---- the public SQL API and the compat header (Phase 18, spec v2 §23.8) ----------------------
+# tests/compat/compat_calls.c uses sqlite3.h names; built against the oracle and against
+# idb_sqlite_compat.h + libingotdb, the two transcripts must be identical.
+#   make compattest         make compat-redproof
+COMPAT_IDB := $(B)/tests/compat/compat_calls
+COMPAT_ORA := $(B)/tests/compat/compat_calls_oracle
+
+$(B)/tests/compat/compat_calls_oracle.o: tests/compat/compat_calls.c $(ORACLE_DIR)/sqlite3.c
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) $(IDB_WARN) -DCOMPAT_ORACLE -isystem $(ORACLE_DIR) -c -o $@ $<
+
+$(COMPAT_ORA): $(B)/tests/compat/compat_calls_oracle.o $(B)/oracle/sqlite3.o
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+.PHONY: compattest
+compattest: $(COMPAT_IDB) $(COMPAT_ORA)
+	sh tests/compat/run_compat.sh $(COMPAT_ORA) $(COMPAT_IDB) $(TEST_TMP)/compat "$(RUN)"
+
+# Every mutant in tests/compat/redproof.sh must fail compattest or test_sql_api.
+.PHONY: compat-redproof
+compat-redproof:
+	CC="$(CC)" sh tests/compat/redproof.sh
+
+-include $(B)/tests/compat/compat_calls.d $(B)/tests/compat/compat_calls_oracle.d
+
+# A store's own sources compiled unchanged against the compat header (git at STORE_REV of the
+# checkout STORE; nothing of it is kept here). STORE_CFLAGS: the store's compile flags.
+#   make compile-store STORE=<checkout> STORE_REV=<rev> STORE_FILES="src/a.c src/b.c"
+STORE_REV ?= HEAD
+STORE_CFLAGS ?= -std=c11 -D_DEFAULT_SOURCE -O2 -Wall -Wextra -Werror -pedantic -Wshadow \
+                -Wstrict-prototypes -Wformat=2
+.PHONY: compile-store
+compile-store: $(LIB_IDB)
+	@test -n "$(STORE)" -a -n "$(STORE_FILES)" || { echo "make compile-store STORE=<checkout> STORE_FILES=..." >&2; exit 2; }
+	sh tests/compat/compile_store.sh "$(STORE)" "$(STORE_REV)" build/compat-store/$(CONFIG) $(LIB_IDB) \
+	    "$(CC) $(STORE_CFLAGS)" $(STORE_FILES)

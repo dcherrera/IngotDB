@@ -76,8 +76,8 @@ void er_vm_free(er_vm *vm)
 
 int er_vm_load(er_vm *vm, const char *sql, char *err, size_t errcap)
 {
-    if (idb_sql_exec(vm->c, sql) != IDB_VM_OK) {
-        snprintf(err, errcap, "%s", idb_sql_errmsg(vm->c));
+    if (idb_sql_conn_exec(vm->c, sql) != IDB_VM_OK) {
+        snprintf(err, errcap, "%s", idb_sql_conn_errmsg(vm->c));
         return -1;
     }
     return 0;
@@ -94,8 +94,8 @@ static void sink_schema(void *user, const er_table *t)
     for (int i = 0; i < t->ncols; i++)
         er_buf_printf(&b, "%s\"%s\" %s", i ? ", " : "", t->name[i], t->type[i]);
     er_buf_printf(&b, ")");
-    if (idb_sql_exec(vm->c, b.z) != IDB_VM_OK)
-        fprintf(stderr, "expr_vm: %s: %s\n", b.z, idb_sql_errmsg(vm->c));
+    if (idb_sql_conn_exec(vm->c, b.z) != IDB_VM_OK)
+        fprintf(stderr, "expr_vm: %s: %s\n", b.z, idb_sql_conn_errmsg(vm->c));
     er_buf_free(&b);
 }
 
@@ -112,10 +112,10 @@ static void sink_row(void *user, const er_table *t, const idb_sql_value *raw)
     if (idb_sql_prepare(vm->c, b.z, -1, &s, NULL) == IDB_VM_OK && s) {
         for (int i = 0; i < t->ncols; i++)
             idb_sql_bind(s, i + 1, &raw[i]);
-        if (idb_sql_step(s) != IDB_VM_DONE)
-            fprintf(stderr, "expr_vm: insert: %s\n", idb_sql_errmsg(vm->c));
+        if (idb_sql_prep_step(s) != IDB_VM_DONE)
+            fprintf(stderr, "expr_vm: insert: %s\n", idb_sql_conn_errmsg(vm->c));
     }
-    idb_sql_finalize(s);
+    idb_sql_prep_finalize(s);
     er_buf_free(&b);
 }
 
@@ -144,15 +144,15 @@ void er_run_vm(er_vm *vm, const char *sql, const idb_sql_value *params, int npar
 
     er_buf_reset(out);
     if (idb_sql_prepare(vm->c, sql, -1, &s, NULL) != IDB_VM_OK || !s) {
-        er_buf_printf(out, "error@%d: %s", idb_sql_error_offset(vm->c), idb_sql_errmsg(vm->c));
+        er_buf_printf(out, "error@%d: %s", idb_sql_error_offset(vm->c), idb_sql_conn_errmsg(vm->c));
         return;
     }
     for (int i = 0; i < nparams && i < idb_sql_bind_count(s); i++)
         idb_sql_bind(s, i + 1, &params[i]);
     er_buf_add(out, "ok", 2);
-    while ((rc = idb_sql_step(s)) == IDB_VM_ROW) {
+    while ((rc = idb_sql_prep_step(s)) == IDB_VM_ROW) {
         er_buf_add(out, "[", 1);
-        for (int i = 0; i < idb_sql_column_count(s); i++) {
+        for (int i = 0; i < idb_sql_prep_column_count(s); i++) {
             if (i)
                 er_buf_add(out, ",", 1);
             er_buf_value(out, idb_sql_column_value(s, i));
@@ -160,6 +160,6 @@ void er_run_vm(er_vm *vm, const char *sql, const idb_sql_value *params, int npar
         er_buf_add(out, "]", 1);
     }
     if (rc != IDB_VM_DONE)
-        er_buf_printf(out, " error: %s", idb_sql_errmsg(vm->c));
-    idb_sql_finalize(s);
+        er_buf_printf(out, " error: %s", idb_sql_conn_errmsg(vm->c));
+    idb_sql_prep_finalize(s);
 }
