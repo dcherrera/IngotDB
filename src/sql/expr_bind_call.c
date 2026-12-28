@@ -230,11 +230,11 @@ idb_sql_bx *idb_sql_bind_like(bind_state *s, const idb_sql_expr *e)
 
     if (strcmp(w, "REGEXP") == 0)
         return idb_sql_bind_unsupported(s, IDB_SQL_FEAT_EXPR_REGEXP, e->off), NULL;
-    if (strcmp(w, "MATCH") == 0)
-        return idb_sql_bind_unsupported(s, IDB_SQL_FEAT_EXPR_MATCH, e->off), NULL;
-    if (idb_sql_bind_unsupported(s, strcmp(w, "GLOB") == 0 ? IDB_SQL_FEAT_EXPR_GLOB
-                                                            : IDB_SQL_FEAT_EXPR_LIKE, e->off) ||
-        (e->third && idb_sql_bind_unsupported(s, IDB_SQL_FEAT_EXPR_ESCAPE, e->off)))
+    /* x MATCH y is match(y, x): an fts5 constraint (codegen_fts.c) or, anywhere else, an error */
+    int match = strcmp(w, "MATCH") == 0;
+    if (!match && (idb_sql_bind_unsupported(s, strcmp(w, "GLOB") == 0 ? IDB_SQL_FEAT_EXPR_GLOB
+                                                                        : IDB_SQL_FEAT_EXPR_LIKE, e->off) ||
+                   (e->third && idb_sql_bind_unsupported(s, IDB_SQL_FEAT_EXPR_ESCAPE, e->off))))
         return NULL;
     if ((e->flags & IDB_SQL_F_NEGATED) && s->b->err.code) { /* the NOT node, visited first */
         s->abort = 1;

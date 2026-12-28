@@ -45,6 +45,9 @@ typedef struct {
     int has_check;              /* a CHECK constraint (enforced from Phase 16) */
     int nidx;                   /* indexes in creation order */
     idb_sql_idxinfo *idx;
+    /* an fts5 table (fts_sql.h): its options; cols then has two more entries, the hidden
+     * columns named like the table (slot ncols) and rank (slot ncols + 1) */
+    const struct idb_fts_config_s *fts;
 } idb_sql_tabinfo;
 
 /**
@@ -59,7 +62,8 @@ int idb_sql_tabinfo_load(idb_txn *t, idb_sql_arena *a, const char *name, idb_sql
 void idb_sql_tabinfo_free(idb_sql_tabinfo *ti);
 
 /** The declared column with this name (ASCII case-insensitive), -1 = the rowid (rowid / oid /
- *  _rowid_ when no column has the name), -2 = none. */
+ *  _rowid_ when no column has the name), -2 = none. An fts5 table's hidden columns come after
+ *  its declared ones (slots ncols and ncols + 1). */
 int idb_sql_tabinfo_column(const idb_sql_tabinfo *ti, const char *name);
 
 /** ASCII case-insensitive equality (SQLite's sqlite3StrICmp). */

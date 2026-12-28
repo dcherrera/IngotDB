@@ -99,7 +99,7 @@ static void test_library(void)
 {
     CHECK(strcmp(sqlite3_libversion(), "0.1.0") == 0);
     CHECK_EQ_INT(sqlite3_libversion_number(), IDB_VERSION_MAJOR * 1000000 + IDB_VERSION_MINOR * 1000);
-    CHECK_EQ_INT(sqlite3_compileoption_used("ENABLE_FTS5"), 0); /* until the text index lands */
+    CHECK_EQ_INT(sqlite3_compileoption_used("ENABLE_FTS5"), 1); /* the text index (Phase 19b) */
     CHECK_EQ_INT(sqlite3_compileoption_used("SQLITE_OMIT_LOAD_EXTENSION"), 1);
     CHECK_EQ_INT(sqlite3_threadsafe(), 1);
 }

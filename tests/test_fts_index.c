@@ -154,7 +154,7 @@ static void test_index(const char *dir)
     CHECK(idb_fts_totals(f, &nrow, tot) == 0 && nrow == 0 && tot[0] == 0);
     npos = 0;
     CHECK(idb_fts_postings(f, count_post, &npos) == 0 && npos == 0);
-    CHECK(idb_fts_content_max(f, &max) == 0 && max == 0);
+    CHECK(idb_fts_content_max(f, &max) == 0 && max == 7); /* content stays (FTS5) */
 
     /* query errors (SQLite 3.54.0's messages) */
     static const char *const bad[][2] = {

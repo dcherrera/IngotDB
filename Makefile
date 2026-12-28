@@ -82,7 +82,8 @@ VM_SRC := src/sql/vdbe.c src/sql/vdbe_cursor.c src/sql/vdbe_sort.c src/sql/vdbe_
           src/sql/tabinfo.c src/sql/codegen.c src/sql/codegen_expr.c src/sql/codegen_select.c \
           src/sql/codegen_dml.c src/sql/plan.c src/sql/stmt.c \
           src/sql/codegen_where.c src/sql/codegen_from.c src/sql/codegen_subq.c src/sql/codegen_agg.c \
-          src/sql/codegen_compound.c
+          src/sql/codegen_compound.c \
+          src/sql/vtab_fts.c src/sql/codegen_fts.c src/sql/vdbe_fts.c
 # Phase 18: the public SQL API (include/idb_sql.h)
 VM_SRC += src/sql/api.c src/sql/api_util.c
 IDB_SRC += $(SQL_SRC) $(VM_SRC)
@@ -106,10 +107,10 @@ TEST_TMP := build/test-tmp
 LIB_IDB := $(B)/libingotdb.a
 LIB_ITS := $(B)/libingotts.a
 
-.PHONY: all lib test bench redproof clean submodule-check fts-tables fts-tables-check fts-oracle fts-query-oracle fts-query-redproof \
+.PHONY: all lib test bench redproof clean submodule-check fts-tables fts-tables-check fts-oracle fts-query-oracle fts-query-redproof fts-sql-oracle fts-sql-redproof \
         sql-oracle sql-golden sql-golden-ast sql-diff sql-redproof fuzz-sql fuzz-sql-driver \
         expr-oracle expr-diff expr-golden expr-fuzz expr-real expr-date expr-printf expr-redproof \
-        json-diff json-redproof fuzz-sql-json fuzz-sql-json-driver
+        json-diff json-redproof fuzz-sql-json fuzz-sql-json-driver fuzz-fts fuzz-fts-driver
 .SECONDARY: $(TEST_BINS:=.o) $(TOOL_BINS:=.o) $(B)/tests/bench_idb.o
 .DEFAULT_GOAL := all
 
@@ -234,10 +235,10 @@ $(B)/tests/test_sql_expr: $(B)/tests/test_sql_expr.o $(EXPR_BENCH_OBJ) $(LIB_IDB
 $(B)/tests/test_sql_date: $(B)/tests/test_sql_date.o $(EXPR_BENCH_OBJ) $(LIB_IDB) $(LIB_ITS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-$(EXPR_ORACLE): tests/sql/expr_oracle.c $(EXPR_BENCH_OBJ) $(B)/oracle/sqlite3_parser.o $(LIB_IDB)
+$(EXPR_ORACLE): tests/sql/expr_oracle.c $(EXPR_BENCH_OBJ) $(B)/oracle/sqlite3_parser.o $(LIB_IDB) $(LIB_ITS)
 	@mkdir -p $(dir $@)
 	$(CC) $(BASE_CFLAGS) $(ITS_WARN) $(CPPFLAGS_ALL) -Itests -I$(ORACLE_DIR) -o $@ $< \
-	    $(EXPR_BENCH_OBJ) $(B)/oracle/sqlite3_parser.o $(LIB_IDB) $(LDFLAGS) $(LDLIBS)
+	    $(EXPR_BENCH_OBJ) $(B)/oracle/sqlite3_parser.o $(LIB_IDB) $(LIB_ITS) $(LDFLAGS) $(LDLIBS)
 
 expr-oracle: $(EXPR_ORACLE)
 
@@ -353,6 +354,43 @@ $(JSON_DRIVER_BIN): tests/fuzz/fuzz_sql_json.c tests/fuzz/fuzz_driver.c $(FUZZ_S
 fuzz-sql-json-driver: $(JSON_DRIVER_BIN) $(FUZZ_DIR)/json_seeds/.done
 	$(JSON_DRIVER_BIN) $(FUZZ_SEED) $(FUZZ_SECONDS) tests/fuzz/json.dict $(FUZZ_DIR)/json_seeds/s*
 
+# libFuzzer target for the MATCH language (Phase 19b): random queries parsed and run over a
+# small text index with bm25 (tests/fuzz/fuzz_fts_query.c), ASan + UBSan. It links the whole
+# library (the index lives in a store). make fuzz-fts FUZZ_SECONDS=1800; fuzz-fts-driver is the
+# same without libFuzzer (gcc boxes). Seeds: tests/fuzz/fts_query.dict's entries.
+FTS_FUZZ_SRC := $(IDB_SRC) $(addprefix $(ITS_DIR)/,$(ITS_SRC))
+
+$(FUZZ_DIR)/fuzz_fts_query: tests/fuzz/fuzz_fts_query.c $(FTS_FUZZ_SRC) | submodule-check
+	@mkdir -p $(dir $@)/tmp
+	TMPDIR=$(abspath $(dir $@)tmp) $(FUZZ_CC) $(FUZZ_FLAGS) -I$(ITS_ROOT) -o $@ tests/fuzz/fuzz_fts_query.c \
+	    $(FTS_FUZZ_SRC) -lm -lpthread
+
+$(FUZZ_DIR)/fts_seeds/.done: tests/fuzz/fts_query.dict
+	@rm -rf $(dir $@) && mkdir -p $(dir $@)
+	@grep -v '^#' tests/fuzz/fts_query.dict | sed 's/^"//; s/"$$//; s/^/x/' | split -l 1 - $(dir $@)s
+	@touch $@
+
+fuzz-fts: $(FUZZ_DIR)/fuzz_fts_query $(FUZZ_DIR)/fts_seeds/.done
+	@mkdir -p $(FUZZ_DIR)/fts_corpus $(FUZZ_DIR)/tmp
+	TMPDIR=$(abspath $(FUZZ_DIR)/tmp) ASAN_OPTIONS=detect_leaks=1:allocator_may_return_null=1 \
+	LSAN_OPTIONS=suppressions=$(abspath tests/fuzz/lsan.supp) $(FUZZ_DIR)/fuzz_fts_query \
+	    -max_total_time=$(FUZZ_SECONDS) -dict=tests/fuzz/fts_query.dict -max_len=512 \
+	    -print_final_stats=1 $(FUZZ_DIR)/fts_corpus $(FUZZ_DIR)/fts_seeds
+
+FTS_DRIVER_BIN := $(FUZZ_DIR)/fuzz_fts_driver-$(CONFIG)
+FUZZ_DRIVER_SAN ?= -fsanitize=address,undefined
+
+$(FTS_DRIVER_BIN): tests/fuzz/fuzz_fts_query.c tests/fuzz/fuzz_driver.c $(FTS_FUZZ_SRC) | submodule-check
+	@mkdir -p $(dir $@)
+	$(CC) -std=c11 -g -O1 $(FUZZ_DRIVER_SAN) -fno-sanitize-recover=all -fno-omit-frame-pointer \
+	    -D_DARWIN_C_SOURCE -D_DEFAULT_SOURCE -Iinclude -Isrc -I$(ITS_ROOT) -o $@ tests/fuzz/fuzz_driver.c \
+	    tests/fuzz/fuzz_fts_query.c $(FTS_FUZZ_SRC) -lm -lpthread
+
+fuzz-fts-driver: $(FTS_DRIVER_BIN) $(FUZZ_DIR)/fts_seeds/.done
+	@mkdir -p $(FUZZ_DIR)/tmp
+	TMPDIR=$(abspath $(FUZZ_DIR)/tmp) $(FTS_DRIVER_BIN) $(FUZZ_SEED) $(FUZZ_SECONDS) tests/fuzz/fts_query.dict \
+	    $(FUZZ_DIR)/fts_seeds/s*
+
 clean:
 	rm -rf build
 
@@ -416,6 +454,24 @@ $(FTS_QUERY_ORACLE): $(B)/oracle/test_fts_index_oracle.o $(B)/oracle/fts_oracle_
 
 fts-query-oracle: $(FTS_QUERY_ORACLE)
 	$(RUN) $(FTS_QUERY_ORACLE) --seed $(FTS_SEED) --rounds $(FTS_ROUNDS)
+
+# fts5 tables through SQL vs SQLite 3.54.0 (Phase 19b). make fts-sql-oracle FTS_SEED=1 FTS_SQL_ROUNDS=100
+FTS_SQL_ORACLE := $(B)/oracle/test_fts_sql_oracle
+FTS_SQL_ROUNDS ?= 100
+
+$(B)/oracle/test_fts_sql_oracle.o: tests/oracle/test_fts_sql_oracle.c | submodule-check
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) $(IDB_WARN) $(CPPFLAGS_ALL) -Itests -I$(ORACLE_DIR) -DIDB_TEST_TMPDIR='"$(TEST_TMP)"' -c -o $@ $<
+
+$(FTS_SQL_ORACLE): $(B)/oracle/test_fts_sql_oracle.o $(B)/oracle/fts_oracle_shim.o $(LIB_IDB) $(LIB_ITS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+fts-sql-oracle: $(FTS_SQL_ORACLE)
+	$(RUN) $(FTS_SQL_ORACLE) --seed $(FTS_SEED) --rounds $(FTS_SQL_ROUNDS)
+
+# Every break in tests/oracle/fts_sql_redproof.sh must fail fts-sql-oracle.
+fts-sql-redproof: $(FTS_SQL_ORACLE)
+	CFG=$(B) sh tests/oracle/fts_sql_redproof.sh
 
 # Every break in tests/oracle/fts_index_redproof.sh must fail fts-query-oracle.
 fts-query-redproof: $(FTS_QUERY_ORACLE)

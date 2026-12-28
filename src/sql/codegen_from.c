@@ -238,6 +238,10 @@ int idb_cg_from(idb_cg *g, const idb_sql_src *from)
                 s->name = alias ? alias : ti->name;
                 g->p->curs[s->cur].table = ti->name;
                 g->p->curs[s->cur].ncols = ti->ncols + 1;
+                if (ti->fts) { /* an fts5 table: its own cursor (vdbe_fts.c) */
+                    g->p->curs[s->cur].kind = IDB_VC_FTS;
+                    g->p->curs[s->cur].fts = ti->fts;
+                }
                 idb_cg_op(g, IDB_OP_OpenRead, s->cur, 0, 0);
             }
         }

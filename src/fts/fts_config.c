@@ -492,6 +492,8 @@ int idb_fts_config_parse(const char *name, int nargs, const char *const *args, i
         if (!out->content_rowid)
             rc = IDB_ENOMEM;
     }
+    if (rc == 0 && out->ncol > IDB_FTS_MAX_COLS)
+        unsupported(&s, "more than 64 fts5 columns");
     if (rc == 0)
         rc = check_tokenizer(&s);
     if (rc == 0 && s.unsupported)

@@ -484,8 +484,8 @@ m fts_content_int_order src/fts/fts_index.c test_fts_index \
 	's/                u |= (uint64_t)a\[i + (size_t)k\] << (8 \* k);/                u |= (uint64_t)a[i + (size_t)k] << (8 * (7 - k));/'
 m fts_content_len src/fts/fts_index.c test_fts_index \
 	's/            v->len = (size_t)len;/            v->len = (size_t)len - (len > 0);/'
-m fts_delete_all_content src/fts/fts_index.c test_fts_index \
-	's/    if (rc == 0 \&\& !f->cfg->external)$/    if (rc == 0 \&\& f->cfg->external)/'
+m fts_delete_all_totals src/fts/fts_index.c test_fts_index \
+	's/        rc = clear_table(f, f->stat, 1);/        rc = 0;/'
 m fts_config_prefix_names src/fts/fts_config.c test_fts_index \
 	's/    if (nieq("content", cmd, n)) {/    if (n == 7 \&\& nieq("content", cmd, n)) {/'
 m fts_unterminated src/fts/fts_parse.c test_fts_index \

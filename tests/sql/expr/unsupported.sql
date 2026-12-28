@@ -5,7 +5,6 @@ SELECT 1 COLLATE BINARY
 SELECT (1, 2)
 SELECT jsonb('1')
 SELECT 'a' REGEXP 'b'
-SELECT 'a' MATCH 'b'
 SELECT count(*) FILTER (WHERE 1)
 SELECT row_number() OVER ()
 SELECT group_concat(1 ORDER BY 1)

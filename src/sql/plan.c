@@ -159,6 +159,10 @@ void idb_plan_choose(idb_cg *g, const idb_cg_src *s, const idb_sql_bx *const *co
     const term *lo, *hi, *x;
     int best = -1, best_eq = -1, best_range = 0, best_unique_all = 0;
 
+    if (s->kind == IDB_CG_SRC_TABLE && s->ti->fts) {
+        idb_plan_fts_choose(g, s, conj, nterm, avail, pl);
+        return;
+    }
     memset(pl, 0, sizeof *pl);
     pl->kind = s->kind == IDB_CG_SRC_ROWS ? IDB_PLAN_ROWS : IDB_PLAN_SCAN;
     if (!nterm || (g->flags & IDB_SQL_PLAN_SCAN) || s->kind != IDB_CG_SRC_TABLE)
@@ -234,6 +238,8 @@ void idb_plan_choose(idb_cg *g, const idb_cg_src *s, const idb_sql_bx *const *co
 int idb_plan_rank(const idb_plan *pl)
 {
     switch (pl->kind) {
+    case IDB_PLAN_FTS:
+        return idb_plan_fts_rank(pl);
     case IDB_PLAN_ROWID_EQ:
         return 6 << 8;
     case IDB_PLAN_INDEX:
@@ -262,6 +268,10 @@ void idb_plan_begin(idb_cg *g, const idb_cg_src *s, const idb_plan *pl, int done
     idb_vcursor_def *c = &g->p->curs[s->cur];
     int hi = 0, nhi = 0;
 
+    if (pl->kind == IDB_PLAN_FTS) {
+        idb_plan_fts_begin(g, s, pl, done, next, body);
+        return;
+    }
     *next = idb_cg_label(g);
     *body = idb_cg_label(g);
     if (pl->kind == IDB_PLAN_ROWS) {
@@ -359,6 +369,8 @@ int idb_plan_orders(idb_cg *g, const idb_cg_src *s, idb_plan *pl, const idb_sql_
     int dir = -1, pos;
     const idb_sql_idxinfo *ix = pl->kind == IDB_PLAN_INDEX ? pl->index : NULL;
 
+    if (pl->kind == IDB_PLAN_FTS)
+        return n > 0 && idb_plan_fts_orders(g, s, pl, keyx, n, desc);
     if (n <= 0 || (g->flags & IDB_SQL_PLAN_SCAN) || s->kind != IDB_CG_SRC_TABLE)
         return 0;
     for (int i = 0; i < n; i++) {
@@ -422,6 +434,10 @@ void idb_plan_describe(idb_cg *g, const idb_cg_src *s, const idb_plan *pl, const
         if (s && s->kind == IDB_CG_SRC_TABLE && strcmp(tn, t) != 0)
             snprintf(as, sizeof as, " AS %s", t);
         switch (pl->kind) {
+        case IDB_PLAN_FTS:
+            idb_plan_fts_describe(s, pl, line + n, sizeof line - n);
+            n += strlen(line + n);
+            break;
         case IDB_PLAN_ROWID_EQ:
             n += (size_t)snprintf(line + n, sizeof line - n, "SEARCH %s%s USING INTEGER PRIMARY KEY (rowid=?)", tn, as);
             break;

@@ -35,3 +35,6 @@ SELECT (coalesce(nosuch(1)) IN (iif(-0.0, lower('a')))) - nosuch2()
 SELECT nosuch(1) + (1 IS NOT NULL) + nosuch2()
 SELECT nosuch(1) + (1 IS TRUE) + nosuch2()
 SELECT nosuch(1) + (x IS TRUE)
+SELECT 'a' MATCH 'b'
+SELECT bm25(1)
+SELECT match('a', 'b')

@@ -17,6 +17,7 @@
 #include "idb_internal.h"
 #include "idb_key.h"
 #include "sql/affinity.h"
+#include "sql/fts_sql.h"
 #include "sql/table.h"
 
 int idb_sql_ieq(const char *a, const char *b)
@@ -36,7 +37,7 @@ int idb_sql_ieq(const char *a, const char *b)
 
 int idb_sql_tabinfo_column(const idb_sql_tabinfo *ti, const char *name)
 {
-    for (int j = 0; j < ti->ncols; j++) {
+    for (int j = 0; j < ti->ncols + (ti->fts ? 2 : 0); j++) {
         if (idb_sql_ieq(ti->cols[j].name, name))
             return j;
     }
@@ -87,6 +88,12 @@ int idb_sql_tabinfo_load(idb_txn *t, idb_sql_arena *a, const char *name, idb_sql
     if (!out->parsed)
         return IDB_ENOMEM;
     rc = idb_sql_parse(st->sql, -1, &o, out->parsed, &e);
+    if (rc == IDB_SQL_OK && out->parsed->stmt && out->parsed->stmt->kind == IDB_SQL_STMT_CREATE_VTAB) {
+        rc = idb_sql_fts_tabinfo(a, out->parsed, st->name, out);
+        if (rc)
+            idb_sql_tabinfo_free(out);
+        return rc;
+    }
     if (rc != IDB_SQL_OK || !out->parsed->stmt || out->parsed->stmt->kind != IDB_SQL_STMT_CREATE_TABLE) {
         idb_sql_tabinfo_free(out);
         return rc == IDB_SQL_NOMEM ? IDB_ENOMEM : IDB_ECORRUPT;

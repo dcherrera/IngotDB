@@ -106,7 +106,7 @@ uint64_t idb_sql_schema_cookie(const idb_txn *t)
  * The stored text: prefix + the statement from its object name token to its last token
  * (SQLite's sNameToken .. last token). kind: TK_TABLE or TK_INDEX.
  */
-static char *stored_text(const char *sql, idb_sql_span span, int kind, const char *prefix)
+char *idb_sql_stored_text(const char *sql, idb_sql_span span, int kind, const char *prefix)
 {
     const unsigned char *z = (const unsigned char *)sql + span.off;
     int type[8], ntok = 0, i = 0, t;
@@ -377,7 +377,7 @@ static int create_table(idb_txn *t, const idb_sql_parsed *p, char *msg, size_t c
         return IDB_ENOMEM;
     *b = (tbuild){.ct = ct, .ipk = -1, .msg = msg, .cap = cap};
     rc = table_constraints(b);
-    text = rc ? NULL : stored_text(p->sql, p->stmt->text, TK_TABLE, "CREATE TABLE ");
+    text = rc ? NULL : idb_sql_stored_text(p->sql, p->stmt->text, TK_TABLE, "CREATE TABLE ");
     if (rc == 0)
         rc = text ? install_table(t, b, text) : IDB_ENOMEM;
     free(text);
@@ -509,7 +509,7 @@ static int create_index(idb_txn *t, const idb_sql_parsed *p, char *msg, size_t c
         if (ipk >= 0 && sc[c] == ipk + 1)
             sc[c] = 0; /* the INTEGER PRIMARY KEY column holds NULL: its entries use the rowid */
     }
-    text = stored_text(p->sql, p->stmt->text, TK_INDEX,
+    text = idb_sql_stored_text(p->sql, p->stmt->text, TK_INDEX,
                        ci->unique ? "CREATE UNIQUE INDEX " : "CREATE INDEX ");
     rc = text ? idb_txn_schema_edit(t, &s) : IDB_ENOMEM;
     if (rc == 0) {

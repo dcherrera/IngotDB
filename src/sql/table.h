@@ -29,6 +29,7 @@
 #include <stdint.h>
 
 #include "ingotdb.h"
+#include "sql/ast.h"
 
 /** Run one CREATE TABLE statement in write transaction t. IF NOT EXISTS on an existing table is
  *  0 and changes nothing. @return 0, IDB_EEXIST ("table x already exists"), IDB_ESCHEMA (a bad
@@ -50,6 +51,11 @@ int idb_sql_rowid_new(idb_txn *t, const char *table, int64_t *rowid);
  *  implicit index; *npk 0 = none). pk holds IDB_KEY_MAXCOLS. @return 0, IDB_ENOTFOUND,
  *  IDB_EARG (not a SQL table), IDB_ECORRUPT or IDB_ENOMEM */
 int idb_sql_table_keys(const idb_txn *t, const char *table, int *ipk, int *pk, int *npk);
+
+/** The text SQLite stores for a CREATE statement: prefix + the statement from its object name
+ *  token to its last token (kind TK_TABLE or TK_INDEX; CREATE VIRTUAL TABLE uses TK_TABLE).
+ *  malloc'ed, NULL = out of memory or no name. */
+char *idb_sql_stored_text(const char *sql, idb_sql_span span, int kind, const char *prefix);
 
 /** The schema cookie t sees: changes whenever the schema t sees changes (a commit by anyone, a
  *  DDL or a rollback in t), so a prepared statement re-prepares when it differs. */
