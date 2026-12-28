@@ -178,7 +178,7 @@ static int advance(idb_vm *vm, idb_vcursor *k)
     return r;
 }
 
-static int start_scan(idb_vm *vm, int c, const idb_val *lo, int nlo)
+static int start_scan(idb_vm *vm, int c, const idb_val *lo, int nlo, uint32_t flags)
 {
     const idb_vcursor_def *d = &vm->prog->curs[c];
     idb_vcursor *k = &vm->cur[c];
@@ -192,6 +192,7 @@ static int start_scan(idb_vm *vm, int c, const idb_val *lo, int nlo)
     r.index = d->index;
     r.lo = nlo ? lo : NULL;
     r.nlo = nlo;
+    r.flags = flags;
     rc = idb_scan(vm->txn, &r, &k->it);
     if (rc)
         return idb_vm_storage_error(vm, rc);
@@ -203,7 +204,7 @@ int idb_vc_rewind(idb_vm *vm, int c, int *empty)
     int r;
 
     *empty = 1;
-    if (start_scan(vm, c, NULL, 0))
+    if (start_scan(vm, c, NULL, 0, 0))
         return vm->rc;
     r = advance(vm, &vm->cur[c]);
     if (r < 0)
@@ -312,7 +313,27 @@ int idb_vc_seek_ge(idb_vm *vm, int c, const idb_sql_value *keys, int n, int *non
         }
         nlo = n;
     }
-    if (start_scan(vm, c, lo, nlo))
+    if (start_scan(vm, c, lo, nlo, 0))
+        return vm->rc;
+    r = advance(vm, &vm->cur[c]);
+    if (r < 0)
+        return vm->rc;
+    *none = r == 0;
+    return 0;
+}
+
+int idb_vc_seek_rev(idb_vm *vm, int c, const idb_sql_value *keys, int n, int *none)
+{
+    idb_val lo[IDB_KEY_MAXCOLS];
+    int r;
+
+    *none = 1;
+    for (int i = 0; i < n && i < IDB_KEY_MAXCOLS; i++) {
+        if (idb_sql_value_expand((idb_sql_value *)&keys[i]))
+            return nomem(vm);
+        idb_vc_to_val((idb_sql_value *)&keys[i], &lo[i]);
+    }
+    if (start_scan(vm, c, lo, n, IDB_RANGE_REVERSE | (n ? IDB_RANGE_PREFIX : 0)))
         return vm->rc;
     r = advance(vm, &vm->cur[c]);
     if (r < 0)
@@ -614,4 +635,9 @@ int idb_vc_delete(idb_vm *vm, int c, const idb_sql_value *rowid, int flags)
     if (r == 1 && (flags & IDB_WR_COUNT))
         vm->nchange++;
     return 0;
+}
+
+void idb_vc_null_row(idb_vm *vm, int c)
+{
+    drop_row(&vm->cur[c]);
 }

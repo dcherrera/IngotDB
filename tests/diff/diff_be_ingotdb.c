@@ -158,6 +158,22 @@ static int txn_kind(const char *sql, size_t n)
 }
 
 /* Prepare the engine side; choose the statement's mode. */
+/* IDB_DIFF_SHADOW_LOG=path: append each statement the shadow answers ("message<TAB>SQL"), to list
+ * the templates the engine does not run yet. */
+static void log_shadow(const char *why, const char *sql, size_t n)
+{
+    const char *path = getenv("IDB_DIFF_SHADOW_LOG");
+    FILE *f = path && *path ? fopen(path, "a") : NULL;
+
+    if (!f)
+        return;
+    fprintf(f, "%s\t", why);
+    for (size_t i = 0; i < n && i < 400; i++)
+        fputc(sql[i] == '\n' || sql[i] == '\t' ? ' ' : sql[i], f);
+    fputc('\n', f);
+    fclose(f);
+}
+
 static int engine_prepare(ib_conn *c, ib_stmt *s, int shadow_ok)
 {
     ib_ctx *x = ctx_of(&c->base);
@@ -177,11 +193,13 @@ static int engine_prepare(ib_conn *c, ib_stmt *s, int shadow_ok)
     if (shadow_ok && strncmp(m, "unsupported:", 12) == 0) {
         s->mode = IB_SHADOW;
         x->shadow_unsupported++;
+        log_shadow(m, s->sql, s->nsql);
         return 0;
     }
     if (shadow_ok && strncmp(m, "no such table: ", 15) == 0) {
         s->mode = IB_SHADOW; /* a view, virtual or TEMP table: only the shadow holds it */
         x->shadow_object++;
+        log_shadow(m, s->sql, s->nsql);
         return 0;
     }
     engine_error(c, rc);

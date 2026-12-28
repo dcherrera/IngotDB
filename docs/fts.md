@@ -1,7 +1,64 @@
 # Full-text index
 
-IngotDB's text index replaces SQLite's FTS5. The text index tables and queries are not built yet; this page covers the
-tokenizer.
+IngotDB's text index replaces SQLite's FTS5. Built: the tokenizer and the index core (`src/fts/`: table options, index
+tables, row writes, the MATCH language, matching, bm25), all equal to SQLite 3.54.0's FTS5. Not built yet: the SQL side
+(CREATE VIRTUAL TABLE, INSERT and the commands, MATCH and `bm25()` in statements) and Phase 40's options.
+
+## Index core
+
+API: `src/fts/fts.h`.
+
+| Part | File | What |
+|---|---|---|
+| Options | `fts_config.c` | `fts5(...)` arguments, parsed as FTS5 parses them: same quotes, option-name prefixes, order and messages. Phase 40 options parse, then are refused as `unsupported: ...`. |
+| Index | `fts_index.c` | the tables below, inserts, `'delete'`, `'delete-all'`, internal content records |
+| Query language | `fts_parse.c` | FTS5's query tokenizer, its LALR(1) grammar (Lemon's tables for 3.54.0, verified identical), the tree-building steps |
+| Matching | `fts_expr.c` | FTS5's node iterators, step for step |
+| bm25 | `fts_bm25.c` | `fts5_aux.c`'s bm25, same operations in the same order |
+
+### Tables
+
+For an fts table `f` with `c` columns:
+
+| Table | Key | Value |
+|---|---|---|
+| `f%post` | term BLOB, rowid INT | positions: per column with any, varint column, varint count, varint offset deltas |
+| `f%doc` | rowid INT | `n0..n(c-1)`: tokens per column (FTS5's docsize) |
+| `f%stat` | id INT = 0 | rows, `t0..t(c-1)`: row count and tokens per column (FTS5's averages record) |
+| `f%content` | rowid INT | the column values, one typed record (only without `content=`) |
+
+Ordinary v1 rows: logged, sealed, compacted and crash-tested like the rest. Every change happens in the caller's write
+transaction.
+
+### Behaviour kept from FTS5
+
+- **Writes.** An insert replaces each of its terms' postings for that rowid. A `'delete'` removes the postings of the terms
+  the given values tokenize to, so values that differ from what was indexed leave stale postings. A total below zero, or
+  a row count below one, is `IDB_ECORRUPT` (SQLITE_CORRUPT_VTAB) and changes nothing.
+- **Queries.** Every FTS5 form: barewords, `"phrases"`, `+`, `*`, `^`, implicit AND, `AND` / `OR` / `NOT`, parentheses,
+  `NEAR(... , N)`, `col:`, `{a b}:`, `-col:`, `-{a b}:`. Errors carry FTS5's messages, in FTS5's order. `MATCH '*...'` is
+  `unknown special query: ...` (`*reads` / `*id`: `unsupported`).
+- **Matching** follows FTS5's iterators, because they decide which phrase instances bm25 counts. The NEAR scan keeps the
+  positions FTS5's greedy scan keeps. A column filter with no columns (`-c0:` on a one-column table) makes the term's
+  iterator end at once, as in 3.54.0.
+- **Two MATCH constraints.** SQLite hands FTS5 the last one first. The SQL side must do the same: parse the later term,
+  then AND the earlier one in with `idb_fts_expr_and`, which puts its phrases first.
+- **bm25:** N, avgdl and per-phrase IDF (rows the phrase alone matches, clamped to 1e-6) per query; per row, the weighted
+  instance counts and the row's tokens. If N is 0 or a matched row has no sizes, the result is `IDB_ECORRUPT`. A NaN
+  score (avgdl 0) is NULL at the SQL level, as in SQLite.
+
+### Tests
+
+- `make fts-query-oracle` (`tests/oracle/test_fts_index_oracle.c`) compares against SQLite 3.54.0 FTS5 on random rows and
+  random queries (`FTS_SEED`, `FTS_ROUNDS`).
+  - **Rows:** 1 to 3 columns and three tokenizer option sets. Inserts use new and repeated rowids. Deletes use the indexed
+    values, stale values, or values that push a total below zero (both sides must fail).
+  - **Index:** every posting is compared via `fts5vocab` `instance`, plus the totals and every row size.
+  - **Queries:** valid and malformed, a column on the MATCH's left, two MATCH terms, rowid bounds, ascending and
+    descending. Compared: the error message, or the rows and bm25 with random column weights. Equal means within 4 ulps;
+    bit-equal results are counted separately.
+- `make fts-query-redproof` (`tests/oracle/fts_index_redproof.sh`): 25 single-line breaks across options, writes, grammar,
+  matching and bm25. Each must fail the oracle.
 
 ## Tokenizers
 

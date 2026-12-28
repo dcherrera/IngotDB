@@ -32,6 +32,9 @@ idb_sql_bx *idb_sql_bind_strip(bind_state *s, idb_sql_bx *x);
 /** 1 (and the error set, walk aborted) when feature is above the binder's built phase. */
 int idb_sql_bind_unsupported(bind_state *s, int feature, uint32_t off);
 
+/** A SUBQUERY node through the code generator's hook (left: IN's bound left side). */
+idb_sql_bx *idb_sql_bind_subquery(bind_state *s, const idb_sql_expr *e, int kind, idb_sql_bx *left);
+
 /** Bind one node and its children; NULL after an abort or out of memory. */
 idb_sql_bx *idb_sql_bind_node(bind_state *s, const idb_sql_expr *e);
 

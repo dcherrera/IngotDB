@@ -101,7 +101,7 @@ static void code_default(idb_cg *g, int j, int target)
     const idb_sql_expr *d = g->ti.cols[j].dflt;
     idb_sql_binder b;
     idb_sql_bx *x = NULL;
-    const char *sql = g->p->keep[g->p->nkeep - 1]->sql;
+    const char *sql = g->p->keep[g->ti_keep]->sql;
 
     if (!d) {
         idb_cg_op(g, IDB_OP_Null, 0, target, target);
@@ -112,23 +112,26 @@ static void code_default(idb_cg *g, int j, int target)
         idb_cg_error(g, IDB_SQL_ERROR, -1, "%s", b.msg[0] ? b.msg : b.err.msg ? b.err.msg : "bad DEFAULT");
         return;
     }
-    int cur = g->cur;
-    g->cur = -1;
     idb_cg_expr(g, x, target);
-    g->cur = cur;
 }
 
 int idb_cg_insert(idb_cg *g, const idb_sql_insert *ins)
 {
     const idb_sql_select *src = ins->select;
     const idb_sql_tabinfo *ti;
-    int map[IDB_MAX_COLS_SQL], ipk_pos = -1, ncol, nrows, cur, base, end;
+    int map[IDB_MAX_COLS_SQL], ipk_pos = -1, ncol, nrows, cur, base, end, from_select;
+    idb_sql_bx **vals = NULL;
+    idb_cg_dest d;
 
     if (ins->conflict || ins->replace_into || ins->upsert || ins->returning || ins->default_values || ins->with)
         return idb_cg_error(g, IDB_SQL_ERROR, -1, "unsupported: this INSERT form");
-    if (!src || !src->is_values || src->prior)
-        return idb_cg_error(g, IDB_SQL_ERROR, -1, "unsupported: INSERT ... SELECT");
-    nrows = src->nrows;
+    if (!src)
+        return idb_cg_error(g, IDB_SQL_ERROR, -1, "unsupported: this INSERT form");
+    /* VALUES is bound in place; anything else (a SELECT, a compound, VALUES with ORDER BY /
+     * LIMIT) is run first into a sorter, then inserted row by row (SQLite: a temp table when
+     * the SELECT reads the target; the rows are the same) */
+    from_select = !src->is_values || src->prior || src->order_by || src->limit || src->with;
+    nrows = from_select ? 0 : src->nrows;
     for (int r = 1; r < nrows; r++) {
         if (src->rows[r]->n != src->rows[0]->n)
             return idb_cg_error(g, IDB_SQL_ERROR, -1, "all VALUES must have the same number of terms");
@@ -136,6 +139,7 @@ int idb_cg_insert(idb_cg *g, const idb_sql_insert *ins)
     if (idb_cg_table(g, &ins->target.schema, &ins->target.table, &ins->target.alias, 1))
         return g->rc;
     ti = &g->ti;
+    cur = g->cur;
     if (ti->ncols > IDB_MAX_COLS_SQL)
         return idb_cg_error(g, IDB_SQL_ERROR, -1, "unsupported: too many columns");
     for (int j = 0; j < ti->ncols; j++)
@@ -160,17 +164,27 @@ int idb_cg_insert(idb_cg *g, const idb_sql_insert *ins)
             map[j] = j;
         ipk_pos = ti->ipk;
     }
-    ncol = nrows ? src->rows[0]->n : 0;
-    /* the values' names (none are in scope) before the counts, as SQLite */
-    idb_sql_bx **vals = idb_sql_arena_alloc(&g->p->arena, sizeof *vals * (size_t)(nrows * (ncol ? ncol : 1) + 1));
-    if (!vals)
-        return idb_cg_error(g, IDB_SQL_NOMEM, -1, "out of memory");
-    g->have_table = 0;
-    for (int r = 0; r < nrows && !g->rc; r++) {
-        for (int i = 0; i < ncol && !g->rc; i++)
-            idb_cg_bind(g, src->rows[r]->items[i].expr, 0, &vals[r * ncol + i]);
+    end = idb_cg_label(g);
+    g->sc->nsrc = 0; /* the values' names see no table (the target is not in scope) */
+    memset(&d, 0, sizeof d);
+    if (from_select) {
+        d.kind = IDB_CG_DEST_ROWS;
+        d.cur = idb_cg_cursor(g, IDB_VC_SORTER);
+        idb_cg_at(g, idb_cg_op(g, IDB_OP_SorterOpen, d.cur, 0, 0))->p4.z = "";
+        idb_cg_select_to(g, src, &d);
+        ncol = d.nres;
+        g->p->curs[d.cur].npay = ncol;
+        g->p->curs[d.cur].desc = "";
+    } else {
+        ncol = nrows ? src->rows[0]->n : 0;
+        /* the values' names (none are in scope) before the counts, as SQLite */
+        vals = idb_cg_alloc(g, sizeof *vals * (size_t)(nrows * (ncol ? ncol : 1) + 1));
+        for (int r = 0; vals && r < nrows && !g->rc; r++) {
+            for (int i = 0; i < ncol && !g->rc; i++)
+                idb_cg_bind(g, src->rows[r]->items[i].expr, 0, &vals[r * ncol + i]);
+        }
     }
-    g->have_table = 1;
+    g->sc->nsrc = 1;
     if (g->rc)
         return g->rc;
     if (!ins->has_columns && ncol != ti->ncols)
@@ -180,18 +194,20 @@ int idb_cg_insert(idb_cg *g, const idb_sql_insert *ins)
         return idb_cg_error(g, IDB_SQL_ERROR, -1, "%d values for %d columns", ncol, ins->ncolumns);
     if (write_table(g))
         return g->rc;
-    cur = idb_cg_cursor(g, IDB_VC_TABLE);
-    g->p->curs[cur].table = ti->name;
-    g->p->curs[cur].ncols = ti->ncols + 1;
-    g->cur = -1;
-    end = idb_cg_label(g);
     idb_cg_op(g, IDB_OP_OpenWrite, cur, 0, 0);
     base = idb_cg_reg(g, ti->ncols + 1);
-    int tmp = nrows > 1 ? idb_cg_reg(g, ncol ? ncol : 1) : 0;
+    int tmp = nrows > 1 || from_select ? idb_cg_reg(g, ncol ? ncol : 1) : 0;
+    int top = idb_cg_label(g), next = idb_cg_label(g);
+    if (from_select) {
+        idb_cg_op(g, IDB_OP_SorterSort, d.cur, end, 0);
+        idb_cg_here(g, top);
+        idb_cg_op(g, IDB_OP_SorterData, d.cur, tmp, 0);
+        nrows = 1;
+    }
     for (int r = 0; r < nrows && !g->rc; r++) {
-        idb_sql_bx **row = &vals[r * ncol];
-        int have_rowid = 0;
-        if (nrows > 1) { /* the co-routine: the row as written, then copied into place */
+        idb_sql_bx **row = vals ? &vals[r * ncol] : NULL;
+        int have_rowid = 0, copy = tmp != 0;
+        if (vals && nrows > 1) { /* the co-routine: the row as written, then copied into place */
             for (int i = 0; i < ncol; i++)
                 idb_cg_expr(g, row[i], tmp + i);
         }
@@ -200,19 +216,19 @@ int idb_cg_insert(idb_cg *g, const idb_sql_insert *ins)
                 idb_cg_op(g, IDB_OP_Null, 0, base + 1 + j, base + 1 + j);
             } else if (map[j] < 0) {
                 code_default(g, j, base + 1 + j);
-            } else if (nrows > 1) {
+            } else if (copy) {
                 idb_cg_op(g, IDB_OP_Copy, tmp + map[j], base + 1 + j, 1);
             } else {
                 idb_cg_expr(g, row[map[j]], base + 1 + j);
             }
         }
         if (ipk_pos >= 0) {
-            const idb_sql_bx *x = row[ipk_pos];
-            if (nrows == 1 && x->kind == IDB_SQL_BX_LITERAL && x->lit.type == IDB_SQL_NULL) {
+            const idb_sql_bx *x = row ? row[ipk_pos] : NULL;
+            if (!copy && x->kind == IDB_SQL_BX_LITERAL && x->lit.type == IDB_SQL_NULL) {
                 idb_cg_op(g, IDB_OP_NewRowid, cur, base, 0);
             } else {
                 int nn = idb_cg_label(g);
-                if (nrows > 1)
+                if (copy)
                     idb_cg_op(g, IDB_OP_Copy, tmp + ipk_pos, base, 1);
                 else
                     idb_cg_expr(g, x, base);
@@ -228,6 +244,10 @@ int idb_cg_insert(idb_cg *g, const idb_sql_insert *ins)
         checks(g, base);
         idb_cg_at(g, idb_cg_op(g, IDB_OP_Insert, cur, base, 0))->p5 = IDB_WR_COUNT | IDB_WR_LASTROWID;
     }
+    if (from_select) {
+        idb_cg_here(g, next);
+        idb_cg_op(g, IDB_OP_SorterNext, d.cur, top, 0);
+    }
     idb_cg_here(g, end);
     idb_cg_op(g, IDB_OP_Halt, 0, 0, 0);
     return g->rc;
@@ -236,20 +256,16 @@ int idb_cg_insert(idb_cg *g, const idb_sql_insert *ins)
 /* The first pass of UPDATE / DELETE: the rowids WHERE matches, into a rowid list. */
 static int collect(idb_cg *g, const idb_sql_bx *where, int *list)
 {
-    idb_plan pl;
-    int done = idb_cg_label(g), next, body, r = idb_cg_reg(g, 1);
+    idb_cg_where w;
+    int r = idb_cg_reg(g, 1);
 
     *list = idb_cg_cursor(g, IDB_VC_ROWSET);
     idb_cg_op(g, IDB_OP_EphemOpen, *list, 0, 0);
-    idb_plan_choose(g, where, &pl);
-    idb_plan_describe(g, &pl, NULL);
-    idb_plan_begin(g, &pl, done, &next, &body);
-    if (where)
-        idb_cg_if_false(g, where, next, 1);
+    if (idb_cg_where_begin(g, &w, where, NULL, 0, NULL, NULL))
+        return g->rc;
     idb_cg_op(g, IDB_OP_Rowid, g->cur, r, 0);
     idb_cg_op(g, IDB_OP_RowSetAdd, *list, r, 0);
-    idb_plan_end(g, &pl, next, body);
-    idb_cg_here(g, done);
+    idb_cg_where_end(g, &w);
     return g->rc;
 }
 
@@ -257,12 +273,7 @@ static int open_target(idb_cg *g, const idb_sql_qualified *t, const idb_sql_name
 {
     if (indexed_by->z || not_indexed)
         return idb_cg_error(g, IDB_SQL_ERROR, -1, "unsupported: INDEXED BY / NOT INDEXED");
-    if (idb_cg_table(g, &t->schema, &t->table, &t->alias, 1))
-        return g->rc;
-    g->cur = idb_cg_cursor(g, IDB_VC_TABLE);
-    g->p->curs[g->cur].table = g->ti.name;
-    g->p->curs[g->cur].ncols = g->ti.ncols + 1;
-    return 0;
+    return idb_cg_table(g, &t->schema, &t->table, &t->alias, 1);
 }
 
 int idb_cg_update(idb_cg *g, const idb_sql_update *up)
