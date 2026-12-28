@@ -643,9 +643,7 @@ int idb_fts_delete_all(idb_fts *f)
         rc = clear_table(f, f->doc, 1);
     if (rc == 0)
         rc = clear_table(f, f->stat, 1);
-    if (rc == 0 && !f->cfg->external)
-        rc = clear_table(f, f->content, 1);
-    return rc;
+    return rc; /* internal content stays: 'rebuild' indexes it again */
 }
 
 int idb_fts_postings(idb_fts *f, idb_fts_post_cb cb, void *ctx)

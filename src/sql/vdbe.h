@@ -109,9 +109,12 @@
     X(NullRow, "cursor p1 stands on a row of NULLs (a LEFT JOIN with no match)") \
     X(AggReset, "aggregate slot p1 starts over (a new group, a subquery run again)") \
     X(ResultRow, "output r[p1..p1+p2)") \
-    X(Ddl, "run CREATE statement p4 (p1 1 table, 2 index)") \
+    X(Ddl, "run CREATE statement p4 (p1 1 table, 2 index, 3 virtual table)") \
     X(Savepoint, "savepoint p4: p1 0 open, 1 release, 2 rollback to") \
-    X(Noop, "nothing")
+    X(Noop, "nothing") \
+    X(FtsFilter, "fts cursor p1: start on constraints r[p3..] (kinds p4), p5 1 descending; jump p2 if no row") \
+    X(FtsBm25, "r[p3] = bm25 of fts cursor p1's row, column weights r[p2..p2+p4)") \
+    X(FtsWrite, "fts cursor p1: insert or command r[p2] (rowid), r[p2+1..] (columns, table, rank); p3 1 OR REPLACE")
 
 enum {
 #define X(name, what) IDB_OP_##name,
@@ -146,7 +149,7 @@ typedef struct {
 } idb_vop;
 
 /* Cursor kinds. */
-enum { IDB_VC_TABLE = 1, IDB_VC_PSEUDO, IDB_VC_SORTER, IDB_VC_SET, IDB_VC_ROWSET };
+enum { IDB_VC_TABLE = 1, IDB_VC_PSEUDO, IDB_VC_SORTER, IDB_VC_SET, IDB_VC_ROWSET, IDB_VC_FTS };
 
 /** What a program's cursor is (fixed at prepare). */
 typedef struct {
@@ -159,6 +162,7 @@ typedef struct {
     int nkey;            /* SORTER: key columns */
     int npay;            /* SORTER: payload columns */
     const char *desc;    /* SORTER: 'A' / 'D' per key column */
+    const struct idb_fts_config_s *fts; /* FTS: the fts5 table (ncols: rowid + its columns) */
     int reverse;         /* TABLE: scanned highest key first (SeekRev) */
 } idb_vcursor_def;
 

@@ -35,7 +35,7 @@ static int first_unsupported(const idb_sql_features *used)
 {
     for (int f = 0; f < IDB_SQL_FEAT_COUNT; f++) {
         if (idb_sql_features_has(used, f) && idb_sql_feature_phase(f) > BUILT_PHASE &&
-            strncmp(feature_tags[f], "EXPR_", 5) != 0)
+            strncmp(feature_tags[f], "EXPR_", 5) != 0 && f != IDB_SQL_FEAT_STMT_CREATE_VTAB /* 19b */)
             return f;
     }
     return -1;
@@ -163,6 +163,7 @@ static int is_jump(const idb_vop *o)
     case IDB_OP_MustBeInt: case IDB_OP_IfZero: case IDB_OP_IfPosDecr: case IDB_OP_DecrJumpZero:
     case IDB_OP_Rewind: case IDB_OP_Next: case IDB_OP_SeekRowid: case IDB_OP_SeekGE: case IDB_OP_SeekRev:
     case IDB_OP_IdxEnd: case IDB_OP_SorterSort: case IDB_OP_SorterNext: case IDB_OP_Found:
+    case IDB_OP_FtsFilter:
     case IDB_OP_RowSetRead:
         return 1;
     default:
@@ -501,11 +502,13 @@ static int find_obj(void *arg, const char *type, const char *name, const char *t
  * nothing (no write lock taken), else prepare fails. */
 static int ddl_exists(idb_cg *g, const idb_sql_stmt *s)
 {
-    int table = s->kind == IDB_SQL_STMT_CREATE_TABLE;
-    const char *name = table ? s->u.create_table.name.z : s->u.create_index.name.z;
-    int ine = table ? s->u.create_table.if_not_exists : s->u.create_index.if_not_exists;
-    int temp = table && s->u.create_table.temp;
-    const idb_sql_name *schema = table ? &s->u.create_table.schema : &s->u.create_index.schema;
+    int vtab = s->kind == IDB_SQL_STMT_CREATE_VTAB, table = vtab || s->kind == IDB_SQL_STMT_CREATE_TABLE;
+    const char *name = vtab ? s->u.create_vtab.name.z : table ? s->u.create_table.name.z : s->u.create_index.name.z;
+    int ine = vtab ? s->u.create_vtab.if_not_exists
+                   : table ? s->u.create_table.if_not_exists : s->u.create_index.if_not_exists;
+    int temp = !vtab && table && s->u.create_table.temp;
+    const idb_sql_name *schema = vtab    ? &s->u.create_vtab.schema
+                                 : table ? &s->u.create_table.schema : &s->u.create_index.schema;
     obj_find f = {name, 0};
 
     if (temp || (schema->z && !idb_sql_ieq(schema->z, "main")))
@@ -534,7 +537,8 @@ static int compile_ddl(idb_cg *g, const idb_sql_parsed *parsed)
     if (ddl_exists(g, s))
         return g->rc;
     g->p->readonly = 0;
-    idb_cg_at(g, idb_cg_op(g, IDB_OP_Ddl, s->kind == IDB_SQL_STMT_CREATE_TABLE ? 1 : 2, 0, 0))->p4.z = sql;
+    idb_cg_at(g, idb_cg_op(g, IDB_OP_Ddl, s->kind == IDB_SQL_STMT_CREATE_TABLE ? 1 : s->kind == IDB_SQL_STMT_CREATE_VTAB ? 3 : 2, 0,
+                           0))->p4.z = sql;
     idb_cg_op(g, IDB_OP_Halt, 0, 0, 0);
     return g->rc;
 }
@@ -578,6 +582,10 @@ int idb_sql_compile(idb_txn *t, const idb_sql_parsed *parsed, unsigned flags, id
     } else {
         out->kind = s->kind;
         idb_sql_features_scan(s, &used);
+        /* INSERT OR REPLACE into an fts5 table is FTS5's own conflict rule (codegen_fts.c) */
+        if (s->kind == IDB_SQL_STMT_INSERT && idb_sql_features_has(&used, IDB_SQL_FEAT_DML_OR_CONFLICT) &&
+            idb_cg_fts_target(&g, &s->u.insert.target.schema, &s->u.insert.target.table))
+            used.bits[IDB_SQL_FEAT_DML_OR_CONFLICT / 64] &= ~((uint64_t)1 << (IDB_SQL_FEAT_DML_OR_CONFLICT % 64));
         f = first_unsupported(&used);
         if (f >= 0) {
             char m[200];
@@ -599,6 +607,7 @@ int idb_sql_compile(idb_txn *t, const idb_sql_parsed *parsed, unsigned flags, id
                 break;
             case IDB_SQL_STMT_CREATE_TABLE:
             case IDB_SQL_STMT_CREATE_INDEX:
+            case IDB_SQL_STMT_CREATE_VTAB:
                 compile_ddl(&g, parsed);
                 break;
             case IDB_SQL_STMT_CREATE_VIEW:

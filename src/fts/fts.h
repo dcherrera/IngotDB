@@ -9,10 +9,9 @@
  *         'delete-all', internal content records, the whole FTS5 query syntax, matching, bm25
  *         with weights (all equal to SQLite 3.54.0's FTS5: make fts-query-oracle).
  * @issues None
- * @todo Phase 19b SQL side: CREATE VIRTUAL TABLE, INSERT / commands ('rebuild' reads the
- *       content table), MATCH as an access path, bm25() and the rank column in the VM, the
- *       FTS fuzz target. Phase 40: prefix=, detail=, columnsize=0, contentless tables,
- *       UNINDEXED, locale, tokendata, the other tokenizers, highlight / snippet, rank config.
+ * @todo Phase 40: prefix=, detail=, columnsize=0, contentless tables, UNINDEXED, locale,
+ *       tokendata, the other tokenizers, highlight / snippet, rank configuration. The SQL side
+ *       is src/sql/fts_sql.h.
  *
  * Layout of an fts table f (docs/fts.md): the SQL layer keeps f's CREATE VIRTUAL TABLE text as
  * its definition; "f%post" (term BLOB, rowid INT, pos BLOB) holds one
@@ -37,10 +36,11 @@
 #define IDB_FTS_MAX_TOKEN 32768 /* FTS5_MAX_TOKEN_SIZE: longer tokens are cut to this */
 #define IDB_FTS_NEAR_DEFAULT 10 /* FTS5_DEFAULT_NEARDIST */
 #define IDB_FTS_MAX_DEPTH 256   /* SQLITE_FTS5_MAX_EXPR_DEPTH */
+#define IDB_FTS_MAX_COLS 64     /* columns of an fts table (more: unsupported, Phase 40) */
 
 /* ---- table options (fts_config.c) ---- */
 
-typedef struct {
+typedef struct idb_fts_config_s {
     char *name;               /* the fts table, as created */
     int ncol;
     char **cols;              /* declared column names (dequoted) */
@@ -95,7 +95,7 @@ int idb_fts_insert(idb_fts *f, int64_t rowid, const idb_fts_text *texts);
  *  count below one are IDB_ECORRUPT (SQLITE_CORRUPT_VTAB), as in FTS5. texts NULL: only the
  *  sizes row goes (a row the content table does not hold). */
 int idb_fts_delete(idb_fts *f, int64_t rowid, const idb_fts_text *texts);
-/** 'delete-all': empty the postings, sizes and totals (and internal content). */
+/** 'delete-all': empty the postings, sizes and totals (internal content stays, as in FTS5). */
 int idb_fts_delete_all(idb_fts *f);
 /** The totals: *nrow and tot[0..ncol) (zero for a new table). */
 int idb_fts_totals(idb_fts *f, int64_t *nrow, int64_t *tot);

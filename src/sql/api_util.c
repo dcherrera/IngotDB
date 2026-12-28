@@ -6,7 +6,7 @@
  *
  * @status Complete for Phase 18.
  * @issues None
- * @todo The text index (spec v2 §25) adds "ENABLE_FTS5" to the compile options when it lands.
+ * @todo None
  *
  * exec follows SQLite's legacy.c: statements are prepared and stepped in turn through the
  * public calls (so trace_v2 sees them), the callback gets column names and texts, a non-zero
@@ -325,7 +325,7 @@ int idb_sql_libversion_number(void)
 
 int idb_sql_compileoption_used(const char *name)
 {
-    static const char *const opts[] = {"OMIT_LOAD_EXTENSION", "THREADSAFE=1"};
+    static const char *const opts[] = {"ENABLE_FTS5", "OMIT_LOAD_EXTENSION", "THREADSAFE=1"};
     size_t n;
 
     if (!name)

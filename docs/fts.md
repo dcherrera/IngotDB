@@ -1,8 +1,40 @@
 # Full-text index
 
-IngotDB's text index replaces SQLite's FTS5. Built: the tokenizer and the index core (`src/fts/`: table options, index
-tables, row writes, the MATCH language, matching, bm25), all equal to SQLite 3.54.0's FTS5. Not built yet: the SQL side
-(CREATE VIRTUAL TABLE, INSERT and the commands, MATCH and `bm25()` in statements) and Phase 40's options.
+IngotDB's text index replaces SQLite's FTS5. Built and equal to SQLite 3.54.0's FTS5:
+
+- the tokenizer;
+- the index core (`src/fts/`): table options, index tables, row writes, the MATCH language, matching, bm25;
+- fts5 tables in SQL (`src/sql/*fts*`).
+
+Phase 40 builds the remaining options and functions.
+
+## In SQL
+
+`CREATE VIRTUAL TABLE f USING fts5(...)` makes a SQL table `f` with no rows. Its stored text is the statement, so
+`sqlite_schema` lists it as SQLite does. The index tables are not listed, and FTS5's own shadow tables (`f_data`,
+`f_idx`, ...) do not exist. The columns are the declared ones, then two hidden ones: `f` itself and `rank`.
+
+| Form | Behaviour |
+|---|---|
+| `INSERT INTO f(rowid, c...) VALUES (...)`, multi-row, `OR REPLACE` | rowid NULL: the next free one (from `f%doc`, or from the content records); a non-NULL rowid must be an integer (`datatype mismatch`); a taken rowid without content=: `constraint failed` |
+| `INSERT INTO f(f, ...) VALUES ('delete', rowid, c...)` | external content only; the rowid must be an INTEGER |
+| `'delete-all'` / `'rebuild'` / `'integrity-check'` (`rank` = its argument) | FTS5's messages; integrity-check compares content and index (internal content, or an argument other than 0) |
+| `optimize`, `merge` and the other tuning commands | `unsupported` (Phase 40); an unknown command is `SQL logic error`, as in FTS5 |
+| `f MATCH q`, `col MATCH q`, `f = q` | WHERE and inner ON terms; several are ANDed in SQLite's order (last term first) |
+| `rowid = / < / <= / > / >=` | FTS5's limits (a non-integer limit is ignored); `rowid =` alone is a lookup |
+| `ORDER BY rowid [DESC]` | FTS5 iterates in that order |
+| `bm25(f [, w...])`, `rank` | bm25 of the current row (`rank` is NULL without MATCH); NaN is NULL |
+| MATCH anywhere else (`NOT`, `OR`, a constant) | `unable to use function MATCH in the requested context` (SQLite answers MATCH under OR with its multi-index OR: Phase 40) |
+| `UPDATE` / `DELETE` of an fts5 table, `rank MATCH`, `INSERT ... SELECT` | `unsupported` (Phase 40; the stores do not use them) |
+
+The planner treats an fts5 table as SQLite treats a virtual table. FTS5's rules decide which terms it takes, and its
+costs decide the join order: MATCH goes before a table scan or a range-only index, and after an index equality.
+`CREATE VIRTUAL TABLE` leaves `changes()` at 1 and `last_insert_rowid()` at 10, the traces of FTS5's own shadow writes.
+A command counts as one change and sets `last_insert_rowid()` to 0, as SQLite's OP_VUpdate does.
+
+The content: external content is read by `content_rowid`, which must be the content table's rowid or INTEGER PRIMARY
+KEY. A missing table or column is SQLite's error at first use. A missing row is
+`fts5: missing row N from content table 'main'.'t'`.
 
 ## Index core
 
@@ -59,6 +91,18 @@ transaction.
     bit-equal results are counted separately.
 - `make fts-query-redproof` (`tests/oracle/fts_index_redproof.sh`): 25 single-line breaks across options, writes, grammar,
   matching and bm25. Each must fail the oracle.
+- `make fts-sql-oracle` (`tests/oracle/test_fts_sql_oracle.c`) runs the same statements on SQLite and IngotDB.
+  - **Shapes:** external content written the way the stores' triggers write it (stale updates included), and internal
+    content.
+  - **Statements:** odd rowids, the commands, and every query form above, including the stores' query shapes (MATCH
+    joined to the content table, a status filter, ORDER BY bm25 LIMIT, a third table).
+  - **Compared:** result codes, messages, rows, values (REALs within 4 ulps, bit-equal counted), `changes()` and
+    `last_insert_rowid()`.
+- `make fts-sql-redproof` (`tests/oracle/fts_sql_redproof.sh`): 15 breaks of the SQL side; each must fail it.
+- `make fuzz-fts` / `make fuzz-fts-driver` (`tests/fuzz/fuzz_fts_query.c`): random queries over a small index with
+  bm25. Checks: ordered rows, bm25 at most 0 or NaN, the same rows twice, under ASan and UBSan.
+- `make difftest`: fts5 tables stay in the `ingotdb` backend's SQLite shadow. The engine cannot run the triggers that
+  keep them in sync until Phase 16.
 
 ## Tokenizers
 

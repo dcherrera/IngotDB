@@ -50,6 +50,21 @@ static void scan(const idb_sql_func_def *t, int n, const char *name, int nargs,
     }
 }
 
+/* MATCH and the fts5 auxiliary functions: the code generator compiles them on an fts5 table
+ * (codegen_fts.c); anywhere else they are SQLite's overload placeholders, which fail. */
+static void fts_misuse(idb_sql_func_ctx *c, int argc, idb_sql_value **argv)
+{
+    (void)argc;
+    (void)argv;
+    idb_sql_func_error(c, IDB_SQL_ERROR, c->def && c->def->user ? "unable to use function bm25 in the requested context"
+                                                             : "unable to use function MATCH in the requested context");
+}
+
+static const idb_sql_func_def fts_funcs[] = {
+    {"match", 2, 2, 0, 0, fts_misuse, NULL},
+    {"bm25", 0, -1, 0, 1, fts_misuse, NULL},
+};
+
 const idb_sql_func_def *idb_sql_func_lookup(const char *name, int nargs, int *name_known)
 {
     const idb_sql_func_def *best = NULL;
@@ -61,6 +76,7 @@ const idb_sql_func_def *idb_sql_func_lookup(const char *name, int nargs, int *na
     scan(idb_sql_func_printf, idb_sql_func_printf_count, name, nargs, &best, &score, &known);
     scan(idb_sql_func_date, idb_sql_func_date_count, name, nargs, &best, &score, &known);
     scan(idb_sql_func_json, idb_sql_func_json_count, name, nargs, &best, &score, &known);
+    scan(fts_funcs, (int)(sizeof fts_funcs / sizeof fts_funcs[0]), name, nargs, &best, &score, &known);
     scan(idb_sql_func_later, idb_sql_func_later_count, name, nargs, &best, &score, &known);
     if (name_known)
         *name_known = known;
@@ -176,8 +192,8 @@ const idb_sql_func_def idb_sql_func_later[] = {
     LATER("row_number"), LATER("rank"), LATER("dense_rank"), LATER("percent_rank"), /* 32 */
     LATER("cume_dist"), LATER("ntile"), LATER("lag"), LATER("lead"), LATER("first_value"),
     LATER("last_value"), LATER("nth_value"),
-    LATER("bm25"), LATER("highlight"), LATER("snippet"), LATER("fts5_source_id"), /* 19b, 40 */
-    LATER("fts5_locale"), LATER("fts5_get_locale"), LATER("fts5_insttoken"), LATER("match"),
+    LATER("highlight"), LATER("snippet"), LATER("fts5_source_id"), /* 40 */
+    LATER("fts5_locale"), LATER("fts5_get_locale"), LATER("fts5_insttoken"),
     LATER("sqlite_version"), LATER("sqlite_source_id"),                  /* 38 */
     LATER("sqlite_compileoption_get"), LATER("sqlite_compileoption_used"),
 };

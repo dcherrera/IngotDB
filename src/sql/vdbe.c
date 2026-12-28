@@ -15,6 +15,8 @@
  * one agree by construction; tests/test_sql_vdbe.c checks them against each other.
  */
 #include "sql/vdbe.h"
+#include "sql/vdbe_cur.h"
+#include "sql/fts_sql.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -769,9 +771,23 @@ int idb_vm_step(idb_vm *vm)
             vm->row = &m[o->p1];
             vm->nrow = o->p2;
             return IDB_VM_ROW;
+        case IDB_OP_FtsFilter:
+            rc = idb_vc_fts_filter(vm, o, &j);
+            if (!rc && j)
+                vm->pc = o->p2;
+            break;
+        case IDB_OP_FtsBm25:
+            idb_sql_value_init(&t);
+            rc = idb_vc_fts_bm25(vm, o->p1, &m[o->p2], (int)o->p4.i, &t);
+            put(&m[o->p3], &t);
+            break;
+        case IDB_OP_FtsWrite:
+            rc = idb_vc_fts_write(vm, o);
+            break;
         case IDB_OP_Ddl: {
-            int r = o->p1 == 1 ? idb_sql_table_create(vm->txn, o->p4.z, vm->errmsg, sizeof vm->errmsg)
-                               : idb_sql_index_create(vm->txn, o->p4.z, vm->errmsg, sizeof vm->errmsg);
+            int r = o->p1 == 1   ? idb_sql_table_create(vm->txn, o->p4.z, vm->errmsg, sizeof vm->errmsg)
+                    : o->p1 == 3 ? idb_sql_vtab_create(vm->txn, o->p4.z, vm->errmsg, sizeof vm->errmsg)
+                                 : idb_sql_index_create(vm->txn, o->p4.z, vm->errmsg, sizeof vm->errmsg);
             if (r == IDB_EEXIST && strncmp(vm->errmsg, "UNIQUE", 6) == 0)
                 rc = vm->rc = IDB_VM_CONSTRAINT, vm->ext = 2067;
             else if (r == IDB_ENOMEM)
@@ -780,6 +796,12 @@ int idb_vm_step(idb_vm *vm)
                 vm->errmsg[0] = 0, rc = idb_vm_storage_error(vm, r);
             else if (r)
                 rc = vm->rc = vm->ext = IDB_VM_ERROR;
+            else if (o->p1 == 3) {
+                /* FTS5's xCreate writes its shadow tables with statements of its own: the last one
+                 * leaves changes() 1 and last_insert_rowid() 10 (its %_data structure record) */
+                vm->env->changes = 1;
+                vm->env->last_insert_rowid = 10;
+            }
             break;
         }
         case IDB_OP_Savepoint:

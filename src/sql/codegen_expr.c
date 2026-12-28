@@ -263,6 +263,8 @@ void idb_cg_expr(idb_cg *g, const idb_sql_bx *e, int target)
         return;
     case IDB_SQL_BX_FUNCTION: {
         int n = e->nargs;
+        if (idb_cg_fts_call(g, e, target)) /* bm25(f, ...) on an fts5 table */
+            return;
         r = idb_cg_reg(g, n ? n : 1);
         for (int i = 0; i < n; i++)
             idb_cg_expr(g, e->args[i], r + i);

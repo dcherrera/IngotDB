@@ -29,18 +29,8 @@
 #include "sql/keyenc.h"
 #include "sql/table.h"
 #include "sql/vdbe.h"
+#include "sql/vdbe_cur.h"
 
-struct idb_vcursor {
-    idb_vtemp *vt;          /* SORTER / SET / ROWSET */
-    idb_iter *it;
-    idb_val *row;           /* storage row buffer (TABLE) */
-    idb_sql_value *vals;    /* the current row, decoded (TABLE after first use, PSEUDO) */
-    int ncols;
-    int open;
-    int valid;              /* stands on a row */
-    int decoded;
-    int64_t rowid;
-};
 
 size_t idb_vc_size(void)
 {
@@ -114,7 +104,7 @@ int idb_vc_open(idb_vm *vm, int c)
 
     if (k->open)
         return 0;
-    if (d->kind == IDB_VC_TABLE || d->kind == IDB_VC_PSEUDO) {
+    if (d->kind == IDB_VC_TABLE || d->kind == IDB_VC_PSEUDO || d->kind == IDB_VC_FTS) {
         k->ncols = d->ncols;
         k->row = calloc((size_t)d->ncols + 1, sizeof *k->row);
         k->vals = calloc((size_t)d->ncols + 1, sizeof *k->vals);
@@ -137,6 +127,8 @@ void idb_vc_close(idb_vm *vm, int c)
 {
     idb_vcursor *k = &vm->cur[c];
 
+    if (k->fts)
+        idb_vc_fts_close(vm, c);
     idb_iter_free(k->it);
     k->it = NULL;
     drop_row(k);
@@ -152,6 +144,8 @@ static int decode(idb_vm *vm, idb_vcursor *k)
 {
     if (k->decoded || !k->valid)
         return 0;
+    if (vm->prog->curs[k - vm->cur].kind == IDB_VC_FTS)
+        return idb_vc_fts_decode(vm, (int)(k - vm->cur));
     for (int i = 0; i < k->ncols; i++) {
         if (idb_vc_from_val(&k->row[i], &k->vals[i]))
             return nomem(vm);
@@ -215,6 +209,8 @@ int idb_vc_rewind(idb_vm *vm, int c, int *empty)
 
 int idb_vc_next(idb_vm *vm, int c, int *more)
 {
+    if (vm->prog->curs[c].kind == IDB_VC_FTS)
+        return idb_vc_fts_next(vm, c, more);
     int r = advance(vm, &vm->cur[c]);
 
     *more = r == 1;
@@ -397,6 +393,8 @@ int idb_vc_column(idb_vm *vm, int c, int col, idb_sql_value *out)
     idb_vcursor *k = &vm->cur[c];
 
     idb_sql_value_set_null(out);
+    if (k->valid && col >= k->ncols && vm->prog->curs[c].kind == IDB_VC_FTS)
+        return idb_vc_fts_hidden(vm, c, col - 1, out);
     if (!k->valid || col < 0 || col >= k->ncols)
         return 0;
     if (decode(vm, k))

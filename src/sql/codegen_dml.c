@@ -123,6 +123,10 @@ int idb_cg_insert(idb_cg *g, const idb_sql_insert *ins)
     idb_sql_bx **vals = NULL;
     idb_cg_dest d;
 
+    if (idb_cg_fts_target(g, &ins->target.schema, &ins->target.table)) /* codegen_fts.c */
+        return idb_cg_table(g, &ins->target.schema, &ins->target.table, &ins->target.alias, 1)
+                   ? g->rc
+                   : idb_cg_fts_insert(g, ins);
     if (ins->conflict || ins->replace_into || ins->upsert || ins->returning || ins->default_values || ins->with)
         return idb_cg_error(g, IDB_SQL_ERROR, -1, "unsupported: this INSERT form");
     if (!src)
@@ -284,6 +288,8 @@ int idb_cg_update(idb_cg *g, const idb_sql_update *up)
 
     if (up->conflict || up->from || up->returning || up->with)
         return idb_cg_error(g, IDB_SQL_ERROR, -1, "unsupported: this UPDATE form");
+    if (idb_cg_fts_target(g, &up->target.schema, &up->target.table))
+        return idb_cg_error(g, IDB_SQL_ERROR, -1, "unsupported: UPDATE of an fts5 table");
     if (open_target(g, &up->target, &up->indexed_by, up->not_indexed))
         return g->rc;
     ti = &g->ti;
@@ -351,6 +357,8 @@ int idb_cg_delete(idb_cg *g, const idb_sql_delete *del)
 
     if (del->returning || del->with)
         return idb_cg_error(g, IDB_SQL_ERROR, -1, "unsupported: this DELETE form");
+    if (idb_cg_fts_target(g, &del->target.schema, &del->target.table))
+        return idb_cg_error(g, IDB_SQL_ERROR, -1, "unsupported: DELETE from an fts5 table");
     if (open_target(g, &del->target, &del->indexed_by, del->not_indexed))
         return g->rc;
     if (del->where && idb_cg_bind(g, del->where, 0, &where))

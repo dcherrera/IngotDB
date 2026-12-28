@@ -9,8 +9,8 @@ name: ci
 # Every build uses -Werror: a new warning fails the job. Each job also runs make difftest
 # (the differential harness against the fetched SQLite oracle, docs/difftest.md).
 # The clang and macOS jobs also run make fts-oracle (unicode61 vs the same oracle) and make
-# fts-query-oracle (the text index: postings, MATCH, bm25 vs FTS5); the sanitizer job runs
-# fts-query-oracle too.
+# fts-query-oracle (the text index: postings, MATCH, bm25 vs FTS5) and make fts-sql-oracle
+# (fts5 tables through SQL); the sanitizer job runs both and 60 s of the FTS fuzz driver.
 
 on:
   push:
@@ -55,6 +55,8 @@ jobs:
         run: make -j2 CC=clang MARCH=x86-64-v2 fts-oracle
       - name: make fts-query-oracle (clang, x86-64-v2)
         run: make -j2 CC=clang MARCH=x86-64-v2 fts-query-oracle
+      - name: make fts-sql-oracle (clang, x86-64-v2)
+        run: make -j2 CC=clang MARCH=x86-64-v2 fts-sql-oracle
 
   linux-sanitizers:
     runs-on: ubuntu-latest
@@ -68,6 +70,10 @@ jobs:
         run: make -j2 CC=clang SAN=1 difftest
       - name: make fts-query-oracle (ASan + UBSan)
         run: make -j2 CC=clang SAN=1 fts-query-oracle FTS_ROUNDS=50
+      - name: make fts-sql-oracle (ASan + UBSan)
+        run: make -j2 CC=clang SAN=1 fts-sql-oracle FTS_SQL_ROUNDS=20
+      - name: make fuzz-fts-driver (ASan + UBSan, 60 s)
+        run: make -j2 CC=clang fuzz-fts-driver FUZZ_SECONDS=60
 
   macos:
     runs-on: macos-latest
@@ -85,6 +91,8 @@ jobs:
         run: make -j3 CC=clang fts-oracle
       - name: make fts-query-oracle (Apple clang)
         run: make -j3 CC=clang fts-query-oracle
+      - name: make fts-sql-oracle (Apple clang)
+        run: make -j3 CC=clang fts-sql-oracle
 
   fts-tables:
     runs-on: ubuntu-latest

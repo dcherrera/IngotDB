@@ -308,9 +308,10 @@ typedef struct {
     const idb_sql_bx *lo, *hi;  /* range bounds */
     int key_aff[IDB_KEY_MAXCOLS + 1];
     int lo_aff, hi_aff;
+    struct idb_fts_plan *fts;   /* FTS: the constraints FTS5 takes (codegen_fts.c) */
 } idb_plan;
 
-enum { IDB_PLAN_SCAN = 0, IDB_PLAN_ROWID_EQ, IDB_PLAN_ROWID_RANGE, IDB_PLAN_INDEX, IDB_PLAN_ROWS };
+enum { IDB_PLAN_SCAN = 0, IDB_PLAN_ROWID_EQ, IDB_PLAN_ROWID_RANGE, IDB_PLAN_INDEX, IDB_PLAN_ROWS, IDB_PLAN_FTS };
 
 /** Choose the access path of FROM item s of the current scope for the conjuncts term[0..n),
  *  using only the items in avail (bit i = item i; outer scopes are always available). */
@@ -353,6 +354,21 @@ int idb_cg_where_begin(idb_cg *g, idb_cg_where *w, const idb_sql_bx *where, cons
                        int norder, const char *desc, int *ordered);
 /** Close the loops. */
 void idb_cg_where_end(idb_cg *g, idb_cg_where *w);
+
+/* codegen_fts.c: fts5 tables (fts_sql.h). plan.c calls the plan functions for an fts5 item. */
+void idb_plan_fts_choose(idb_cg *g, const idb_cg_src *s, const idb_sql_bx *const *conj, int nterm, uint64_t avail,
+                         idb_plan *pl);
+int idb_plan_fts_rank(const idb_plan *pl);
+void idb_plan_fts_begin(idb_cg *g, const idb_cg_src *s, const idb_plan *pl, int done, int *next, int *body);
+int idb_plan_fts_orders(idb_cg *g, const idb_cg_src *s, idb_plan *pl, const idb_sql_bx *const *key, int n,
+                        const char *desc);
+void idb_plan_fts_describe(const idb_cg_src *s, const idb_plan *pl, char *line, size_t cap);
+/** bm25(f, ...) on an fts5 item: code it (1), or 0 when e is not such a call. */
+int idb_cg_fts_call(idb_cg *g, const idb_sql_bx *e, int target);
+/** 1 when the named table is an fts5 table. */
+int idb_cg_fts_target(idb_cg *g, const idb_sql_name *schema, const idb_sql_name *name);
+/** INSERT into the fts5 table loaded as g->ti. */
+int idb_cg_fts_insert(idb_cg *g, const idb_sql_insert *ins);
 
 /* codegen_dml.c */
 int idb_cg_insert(idb_cg *g, const idb_sql_insert *ins);

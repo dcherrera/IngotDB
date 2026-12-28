@@ -34,3 +34,6 @@ error@17: no such function: nosuch	SELECT (coalesce(nosuch(1)) IN (iif(-0.0, low
 error@7: no such function: nosuch	SELECT nosuch(1) + (1 IS NOT NULL) + nosuch2()
 error@7: no such function: nosuch	SELECT nosuch(1) + (1 IS TRUE) + nosuch2()
 error@20: no such column: x	SELECT nosuch(1) + (x IS TRUE)
+ok error: unable to use function MATCH in the requested context	SELECT 'a' MATCH 'b'
+ok error: unable to use function bm25 in the requested context	SELECT bm25(1)
+ok error: unable to use function MATCH in the requested context	SELECT match('a', 'b')
