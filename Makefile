@@ -96,7 +96,7 @@ TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_
          test_idb_blob test_idb_compact test_idb_its_io test_cli \
          test_sql_tok test_sql_parse test_sql_features test_sql_golden test_sql_expr test_sql_value \
          test_sql_keyenc test_sql_table \
-         test_sql_date test_sql_vdbe test_sql_stmt test_sql_api
+         test_sql_date test_sql_vdbe test_sql_stmt test_sql_api test_cli_sql
 TEST_BINS := $(addprefix $(B)/tests/,$(TESTS))
 # Test tools: built with the tests, not run by make test.
 TOOLS := sql/sqlparse sql/sqlrun
@@ -506,6 +506,7 @@ difftest: $(DIFF_BIN) $(TABLE_ORACLE) $(VM_ORACLE) $(QUERY_ORACLE)
 	$(RUN) $(QUERY_ORACLE)
 	$(MAKE) --no-print-directory cli-sqlite-test
 	$(MAKE) --no-print-directory compattest
+	$(MAKE) --no-print-directory cli-import-corpora
 
 -include $(DIFF_OBJ:.o=.d) $(B)/oracle/test_sql_table_oracle.d $(B)/oracle/test_sql_vm_oracle.d \
     $(B)/oracle/test_sql_query_oracle.d
@@ -514,44 +515,54 @@ difftest: $(DIFF_BIN) $(TABLE_ORACLE) $(VM_ORACLE) $(QUERY_ORACLE)
 # Plain build (in `all`): check, dump, stats, compact, snapshot. `make cli-sqlite` links the
 # fetched SQLite (the test oracle) for import-sqlite and verify-against-sqlite; its test runs
 # with `make difftest`.
-CLI_OBJ := $(B)/tools/ingotdb_cli.o
+CLI_OBJ := $(B)/tools/ingotdb_cli.o $(B)/tools/ingotdb_sql.o
+CLI_SQLITE_OBJ := $(B)/tools/ingotdb_sqlite.o $(B)/tools/ingotdb_sqlite_sql.o
 CLI_BIN := $(B)/ingotdb
 CLI_SQLITE_BIN := $(B)/ingotdb-sqlite
 CLI_SQLITE_TEST := $(B)/tests/test_cli_sqlite
+CLI_SCHEMA_TEST := $(B)/tests/test_cli_schema
 
 $(B)/tools/%.o: tools/%.c | submodule-check
 	@mkdir -p $(dir $@)
 	$(CC) $(BASE_CFLAGS) $(IDB_WARN) $(CPPFLAGS_ALL) -Itools -c -o $@ $<
 
-$(B)/tools/ingotdb_sqlite.o: tools/ingotdb_sqlite.c $(ORACLE_DIR)/sqlite3.c | submodule-check
+$(CLI_SQLITE_OBJ): $(B)/tools/%.o: tools/%.c $(ORACLE_DIR)/sqlite3.c | submodule-check
 	@mkdir -p $(dir $@)
 	$(CC) $(BASE_CFLAGS) $(IDB_WARN) $(CPPFLAGS_ALL) -Itools -isystem $(ORACLE_DIR) -c -o $@ $<
 
 $(CLI_BIN): $(B)/tools/ingotdb.o $(CLI_OBJ) $(B)/tools/ingotdb_nosqlite.o $(LIB_IDB) $(LIB_ITS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-$(CLI_SQLITE_BIN): $(B)/tools/ingotdb.o $(CLI_OBJ) $(B)/tools/ingotdb_sqlite.o \
+$(CLI_SQLITE_BIN): $(B)/tools/ingotdb.o $(CLI_OBJ) $(CLI_SQLITE_OBJ) \
                    $(B)/oracle/sqlite3.o $(LIB_IDB) $(LIB_ITS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 $(B)/tests/test_cli: $(B)/tests/test_cli.o $(CLI_OBJ) $(B)/tools/ingotdb_nosqlite.o $(LIB_IDB) $(LIB_ITS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-$(B)/tests/test_cli_sqlite.o: tests/test_cli_sqlite.c $(ORACLE_DIR)/sqlite3.c | submodule-check
+$(B)/tests/test_cli_sql: $(B)/tests/test_cli_sql.o $(CLI_OBJ) $(B)/tools/ingotdb_nosqlite.o $(LIB_IDB) $(LIB_ITS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+$(B)/tests/test_cli_sqlite.o $(B)/tests/test_cli_schema.o: $(B)/tests/%.o: tests/%.c $(ORACLE_DIR)/sqlite3.c | submodule-check
 	@mkdir -p $(dir $@)
 	$(CC) $(BASE_CFLAGS) $(IDB_WARN) $(CPPFLAGS_ALL) -Itests -Itools -isystem $(ORACLE_DIR) \
 	    -DIDB_TEST_TMPDIR='"$(TEST_TMP)"' -c -o $@ $<
 
-$(CLI_SQLITE_TEST): $(B)/tests/test_cli_sqlite.o $(CLI_OBJ) $(B)/tools/ingotdb_sqlite.o \
+$(CLI_SQLITE_TEST): $(B)/tests/test_cli_sqlite.o $(CLI_OBJ) $(CLI_SQLITE_OBJ) \
+                    $(B)/oracle/sqlite3.o $(LIB_IDB) $(LIB_ITS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+$(CLI_SCHEMA_TEST): $(B)/tests/test_cli_schema.o $(CLI_OBJ) $(CLI_SQLITE_OBJ) \
                     $(B)/oracle/sqlite3.o $(LIB_IDB) $(LIB_ITS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 .PHONY: cli cli-sqlite cli-sqlite-test
 cli: $(CLI_BIN)
 cli-sqlite: $(CLI_SQLITE_BIN)
-cli-sqlite-test: $(CLI_SQLITE_TEST)
+cli-sqlite-test: $(CLI_SQLITE_TEST) $(CLI_SCHEMA_TEST)
 	@mkdir -p $(TEST_TMP)
 	$(RUN) $(CLI_SQLITE_TEST)
+	$(RUN) $(CLI_SCHEMA_TEST)
 
 # ---- date/time and printf fuzz targets (Phase 12b) ---------------------------------------
 # The same shape as fuzz-sql: libFuzzer (clang) or the seeded driver (gcc), ASan + UBSan, seeds
@@ -608,6 +619,11 @@ compattest: $(COMPAT_IDB) $(COMPAT_ORA)
 	sh tests/compat/run_compat.sh $(COMPAT_ORA) $(COMPAT_IDB) $(TEST_TMP)/compat "$(RUN)"
 
 # Every mutant in tests/compat/redproof.sh must fail compattest or test_sql_api.
+# import-sqlite --schema + verify on every database the public corpora leave (tests/compat).
+.PHONY: cli-import-corpora
+cli-import-corpora: $(DIFF_BIN) $(CLI_SQLITE_BIN)
+	sh tests/compat/import_corpora.sh $(DIFF_BIN) $(CLI_SQLITE_BIN) $(TEST_TMP)/import-corpora "$(RUN)" tests/diff/corpus/*.sqlrec
+
 .PHONY: compat-redproof
 compat-redproof:
 	CC="$(CC)" sh tests/compat/redproof.sh

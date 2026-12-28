@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 David (Corey) Herrera
 #
-# Red proof for the public SQL API: each mutant breaks one SQLite rule in src/sql/api*.c and
-# must make make compattest or test_sql_api fail. The file is restored (and its object removed,
-# so make cannot skip the rebuild) after each one.
+# Red proof for the public SQL API and the SQL commands of the ingotdb tool: each mutant breaks one
+# rule and must make compattest, test_sql_api, test_cli_sql or make cli-sqlite-test fail. The file
+# is restored (and its object removed, so make cannot skip the rebuild) after each one.
 #   CC=cc sh tests/compat/redproof.sh
 set -u
 CC=${CC:-cc}
@@ -19,10 +19,13 @@ mutant() { # file perl-substitution what
         echo "redproof: pattern not found: $what" >&2
         fail=1
     else
-        rm -f "$cfg/src/sql/$(basename "$f" .c).o"
+        rm -f "$cfg/${f%.c}.o"
         if make -s CC="$CC" compattest >/dev/null 2>&1 &&
            make -s CC="$CC" "$cfg/tests/test_sql_api" >/dev/null 2>&1 &&
-           "$cfg/tests/test_sql_api" >/dev/null 2>&1; then
+           "$cfg/tests/test_sql_api" >/dev/null 2>&1 &&
+           make -s CC="$CC" "$cfg/tests/test_cli_sql" >/dev/null 2>&1 &&
+           "$cfg/tests/test_cli_sql" >/dev/null 2>&1 &&
+           make -s CC="$CC" cli-sqlite-test >/dev/null 2>&1; then
             echo "redproof: NOT caught: $what" >&2
             fail=1
         else
@@ -31,7 +34,7 @@ mutant() { # file perl-substitution what
     fi
     mv "$f.orig" "$f"
     touch "$f"
-    rm -f "$cfg/src/sql/$(basename "$f" .c).o"
+    rm -f "$cfg/${f%.c}.o"
 }
 A=src/sql/api.c U=src/sql/api_util.c
 mutant $A 's/return db->extended \? code : code & 0xff;/return code;/' "codes always extended"
@@ -49,6 +52,16 @@ mutant $U 's/                idb_sql_api_error\(db, IDB_SQL_ABORT, NULL\);\n    
 mutant $U 's/            if \(\*z == 0\) \/\* an unterminated comment is pending: incomplete \(3.54.0\) \*\/\n                return 0;/            if (*z == 0)\n                return state == 1;/' "complete with a trailing -- comment"
 mutant src/sql/func_printf.c 's/            buf\[0\] = \(char\)\(ch & 0xff\);/            buf[0] = (char)(ch + 1);/' "mprintf %c"
 mutant src/sql/func_printf.c 's/(static int64_t arg_integer.*?)if \(is_signed\)/$1if (0)/s' "mprintf signed conversions read unsigned"
+mutant src/sql/codegen_select.c 's/            while \(len && \(z\[len - 1\] == '"'"' '"'"'/            while (0 && (z[len - 1] == '"'"' '"'"'/' "result column names keep trailing spaces"
+mutant src/idb_check.c 's/sql = \(a->tab->flags & IDB_TABLE_SQL\) != 0;/sql = 0;/' "check --deep builds SQL index keys the v1 way"
+T=tools/ingotdb_sqlite_sql.c S=tools/ingotdb_sql.c
+mutant $T 's/    if \(!v \|\| v->type != ty\)\n        return 0;/    return 1;/' "verify: every value matches"
+mutant $T 's/        if \(want != have && \(want \|\| id\)\) \{/        if (0) {/' "verify: counters not compared"
+mutant $T 's/        if \(id && seq > have\)/        if (0)/' "import: AUTOINCREMENT counters not copied"
+mutant $T 's/    for \(size_t k = 0; k < sizeof kinds \/ sizeof kinds\[0\]; k\+\+\) \{\n        if \(run_creates/    for (size_t k = 0; k < 0; k++) {\n        if (run_creates/' "import: no trial of the schema"
+mutant $T 's/        if \(find\(&a, b.name\[k\]\) < 0\) \{/        if (0) {/' "verify: objects only in the store not reported"
+mutant $S 's/write \? IDB_SQL_OPEN_READWRITE \| IDB_SQL_OPEN_CREATE : IDB_SQL_OPEN_READONLY/IDB_SQL_OPEN_READWRITE | IDB_SQL_OPEN_CREATE/' "sql: writes without --write"
+mutant $S 's/        if \(idb_sql_complete\(buf.z\)\) \{/        if (1) {/' "sql prompt: a statement runs before its ;"
 echo "redproof: $n mutants, $([ $fail = 0 ] && echo 'all caught' || echo 'FAILED')"
 make -s CC="$CC" compattest >/dev/null 2>&1 || { echo "redproof: tree not restored" >&2; exit 1; }
 exit $fail
