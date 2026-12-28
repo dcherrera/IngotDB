@@ -21,11 +21,11 @@
 
 #include <stddef.h>
 
+#include "idb_sql.h"
 #include "sql/arena.h"
 #include "sql/ast.h"
 
-/* Result codes (SQLite's numbers, spec §23.8). */
-enum { IDB_SQL_OK = 0, IDB_SQL_ERROR = 1, IDB_SQL_NOMEM = 7, IDB_SQL_TOOBIG = 18 };
+/* Result codes: IDB_SQL_OK, _ERROR, _NOMEM, _TOOBIG (SQLite's numbers, idb_sql.h). */
 
 /** Limits; zero fields take SQLite 3.54.0's defaults. */
 typedef struct {

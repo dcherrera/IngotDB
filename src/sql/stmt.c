@@ -131,7 +131,7 @@ void idb_sql_conn_close(idb_sql_conn *c)
     if (!c)
         return;
     while (c->stmts)
-        idb_sql_finalize(c->stmts);
+        idb_sql_prep_finalize(c->stmts);
     if (c->txn)
         idb_rollback(c->txn);
     for (int i = 0; i < c->nsps; i++)
@@ -218,11 +218,11 @@ void idb_sql_conn_set_random(idb_sql_conn *c, uint64_t (*fn)(void *), void *user
 }
 
 idb_sql_env *idb_sql_conn_env(idb_sql_conn *c) { return &c->env; }
-int64_t idb_sql_changes(const idb_sql_conn *c) { return c->env.changes; }
-int64_t idb_sql_total_changes(const idb_sql_conn *c) { return c->env.total_changes; }
-int64_t idb_sql_last_insert_rowid(const idb_sql_conn *c) { return c->env.last_insert_rowid; }
-const char *idb_sql_errmsg(const idb_sql_conn *c) { return c->errmsg; }
-int idb_sql_errcode(const idb_sql_conn *c) { return c->errcode; }
+int64_t idb_sql_conn_changes(const idb_sql_conn *c) { return c->env.changes; }
+int64_t idb_sql_conn_total_changes(const idb_sql_conn *c) { return c->env.total_changes; }
+int64_t idb_sql_conn_last_insert_rowid(const idb_sql_conn *c) { return c->env.last_insert_rowid; }
+const char *idb_sql_conn_errmsg(const idb_sql_conn *c) { return c->errmsg; }
+int idb_sql_conn_errcode(const idb_sql_conn *c) { return c->errcode; }
 int idb_sql_error_offset(const idb_sql_conn *c) { return c->erroff; }
 
 /* ---- SAVEPOINT / RELEASE / ROLLBACK TO ---- */
@@ -405,7 +405,7 @@ int idb_sql_bind_index(const idb_sql_prep *s, const char *name)
     return 0;
 }
 
-int idb_sql_clear_bindings(idb_sql_prep *s)
+int idb_sql_prep_clear_bindings(idb_sql_prep *s)
 {
     for (int i = 0; i < s->nparams; i++)
         idb_sql_value_clear(&s->params[i]);
@@ -493,7 +493,7 @@ static int start(idb_sql_prep *s)
     return IDB_VM_OK;
 }
 
-int idb_sql_step(idb_sql_prep *s)
+int idb_sql_prep_step(idb_sql_prep *s)
 {
     idb_sql_conn *c = s->conn;
     int rc;
@@ -537,7 +537,7 @@ int idb_sql_step(idb_sql_prep *s)
     return rc;
 }
 
-int idb_sql_column_count(const idb_sql_prep *s)
+int idb_sql_prep_column_count(const idb_sql_prep *s)
 {
     return s->prog.ncolumns;
 }
@@ -549,7 +549,7 @@ idb_sql_value *idb_sql_column_value(idb_sql_prep *s, int i)
     return (idb_sql_value *)&s->vm.row[i];
 }
 
-const char *idb_sql_column_name(const idb_sql_prep *s, int i)
+const char *idb_sql_prep_column_name(const idb_sql_prep *s, int i)
 {
     if (i < 0 || i >= s->prog.ncolumns || !s->prog.colnames)
         return NULL;
@@ -561,7 +561,7 @@ int idb_sql_readonly(const idb_sql_prep *s)
     return s->prog.readonly && !s->prog.notxn;
 }
 
-int idb_sql_reset(idb_sql_prep *s)
+int idb_sql_prep_reset(idb_sql_prep *s)
 {
     int rc = s->last_rc == IDB_VM_DONE || s->last_rc == IDB_VM_ROW ? IDB_VM_OK : s->last_rc;
 
@@ -571,7 +571,7 @@ int idb_sql_reset(idb_sql_prep *s)
     return rc;
 }
 
-void idb_sql_finalize(idb_sql_prep *s)
+void idb_sql_prep_finalize(idb_sql_prep *s)
 {
     idb_sql_conn *c;
 
@@ -585,7 +585,7 @@ void idb_sql_finalize(idb_sql_prep *s)
         c->stmts = s->next;
     if (s->next)
         s->next->prev = s->prev;
-    idb_sql_clear_bindings(s);
+    idb_sql_prep_clear_bindings(s);
     free(s->params);
     if (s->compiled)
         idb_vprog_free(&s->prog);
@@ -593,7 +593,7 @@ void idb_sql_finalize(idb_sql_prep *s)
     free(s);
 }
 
-int idb_sql_exec(idb_sql_conn *c, const char *sql)
+int idb_sql_conn_exec(idb_sql_conn *c, const char *sql)
 {
     size_t off = 0, len = strlen(sql);
 
@@ -606,17 +606,17 @@ int idb_sql_exec(idb_sql_conn *c, const char *sql)
         off += used ? used : len - off;
         if (!s)
             continue;
-        while ((rc = idb_sql_step(s)) == IDB_VM_ROW)
+        while ((rc = idb_sql_prep_step(s)) == IDB_VM_ROW)
             ;
         if (rc != IDB_VM_DONE) {
             char msg[600];
             int code = c->errcode, eoff = c->erroff;
             snprintf(msg, sizeof msg, "%s", c->errmsg);
-            idb_sql_finalize(s);
+            idb_sql_prep_finalize(s);
             set_error(c, rc, code, eoff, msg);
             return rc;
         }
-        idb_sql_finalize(s);
+        idb_sql_prep_finalize(s);
     }
     clear_error(c);
     return IDB_VM_OK;
@@ -627,7 +627,7 @@ const char *idb_sql_plan(idb_sql_prep *s)
     return s->prog.plan ? s->prog.plan : "";
 }
 
-size_t idb_sql_explain(idb_sql_prep *s, char *buf, size_t cap)
+size_t idb_sql_prep_explain(idb_sql_prep *s, char *buf, size_t cap)
 {
     const char *plan = idb_sql_plan(s);
     size_t n = (size_t)snprintf(buf, cap, "%s", plan);

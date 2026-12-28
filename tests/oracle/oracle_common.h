@@ -287,13 +287,13 @@ static ORACLE_UNUSED void run_idb(idb_sql_conn *c, const char *sql, int nparam, 
     r->nrows = 0;
     r->prepared = rc == IDB_VM_OK && st;
     if (!r->prepared) {
-        tb_printf(&r->tail, "P%d:%s", rc, idb_sql_errmsg(c));
+        tb_printf(&r->tail, "P%d:%s", rc, idb_sql_conn_errmsg(c));
         return;
     }
     for (int i = 0; i < nparam && i < idb_sql_bind_count(st); i++)
         idb_sql_bind(st, i + 1, &PARAMS[i]);
-    while ((rc = idb_sql_step(st)) == IDB_VM_ROW) {
-        for (int k = 0; k < idb_sql_column_count(st); k++) {
+    while ((rc = idb_sql_prep_step(st)) == IDB_VM_ROW) {
+        for (int k = 0; k < idb_sql_prep_column_count(st); k++) {
             if (k)
                 tb_printf(&r->rows, ",");
             canon_idb(&r->rows, idb_sql_column_value(st, k));
@@ -301,9 +301,9 @@ static ORACLE_UNUSED void run_idb(idb_sql_conn *c, const char *sql, int nparam, 
         tb_printf(&r->rows, "\n");
         r->nrows++;
     }
-    tb_printf(&r->tail, "R%d/%d:%s", rc, rc == IDB_VM_DONE ? 0 : idb_sql_errcode(c),
-              rc == IDB_VM_DONE ? "" : idb_sql_errmsg(c));
-    idb_sql_finalize(st);
+    tb_printf(&r->tail, "R%d/%d:%s", rc, rc == IDB_VM_DONE ? 0 : idb_sql_conn_errcode(c),
+              rc == IDB_VM_DONE ? "" : idb_sql_conn_errmsg(c));
+    idb_sql_prep_finalize(st);
     if (!ordered)
         sort_rows(&r->rows);
 }

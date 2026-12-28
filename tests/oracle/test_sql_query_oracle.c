@@ -423,11 +423,11 @@ static void round_once(const char *base, int round, long nstmts, counts *cn)
         EXPECT(strcmp(ra.tail.z, rb.tail.z) == 0 && strcmp(ra.rows.z ? ra.rows.z : "", rb.rows.z ? rb.rows.z : "") == 0,
                "round %d stmt %ld: %s\n  sqlite %s%s\n  idb    %s%s", round, i, sql.z, ra.rows.z ? ra.rows.z : "",
                ra.tail.z, rb.rows.z ? rb.rows.z : "", rb.tail.z);
-        EXPECT(sqlite3_changes64(s.sq) == idb_sql_changes(s.c) &&
-                   sqlite3_last_insert_rowid(s.sq) == idb_sql_last_insert_rowid(s.c),
+        EXPECT(sqlite3_changes64(s.sq) == idb_sql_conn_changes(s.c) &&
+                   sqlite3_last_insert_rowid(s.sq) == idb_sql_conn_last_insert_rowid(s.c),
                "round %d stmt %ld: %s\n  changes %lld/%lld rowid %lld/%lld", round, i, sql.z,
-               (long long)sqlite3_changes64(s.sq), (long long)idb_sql_changes(s.c),
-               (long long)sqlite3_last_insert_rowid(s.sq), (long long)idb_sql_last_insert_rowid(s.c));
+               (long long)sqlite3_changes64(s.sq), (long long)idb_sql_conn_changes(s.c),
+               (long long)sqlite3_last_insert_rowid(s.sq), (long long)idb_sql_conn_last_insert_rowid(s.c));
         if (strncmp(sql.z, "SELECT", 6) == 0 || strncmp(sql.z, "WITH", 4) == 0) {
             run_idb(s.off, sql.z, NPARAM, 0, &rc);
             sort_rows(&rb.rows);

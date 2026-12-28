@@ -11,11 +11,10 @@
  * @status Complete for Phase 14b.
  * @issues None
  * @todo Phase 17: BEGIN / COMMIT / ROLLBACK as SQL (idb_sql_conn_begin is the C form), pragmas.
- *       Phase 18: the public API, FULLMUTEX, READONLY opens, trace.
  *
  * Results use SQLite's numbers (vdbe.h IDB_VM_*: OK 0, ERROR 1, BUSY 5, ... ROW 100, DONE 101);
- * idb_sql_errcode gives the extended code (CONSTRAINT_NOTNULL 1299, _PRIMARYKEY 1555, _UNIQUE
- * 2067, _ROWID 2579). A connection is not thread-safe (Phase 18 adds its mutex).
+ * idb_sql_conn_errcode gives the extended code (CONSTRAINT_NOTNULL 1299, _PRIMARYKEY 1555, _UNIQUE
+ * 2067, _ROWID 2579). A connection is not thread-safe (idb_sql.h's connections add the mutex).
  *
  * Transactions: with none open (autocommit) each statement runs in its own (a read
  * transaction for a read-only one, held until it ends or is reset; a write transaction
@@ -65,12 +64,12 @@ void idb_sql_conn_set_random(idb_sql_conn *c, uint64_t (*fn)(void *), void *user
 
 /** The connection state functions read (changes(), last_insert_rowid(); tests set it). */
 idb_sql_env *idb_sql_conn_env(idb_sql_conn *c);
-int64_t idb_sql_changes(const idb_sql_conn *c);
-int64_t idb_sql_total_changes(const idb_sql_conn *c);
-int64_t idb_sql_last_insert_rowid(const idb_sql_conn *c);
+int64_t idb_sql_conn_changes(const idb_sql_conn *c);
+int64_t idb_sql_conn_total_changes(const idb_sql_conn *c);
+int64_t idb_sql_conn_last_insert_rowid(const idb_sql_conn *c);
 /** The last error's message ("not an error" after success) and extended code. */
-const char *idb_sql_errmsg(const idb_sql_conn *c);
-int idb_sql_errcode(const idb_sql_conn *c);
+const char *idb_sql_conn_errmsg(const idb_sql_conn *c);
+int idb_sql_conn_errcode(const idb_sql_conn *c);
 /** Byte offset of the token the last prepare error names, -1 if none. */
 int idb_sql_error_offset(const idb_sql_conn *c);
 
@@ -86,27 +85,27 @@ int idb_sql_bind(idb_sql_prep *s, int i, const idb_sql_value *v);
 int idb_sql_bind_count(const idb_sql_prep *s);
 /** The number of a named parameter (":x", "?3"), 0 if none. */
 int idb_sql_bind_index(const idb_sql_prep *s, const char *name);
-int idb_sql_clear_bindings(idb_sql_prep *s);
+int idb_sql_prep_clear_bindings(idb_sql_prep *s);
 
-/** IDB_VM_ROW (a row: idb_sql_column_value), IDB_VM_DONE, or an error (idb_sql_errmsg). */
-int idb_sql_step(idb_sql_prep *s);
-int idb_sql_column_count(const idb_sql_prep *s);
+/** IDB_VM_ROW (a row: idb_sql_column_value), IDB_VM_DONE, or an error (idb_sql_conn_errmsg). */
+int idb_sql_prep_step(idb_sql_prep *s);
+int idb_sql_prep_column_count(const idb_sql_prep *s);
 /** Value of column i of the current row (valid until the next step / reset / finalize), NULL
  *  out of range or without a row. */
 idb_sql_value *idb_sql_column_value(idb_sql_prep *s, int i);
-const char *idb_sql_column_name(const idb_sql_prep *s, int i);
+const char *idb_sql_prep_column_name(const idb_sql_prep *s, int i);
 /** 1 if the statement never writes (sqlite3_stmt_readonly). */
 int idb_sql_readonly(const idb_sql_prep *s);
 /** End the current execution (bindings stay). Returns the error of the last step, else OK. */
-int idb_sql_reset(idb_sql_prep *s);
-void idb_sql_finalize(idb_sql_prep *s);
+int idb_sql_prep_reset(idb_sql_prep *s);
+void idb_sql_prep_finalize(idb_sql_prep *s);
 
 /** Run every statement of sql (rows are discarded). */
-int idb_sql_exec(idb_sql_conn *c, const char *sql);
+int idb_sql_conn_exec(idb_sql_conn *c, const char *sql);
 
 /** The plan ("SCAN t", "SEARCH t USING INDEX i (a=?)", "USE TEMP B-TREE FOR ORDER BY") then
  *  the program listing; snprintf rules. */
-size_t idb_sql_explain(idb_sql_prep *s, char *buf, size_t cap);
+size_t idb_sql_prep_explain(idb_sql_prep *s, char *buf, size_t cap);
 /** Just the plan lines. */
 const char *idb_sql_plan(idb_sql_prep *s);
 

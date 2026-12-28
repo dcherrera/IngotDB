@@ -125,7 +125,7 @@ int main(int argc, char **argv)
         size_t used = 0;
         int rc = idb_sql_prepare(c, sql + off, (long long)(len - off), &s, &used);
         if (rc) {
-            printf("error %d: %s\n", idb_sql_errcode(c), idb_sql_errmsg(c));
+            printf("error %d: %s\n", idb_sql_conn_errcode(c), idb_sql_conn_errmsg(c));
             /* skip to the next ';' */
             const char *semi = strchr(sql + off, ';');
             off = semi ? (size_t)(semi - sql) + 1 : len;
@@ -136,18 +136,18 @@ int main(int argc, char **argv)
             continue;
         if (explain & 8) {
             printf("prepared\n");
-            idb_sql_finalize(s);
+            idb_sql_prep_finalize(s);
             continue;
         }
         if (explain & 1) {
             static char buf[1 << 16];
-            idb_sql_explain(s, buf, sizeof buf);
+            idb_sql_prep_explain(s, buf, sizeof buf);
             printf("%s", buf);
         }
         printf("ok");
-        while ((rc = idb_sql_step(s)) == IDB_VM_ROW) {
+        while ((rc = idb_sql_prep_step(s)) == IDB_VM_ROW) {
             printf(" [");
-            for (int k = 0; k < idb_sql_column_count(s); k++) {
+            for (int k = 0; k < idb_sql_prep_column_count(s); k++) {
                 if (k)
                     putchar(',');
                 value(idb_sql_column_value(s, k));
@@ -155,10 +155,10 @@ int main(int argc, char **argv)
             printf("]");
         }
         if (rc != IDB_VM_DONE)
-            printf(" error %d: %s", idb_sql_errcode(c), idb_sql_errmsg(c));
-        printf(" changes=%lld rowid=%lld\n", (long long)idb_sql_changes(c),
-               (long long)idb_sql_last_insert_rowid(c));
-        idb_sql_finalize(s);
+            printf(" error %d: %s", idb_sql_conn_errcode(c), idb_sql_conn_errmsg(c));
+        printf(" changes=%lld rowid=%lld\n", (long long)idb_sql_conn_changes(c),
+               (long long)idb_sql_conn_last_insert_rowid(c));
+        idb_sql_prep_finalize(s);
     }
     free(sql);
     idb_sql_conn_close(c);

@@ -15,6 +15,7 @@
  * Ported from SQLite (printf.c, public domain) step for step. %T and %S (internal-only) stop the
  * output where they stand, as does any unknown conversion; %n consumes nothing.
  */
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -59,15 +60,19 @@ static const et_info fmtinfo[25] = {
     {'c', 0, 0, ET_CHARX, 0, 0, 23},
 };
 
-/* The SQL arguments (SQLite's PrintfArguments). */
+/* The SQL arguments (SQLite's PrintfArguments), or with ap set the C arguments of
+ * idb_sql_vmprintf (SQLite's non-SQLFUNC mode: each conversion reads its C type). */
 typedef struct {
     idb_sql_func_ctx *c;
     idb_sql_value **argv;
     int n, used;
+    va_list *ap;
 } pf_args;
 
 static int64_t arg_int(pf_args *a)
 {
+    if (a->ap)
+        return va_arg(*a->ap, int);
     if (a->n <= a->used)
         return 0;
     return idb_sql_value_int64(a->argv[a->used++]);
@@ -75,6 +80,8 @@ static int64_t arg_int(pf_args *a)
 
 static double arg_double(pf_args *a)
 {
+    if (a->ap)
+        return va_arg(*a->ap, double);
     if (a->n <= a->used)
         return 0.0;
     return idb_sql_value_double(a->argv[a->used++]);
@@ -82,6 +89,8 @@ static double arg_double(pf_args *a)
 
 static const char *arg_text(pf_args *a)
 {
+    if (a->ap)
+        return va_arg(*a->ap, const char *);
     if (a->n <= a->used)
         return NULL;
     return idb_sql_func_arg_text(a->c, a->argv[a->used++]);
@@ -113,8 +122,21 @@ static char *temp_buf(idb_sql_str *acc, int64_t n)
 
 typedef struct {
     int left, prefix, alt, alt2, zeropad, thousand;
+    int nlong;          /* 'l' count (C arguments: int, long, long long) */
     int64_t width, precision;
 } pf_spec;
+
+/* An integer conversion's argument: a SQL value, or the C type its 'l's and sign name. */
+static int64_t arg_integer(pf_args *a, const pf_spec *f, int is_signed)
+{
+    if (!a->ap)
+        return arg_int(a);
+    if (is_signed)
+        return f->nlong > 1 ? va_arg(*a->ap, long long)
+               : f->nlong ? va_arg(*a->ap, long) : va_arg(*a->ap, int);
+    return (int64_t)(f->nlong > 1 ? va_arg(*a->ap, unsigned long long)
+                     : f->nlong ? va_arg(*a->ap, unsigned long) : va_arg(*a->ap, unsigned int));
+}
 
 /* Integer conversions (etDECIMAL, etRADIX, etORDINAL, etPOINTER) into zout[0..nout); the text
  * is *text, *length bytes. Returns 0, or -1 when the scratch buffer could not be had. */
@@ -129,7 +151,7 @@ static int fmt_integer(idb_sql_str *acc, const et_info *info, int xtype, pf_spec
     if (xtype != ET_DECIMAL)
         f->thousand = 0;
     if (info->flags & FLAG_SIGNED) {
-        int64_t v = arg_int(args);
+        int64_t v = arg_integer(args, f, 1);
         if (v < 0) {
             lv = ~(uint64_t)v + 1;
             prefix = '-';
@@ -137,8 +159,11 @@ static int fmt_integer(idb_sql_str *acc, const et_info *info, int xtype, pf_spec
             lv = (uint64_t)v;
             prefix = (char)f->prefix;
         }
+    } else if (xtype == ET_POINTER && args->ap) {
+        lv = (uint64_t)(uintptr_t)va_arg(*args->ap, void *);
+        prefix = 0;
     } else {
-        lv = (uint64_t)arg_int(args);
+        lv = (uint64_t)arg_integer(args, f, 0);
         prefix = 0;
     }
     if (lv == 0)
@@ -394,10 +419,30 @@ static int fmt_escape(idb_sql_str *acc, int xtype, pf_spec *f, pf_args *args, ch
 /* %c: the first character of the text argument (a NUL byte for NULL), repeated precision times. */
 static void fmt_char(idb_sql_str *acc, pf_spec *f, pf_args *args, char *buf, int64_t *length)
 {
-    const char *t = arg_text(args);
+    const char *t = args->ap ? NULL : arg_text(args);
     int64_t len = 1;
 
-    if (t) {
+    if (args->ap) { /* a C unsigned int: the code point as UTF-8 */
+        unsigned ch = va_arg(*args->ap, unsigned);
+        if (ch < 0x80) {
+            buf[0] = (char)(ch & 0xff);
+        } else if (ch < 0x800) {
+            buf[0] = (char)(0xc0 + ((ch >> 6) & 0x1f));
+            buf[1] = (char)(0x80 + (ch & 0x3f));
+            len = 2;
+        } else if (ch < 0x10000) {
+            buf[0] = (char)(0xe0 + ((ch >> 12) & 0x0f));
+            buf[1] = (char)(0x80 + ((ch >> 6) & 0x3f));
+            buf[2] = (char)(0x80 + (ch & 0x3f));
+            len = 3;
+        } else {
+            buf[0] = (char)(0xf0 + ((ch >> 18) & 0x07));
+            buf[1] = (char)(0x80 + ((ch >> 12) & 0x3f));
+            buf[2] = (char)(0x80 + ((ch >> 6) & 0x3f));
+            buf[3] = (char)(0x80 + (ch & 0x3f));
+            len = 4;
+        }
+    } else if (t) {
         int c = (unsigned char)*t++;
         buf[0] = (char)c;
         if ((c & 0xc0) == 0xc0)
@@ -449,9 +494,12 @@ static int parse_spec(const char **pfmt, pf_spec *f, pf_args *args)
         case ',': f->thousand = ','; break;
         default: done = 1; break;
         case 'l':
+            f->nlong = 1;
             c = (unsigned char)*++fmt;
-            if (c == 'l')
+            if (c == 'l') {
+                f->nlong = 2;
                 c = (unsigned char)*++fmt;
+            }
             done = 1;
             break;
         case '1': case '2': case '3': case '4': case '5':
@@ -556,6 +604,8 @@ static void pf_format(idb_sql_str *acc, const char *fmt, pf_args *args)
             text = buf;
             break;
         case ET_SIZE:
+            if (args->ap) /* C %n: the bytes so far */
+                *va_arg(*args->ap, int *) = (int)acc->n;
             length = f.width = 0;
             break;
         case ET_PERCENT:
@@ -570,6 +620,8 @@ static void pf_format(idb_sql_str *acc, const char *fmt, pf_args *args)
         case ET_STRING:
         case ET_DYNSTRING:
             text = arg_text(args);
+            if (text && xtype == ET_DYNSTRING && args->ap)
+                extra = (char *)(uintptr_t)text; /* C %z: freed once copied */
             if (!text)
                 text = "";
             if (f.precision >= 0) {
@@ -624,7 +676,7 @@ static void pf_format(idb_sql_str *acc, const char *fmt, pf_args *args)
 
 static void printf_fn(idb_sql_func_ctx *c, int argc, idb_sql_value **argv)
 {
-    pf_args a = {c, argv + 1, argc - 1, 0};
+    pf_args a = {c, argv + 1, argc - 1, 0, NULL};
     const char *fmt;
     idb_sql_str acc;
 
@@ -645,3 +697,21 @@ const idb_sql_func_def idb_sql_func_printf[] = {
 };
 const int idb_sql_func_printf_count =
     (int)(sizeof idb_sql_func_printf / sizeof idb_sql_func_printf[0]);
+
+char *idb_sql_printf_c(const char *fmt, va_list ap)
+{
+    pf_args a = {NULL, NULL, 0, 0, NULL};
+    idb_sql_str acc;
+    va_list cp;
+
+    va_copy(cp, ap);
+    a.ap = &cp;
+    idb_sql_str_init(&acc, NULL);
+    pf_format(&acc, fmt, &a);
+    va_end(cp);
+    if (acc.err) {
+        idb_sql_str_free(&acc);
+        return NULL;
+    }
+    return acc.z ? acc.z : calloc(1, 1);
+}
