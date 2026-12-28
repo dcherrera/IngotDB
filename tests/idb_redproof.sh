@@ -466,9 +466,15 @@ m its_io_open_bypass src/idb_ingotts.c test_idb_its_io \
 m its_io_no_full src/idb_ingotts.c test_idb_its_io \
 	's/return x->full ? x->io->full_fsync(x->io->ctx, fd) : x->io->fsync(x->io->ctx, fd);/return x->io->fsync(x->io->ctx, fd);/'
 m its_io_mode_0644 src/idb_ingotts.c test_idb_its_io \
-	's/return x->io->open(x->io->ctx, path, f, 0600);/return x->io->open(x->io->ctx, path, f, (uint32_t)mode);/'
+	's/fd = x->io->open(x->io->ctx, path, f, 0600);/fd = x->io->open(x->io->ctx, path, f, (uint32_t)mode);/'
 m its_io_dir_as_file src/idb_ingotts.c test_idb_its_io \
 	's/f = S_ISDIR(st.mode) ? IDB_IO_DIR : IDB_IO_RDONLY;/f = IDB_IO_RDONLY;/'
+m its_open_gone_eio src/idb_ingotts.c test_idb_its_io \
+	's/rc = r->io.gone ? IDB_ECORRUPT : read_err(rc);/rc = read_err(rc);/'
+m its_open_gone_open_unseen src/idb_ingotts.c test_idb_its_io \
+	's/^    x->gone |= acc == O_RDONLY \&\& fd == -ENOENT;$//'
+m its_open_gone_any_error src/idb_ingotts.c test_idb_its_io \
+	's/x->gone |= acc == O_RDONLY \&\& fd == -ENOENT;/x->gone |= acc == O_RDONLY \&\& fd < 0;/'
 m seal_shard_posix src/idb_seal.c test_idb_its_io \
 	's/^                        .io = io,$/                        .io = NULL,/'
 m seal_shard_no_full src/idb_seal.c test_idb_its_io \

@@ -88,8 +88,9 @@ transaction's frames are scanned and its shards opened before it is applied, so 
 still read it.
 
 A handle that read `CURRENT` just before a seal or compaction installed can find a file its manifest names already unlinked
-(a sealed log, a compacted segment, a dead blob shard). The refresh then sees `CURRENT` moved since it was read and loads the
-newer manifest, up to 8 times; with `CURRENT` unchanged the `IDB_ECORRUPT` stands.
+(a sealed log, a compacted segment, a dead blob shard), even after checking it is there: a missing file reads as
+`IDB_ECORRUPT` at every step, IngotTS's own open included. The refresh then sees `CURRENT` moved since it was read and loads
+the newer manifest, up to 8 times; with `CURRENT` unchanged the `IDB_ECORRUPT` stands.
 
 ## Logs, freezes and the manifest
 

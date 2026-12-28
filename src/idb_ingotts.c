@@ -27,6 +27,7 @@ typedef struct {
     its_io its; /* its.ctx = this */
     const struct idb_io *io;
     int full;   /* fsync and fdatasync are full_fsync */
+    int gone;   /* a read-only open found no file */
 } idb_its_io;
 
 struct idb_its_writer {
@@ -58,8 +59,8 @@ struct idb_its_dict {
  * a new one can't be dropped unseen. A directory is opened as one (IDB_IO_DIR). */
 static int io_open(void *ctx, const char *path, int flags, int mode)
 {
-    const idb_its_io *x = ctx;
-    int acc = flags & O_ACCMODE;
+    idb_its_io *x = ctx;
+    int acc = flags & O_ACCMODE, fd;
     uint32_t f = 0;
 
     (void)mode; /* new shards are 0600, like the store's other files */
@@ -69,14 +70,18 @@ static int io_open(void *ctx, const char *path, int flags, int mode)
         idb_io_stat_t st;
         int rc = x->io->stat(x->io->ctx, path, &st);
 
-        if (rc < 0)
+        if (rc < 0) {
+            x->gone |= rc == -ENOENT;
             return rc;
+        }
         f = S_ISDIR(st.mode) ? IDB_IO_DIR : IDB_IO_RDONLY;
     } else {
         f = IDB_IO_RDWR;
     }
     f |= (flags & O_CREAT ? IDB_IO_CREATE : 0u) | (flags & O_EXCL ? IDB_IO_EXCL : 0u);
-    return x->io->open(x->io->ctx, path, f, 0600);
+    fd = x->io->open(x->io->ctx, path, f, 0600);
+    x->gone |= acc == O_RDONLY && fd == -ENOENT;
+    return fd;
 }
 
 static int io_close(void *ctx, int fd)
@@ -161,6 +166,7 @@ static void io_init(idb_its_io *x, const struct idb_io *io, int full)
                       .unlink = io_unlink};
     x->io = io ? io : idb_io_posix();
     x->full = full;
+    x->gone = 0;
 }
 
 static int write_err(int rc)
@@ -305,8 +311,10 @@ int idb_its_open(const char *path, const idb_its_dict *const *dicts, int n,
     io_init(&r->io, io, 0);
     rc = its_shard_open_io(path, ds, n, &r->io.its, &r->s, NULL, 0);
     if (rc) {
+        /* gone since the caller's check: a seal or compaction installed and cleanup unlinked it */
+        rc = r->io.gone ? IDB_ECORRUPT : read_err(rc);
         free(r);
-        return read_err(rc);
+        return rc;
     }
     its_shard_info(r->s, &m);
     if (m.major != 2 || m.sep != ITS_SEP_NONE ||

@@ -20,7 +20,9 @@
  * store's other files; with full_sync its fsyncs are idb_io full_fsync (IDB_SYNC_FULL).
  *
  * Errors: IngotTS codes are mapped here. Reading: ITS_EIO -> IDB_EIO, ITS_ENOMEM -> IDB_ENOMEM,
- * everything else (a header, index, footer, frame or checksum failure) -> IDB_ECORRUPT.
+ * everything else (a header, index, footer, frame or checksum failure) -> IDB_ECORRUPT. A shard
+ * that is not there when opened is IDB_ECORRUPT too, like a named file that is missing elsewhere:
+ * a refresh reads that as "CURRENT may have moved" and retries.
  * Writing: ITS_EIO -> IDB_EIO, ITS_ENOMEM -> IDB_ENOMEM, ITS_EARG / ITS_ETOOBIG -> IDB_EARG.
  */
 #ifndef IDB_INGOTTS_H
@@ -85,7 +87,8 @@ void idb_its_abandon(idb_its_writer *w);
 /** Open a sealed shard (mmap; header, footer, index and frame headers checked). dicts: the
  *  dictionaries the shard may name (n may be 0); the one it names must outlive the reader. io
  *  (NULL = POSIX) must outlive the reader.
- *  its_io: stat, open, fstat, mmap, close. @return 0, IDB_ECORRUPT, IDB_EIO or IDB_ENOMEM */
+ *  its_io: stat, open, fstat, mmap, close. @return 0, IDB_ECORRUPT (malformed, or no file),
+ *  IDB_EIO or IDB_ENOMEM */
 int idb_its_open(const char *path, const idb_its_dict *const *dicts, int n,
                  const struct idb_io *io, idb_its_reader **out);
 

@@ -313,6 +313,7 @@ shards): `src/idb_ingotts.c` passes IngotTS an `its_io` table that maps each cal
 | `close`, `pwrite`, `ftruncate`, `mmap_ro`, `munmap`, `unlink` | the same call |
 | `fsize` | `fstat` (`size`) |
 
-`tests/test_idb_its_io.c` counts these calls per file kind with a recording backend and injects write and sync faults into
-shard files. IngotDB's own I/O: the segment size and hash check at open, the hash after writing, `mkdir seg/ blob/ dict/`, their
+`tests/test_idb_its_io.c` counts these calls per file kind with a recording backend and injects write, sync and open faults
+into shard files. A shard missing at IngotTS's open is `IDB_ECORRUPT` (a refresh retries it, docs/concurrency.md); any other
+open error is `IDB_EIO`. IngotDB's own I/O: the segment size and hash check at open, the hash after writing, `mkdir seg/ blob/ dict/`, their
 fsyncs, dictionary files, blob read-back of an unsealed shard, snapshot copies and the unlinks.

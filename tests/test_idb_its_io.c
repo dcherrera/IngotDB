@@ -5,7 +5,8 @@
  * @brief Shard file I/O goes through idb_io (IngotTS's its_io hook, src/idb_ingotts.c): a
  *        recording backend sees every segment and blob shard create (0600), write, sync and
  *        map, the directory sync after a create, and IDB_SYNC_FULL as full_fsync; faults it
- *        injects into a shard's write or sync fail the seal or the commit and lose nothing.
+ *        injects into a shard's write or sync fail the seal or the commit and lose nothing; a
+ *        shard gone by the time IngotTS opens it reads as IDB_ECORRUPT (a refresh retries that).
  *
  * @status Active
  * @issues None
@@ -44,7 +45,7 @@ static struct {
 } MAPS[MAXMAP];
 /* Fault: FAIL_ERR into op FAIL_OP on FAIL_KIND files, after FAIL_SKIP such calls pass. */
 static int FAIL_KIND, FAIL_OP, FAIL_ERR, FAIL_SKIP;
-enum { OP_PWRITE = 1, OP_SYNC };
+enum { OP_PWRITE = 1, OP_SYNC, OP_OPEN };
 static struct idb_io REC;
 
 static int ends_with(const char *s, const char *suf)
@@ -82,8 +83,14 @@ static int take_fault(int kind, int op)
 
 static int rec_open(void *ctx, const char *path, uint32_t flags, uint32_t mode)
 {
-    int fd = idb_io_posix()->open(ctx, path, flags, mode), k = path_kind(path, flags);
+    int k = path_kind(path, flags), fd;
 
+    pthread_mutex_lock(&MU);
+    fd = !(flags & IDB_IO_CREATE) && take_fault(k, OP_OPEN) ? -FAIL_ERR : 0;
+    pthread_mutex_unlock(&MU);
+    if (fd < 0)
+        return fd;
+    fd = idb_io_posix()->open(ctx, path, flags, mode);
     pthread_mutex_lock(&MU);
     if (fd >= 0 && fd < MAXFD)
         FD_KIND[fd] = k;
@@ -508,6 +515,59 @@ static void blob_fault(void)
     idb_close(db);
 }
 
+/* idb_get's rc for row k (or idb_begin's). */
+static int read_rc(idb *db, int64_t k)
+{
+    idb_txn *t;
+    idb_val key = {.type = IDB_INT, .i = k}, row[2];
+    int rc = idb_begin(db, IDB_READ, &t);
+
+    if (rc)
+        return rc;
+    rc = idb_get(t, "t", &key, row, 2);
+    idb_rollback(t);
+    return rc;
+}
+
+/* A shard there for idb's own check but gone when IngotTS opens it (skip = the opens that pass:
+ * a segment's size + hash check opens it first; a blob shard is only stat'ed) is what a refresh
+ * sees when a seal or compaction installs and cleanup unlinks in between: IDB_ECORRUPT, which the
+ * refresh retries once CURRENT has moved. Any other open error stays IDB_EIO. */
+static void open_gone(int kind, int skip)
+{
+    const int errs[2] = {ENOENT, EIO};
+    idb *db;
+
+    new_dir(kind == K_SEG ? "seggone" : "blobgone");
+    rec_reset();
+    db = open_db(IDB_SYNC_DATA);
+    if (!db)
+        return;
+    make_table(db);
+    fill_store(db, 120);
+    CHECK(seal_all(db) >= 2);
+    idb_close(db);
+    for (int i = 0; i < 2; i++) {
+        idb_opts o = {.io = &REC, .sync = IDB_SYNC_DATA};
+        int rc;
+
+        db = NULL;
+        arm(kind, OP_OPEN, errs[i], skip);
+        rc = idb_open(SDIR, &o, &db, NULL, 0);
+        for (int64_t k = 0; rc == 0 && k < 120; k += 4) /* blob shards open on first read */
+            rc = read_rc(db, k);
+        arm(K_OTHER, 0, 0, 0);
+        CHECK_EQ_INT(rc, errs[i] == ENOENT ? IDB_ECORRUPT : IDB_EIO);
+        if (db)
+            idb_close(db);
+    }
+    db = open_db(IDB_SYNC_DATA);
+    if (!db)
+        return;
+    check_rows(db, 120);
+    idb_close(db);
+}
+
 IDB_TEST_MAIN("test_idb_its_io")
 {
     idb_seal_default = 0;    /* sealed by hand: the counts are per seal */
@@ -522,5 +582,7 @@ IDB_TEST_MAIN("test_idb_its_io")
     seal_fault(OP_SYNC, EIO, 0);
     seal_fault(OP_SYNC, EIO, 1);
     blob_fault();
+    open_gone(K_SEG, 1);
+    open_gone(K_BLOB, 0);
     return 0;
 }
