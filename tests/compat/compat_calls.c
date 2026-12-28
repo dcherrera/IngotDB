@@ -270,6 +270,11 @@ static void t_columns(sqlite3 *db)
     st(db, "after done reads", SQLITE_OK);
     st(db, "finalize", sqlite3_finalize(s));
 
+    rc = sqlite3_prepare_v2(db, "SELECT  1 + 1   , count(*)\n  , n /* c */ ,\t\r\nn*2\n FROM t", -1, &s, NULL);
+    st(db, "prepare spaced", rc);
+    for (int i = 0; i < sqlite3_column_count(s); i++)
+        printf("  name %d [%s]\n", i, sqlite3_column_name(s, i));
+    sqlite3_finalize(s);
     rc = sqlite3_prepare_v2(db, "SELECT id, name, score, data, n FROM t WHERE n >= ? ORDER BY n",
                             -1, &s, NULL);
     st(db, "prepare select", rc);
