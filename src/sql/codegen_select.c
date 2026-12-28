@@ -204,8 +204,15 @@ int idb_cg_bind_results(idb_cg *g, const idb_sql_list *list)
             sc->resnames[n] = idb_cg_str(g, it->name.z, strlen(it->name.z));
         else if (column_name(g, sc->res[n]))
             sc->resnames[n] = column_name(g, sc->res[n]);
-        else
-            sc->resnames[n] = idb_cg_str(g, g->sql + it->span.off, it->span.len);
+        else { /* the item's text, its spaces trimmed (SQLite's sqlite3DbSpanDup) */
+            const char *z = g->sql + it->span.off;
+            size_t len = it->span.len;
+            while (len && ((unsigned char)*z == ' ' || (*z >= '\t' && *z <= '\r')))
+                z++, len--;
+            while (len && (z[len - 1] == ' ' || (z[len - 1] >= '\t' && z[len - 1] <= '\r')))
+                len--;
+            sc->resnames[n] = idb_cg_str(g, z, len);
+        }
         item_of[n++] = i;
     }
     sc->nres = n;

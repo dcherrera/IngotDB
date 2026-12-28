@@ -24,8 +24,9 @@ static int usage(FILE *err)
             "       ingotdb stats <store>\n"
             "       ingotdb compact <store>\n"
             "       ingotdb snapshot <store> <new dir>\n"
-            "       ingotdb import-sqlite <sqlite db> <store> [table...]\n"
-            "       ingotdb verify-against-sqlite <sqlite db> <store> [table...]\n");
+            "       ingotdb sql <store> [--json|--tsv] [--write] [\"SQL\"]\n"
+            "       ingotdb import-sqlite [--schema] <sqlite db> <store> [table...]\n"
+            "       ingotdb verify-against-sqlite [--schema] <sqlite db> <store> [table...]\n");
     return 2;
 }
 
@@ -292,6 +293,8 @@ int idb_cli_run(int argc, char **argv, FILE *out, FILE *err)
         return cmd_compact(argc, argv, out, err);
     if (strcmp(argv[1], "snapshot") == 0)
         return cmd_snapshot(argc, argv, out, err);
+    if (strcmp(argv[1], "sql") == 0)
+        return idb_cli_sql(argc, argv, out, err);
     if (strcmp(argv[1], "import-sqlite") == 0)
         return idb_cli_import_sqlite(argc, argv, out, err);
     if (strcmp(argv[1], "verify-against-sqlite") == 0)

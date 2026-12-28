@@ -418,6 +418,8 @@ int idb_cli_import_sqlite(int argc, char **argv, FILE *out, FILE *err)
     char **tables = NULL;
     int n = 0, rc = 0;
 
+    if (argc >= 3 && strcmp(argv[2], "--schema") == 0)
+        return idb_cli_import_schema(argc, argv, out, err);
     if (argc < 4) {
         fprintf(err, "usage: ingotdb import-sqlite <sqlite db> <store> [table...]\n");
         return 2;
@@ -529,6 +531,8 @@ int idb_cli_verify_sqlite(int argc, char **argv, FILE *out, FILE *err)
     char **tables = NULL;
     int n = 0, bad = 0;
 
+    if (argc >= 3 && strcmp(argv[2], "--schema") == 0)
+        return idb_cli_verify_schema(argc, argv, out, err);
     if (argc < 4) {
         fprintf(err, "usage: ingotdb verify-against-sqlite <sqlite db> <store> [table...]\n");
         return 2;

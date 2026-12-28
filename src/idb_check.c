@@ -26,6 +26,7 @@
 #include "idb_file.h"
 #include "idb_key.h"
 #include "idb_row.h"
+#include "sql/keyenc.h"
 
 typedef struct {
     char *p;
@@ -222,7 +223,7 @@ static int row_cb(void *arg, const idb_val *row, int ncols)
 {
     rows_arg *a = arg;
     idb_buf k = {0};
-    int rc = 0;
+    int rc = 0, sql = (a->tab->flags & IDB_TABLE_SQL) != 0;
 
     (void)ncols;
     a->rows++;
@@ -233,8 +234,8 @@ static int row_cb(void *arg, const idb_val *row, int ncols)
 
         k.len = 0;
         idb_key_put_id(&k, ix->id);
-        for (int c = 0; c < ix->ncols && rc == 0; c++)
-            rc = idb_key_put_val(&k, &row[ix->cols[c]]);
+        for (int c = 0; c < ix->ncols && rc == 0; c++) /* as idb_index.c writes it */
+            rc = sql ? idb_sql_key_put(&k, &row[ix->cols[c]]) : idb_key_put_val(&k, &row[ix->cols[c]]);
         for (int c = 0; c < a->tab->nkey && rc == 0; c++)
             rc = idb_key_put_val(&k, &row[c]);
         if (rc == 0)

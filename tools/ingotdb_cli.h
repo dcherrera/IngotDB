@@ -3,7 +3,7 @@
 /**
  * @file ingotdb_cli.h
  * @brief The ingotdb command-line tool as a library call, so tests run every command in their
- *        own process (no child processes): check, dump, stats, compact, snapshot,
+ *        own process (no child processes): check, dump, stats, compact, snapshot, sql,
  *        import-sqlite, verify-against-sqlite (docs/cli.md).
  *
  * @status Complete. import-sqlite and verify-against-sqlite exist only in the build that links
@@ -23,6 +23,14 @@ int idb_cli_run(int argc, char **argv, FILE *out, FILE *err);
 /** The SQLite commands (ingotdb_sqlite.c, or the stub without SQLite). */
 int idb_cli_import_sqlite(int argc, char **argv, FILE *out, FILE *err);
 int idb_cli_verify_sqlite(int argc, char **argv, FILE *out, FILE *err);
+
+/** ingotdb sql (ingotdb_sql.c); its prompt reads idb_cli_set_input's file (NULL = stdin). */
+int idb_cli_sql(int argc, char **argv, FILE *out, FILE *err);
+void idb_cli_set_input(FILE *in);
+
+/** import-sqlite --schema and verify-against-sqlite --schema (ingotdb_sqlite_sql.c). */
+int idb_cli_import_schema(int argc, char **argv, FILE *out, FILE *err);
+int idb_cli_verify_schema(int argc, char **argv, FILE *out, FILE *err);
 
 /** One value as a dump field: \N for NULL, ints, reals (%.17g), text with \t \n \r \\ escaped,
  *  blobs as x'<hex>'. */
