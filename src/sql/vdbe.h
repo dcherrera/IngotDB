@@ -118,7 +118,11 @@
     X(NullRow, "cursor p1 stands on a row of NULLs (a LEFT JOIN with no match)") \
     X(AggReset, "aggregate slot p1 starts over (a new group, a subquery run again)") \
     X(ResultRow, "output r[p1..p1+p2)") \
-    X(Ddl, "run DDL statement p4 (p1 1 table, 2 index, 3 virtual table, 4 trigger, 5 DROP TRIGGER)") \
+    X(Ddl, "run DDL statement p4 (p1 1 table, 2 index, 3 virtual table, 4 trigger, 5 DROP TRIGGER, 6 DROP TABLE p4, 7 DROP INDEX p4)") \
+    X(AddColumn, "ALTER TABLE ADD COLUMN: p4 = table NUL column NUL definition; old rows read r[p1] (p1 0: NULL)") \
+    X(Txn, "BEGIN (p1 0, mode p2) / COMMIT (p1 1) / ROLLBACK (p1 2)") \
+    X(Pragma, "PRAGMA p1: r[p2] = its value (p2 0: none); p3 non-0: set it to r[p3] first") \
+    X(SchemaFill, "sorter p1 += the rows of p2 (1 sqlite_schema, 2 table_info of table r[p3]), key = row number") \
     X(Savepoint, "savepoint p4: p1 0 open, 1 release, 2 rollback to") \
     X(FkPragma, "PRAGMA foreign_keys: p1 -1 r[p2] = it, else set it to p1 (not inside a transaction)") \
     X(Noop, "nothing") \
@@ -246,6 +250,7 @@ struct idb_vprog {
     int counts_changes;  /* INSERT / UPDATE / DELETE: sets changes() at its end */
     int fk_on;           /* compiled with foreign keys enforced (recompiled when that changes) */
     int trig_off;        /* compiled with triggers off (idb_sql_conn_set_triggers) */
+    int destroys;        /* DROP TABLE / INDEX: refused while another statement runs (LOCKED) */
     char *plan;          /* idb_sql_prep_explain's plan lines (NUL-terminated, malloc'ed) */
     idb_sql_parsed **keep;     /* parsed texts the program's constants point into */
     int nkeep;
@@ -326,6 +331,9 @@ struct idb_vm {
     int nrow;
     int (*savepoint_fn)(idb_vm *vm, int what, const char *name); /* Savepoint (stmt.c) */
     int (*fk_fn)(idb_vm *vm, int set);  /* FkPragma (stmt.c): set -1 reads, else sets; the value */
+    int (*txn_fn)(idb_vm *vm, int what, int mode); /* Txn (stmt_txn.c) */
+    int (*pragma_fn)(idb_vm *vm, int id, const idb_sql_value *set, idb_sql_value *out); /* Pragma: the
+                                    connection's (stmt_txn.c); out NULL when nothing is read */
     void *owner;                 /* the statement running this (savepoint_fn's) */
     int rc;                      /* IDB_SQL_* primary code */
     int ext;                     /* extended code */
@@ -333,9 +341,17 @@ struct idb_vm {
     char errmsg[512];
 };
 
+/* Pragma ids (the Pragma op's p1). */
+enum { IDB_PRAGMA_JOURNAL_MODE = 1, IDB_PRAGMA_SYNCHRONOUS, IDB_PRAGMA_BUSY_TIMEOUT, IDB_PRAGMA_USER_VERSION };
+/* Txn op's p1. */
+enum { IDB_TXN_BEGIN = 0, IDB_TXN_COMMIT, IDB_TXN_ROLLBACK };
+
+/** AddColumn, Txn, Pragma, SchemaFill (vdbe_schema.c). */
+int idb_vx_schema_op(idb_vm *vm, const idb_vop *o);
+
 /* Run results (SQLite's numbers). */
 enum {
-    IDB_VM_OK = 0, IDB_VM_ERROR = 1, IDB_VM_ABORT = 4, IDB_VM_BUSY = 5, IDB_VM_NOMEM = 7, IDB_VM_READONLY = 8,
+    IDB_VM_OK = 0, IDB_VM_ERROR = 1, IDB_VM_ABORT = 4, IDB_VM_BUSY = 5, IDB_VM_LOCKED = 6, IDB_VM_NOMEM = 7, IDB_VM_READONLY = 8,
     IDB_VM_IOERR = 10, IDB_VM_CORRUPT = 11, IDB_VM_FULL = 13, IDB_VM_CONSTRAINT = 19,
     IDB_VM_MISMATCH = 20, IDB_VM_MISUSE = 21, IDB_VM_RANGE = 25, IDB_VM_ROW = 100,
     IDB_VM_DONE = 101

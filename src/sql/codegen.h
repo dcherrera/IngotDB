@@ -39,7 +39,8 @@
 enum {
     IDB_SQL_PLAN_SCAN = 1u << 0, /* every table a full scan, written join order (tests: spec v2 §23.3) */
     IDB_SQL_FK_ON = 1u << 1,     /* foreign keys enforced (the connection's PRAGMA foreign_keys) */
-    IDB_SQL_NO_TRIGGERS = 1u << 2 /* triggers do not fire (SQLITE_DBCONFIG_ENABLE_TRIGGER off) */
+    IDB_SQL_NO_TRIGGERS = 1u << 2, /* triggers do not fire (SQLITE_DBCONFIG_ENABLE_TRIGGER off) */
+    IDB_SQL_IN_TXN = 1u << 3       /* prepared inside BEGIN ... COMMIT (PRAGMA synchronous = x fails) */
 };
 
 #define IDB_MAX_COLS_SQL 2000 /* SQLITE_MAX_COLUMN */
@@ -534,6 +535,8 @@ int idb_cg_compile_subs(idb_cg_root *r, char *msg, size_t cap, int *off);
 /** sqlite3FkRequired: 0 none, 1 foreign key work, 2 the row must be deleted and put again
  *  (ch: UPDATE's changed columns, NULL = a DELETE). */
 int idb_cg_fk_required(idb_cg *g, const idb_sql_tabinfo *ti, const int *ch, int chng_rowid);
+/** sqlite3FkReferences: 1 when a foreign key names ti as its parent (foreign keys on). */
+int idb_cg_fk_parent(idb_cg *g, const idb_sql_tabinfo *ti);
 /** sqlite3FkCheck for a row leaving (old) and / or coming (new_row). */
 void idb_cg_fk_check(idb_cg *g, const idb_sql_tabinfo *ti, int old, int new_row, const int *ch, int chng_rowid);
 /** sqlite3FkActions after a parent row was deleted (update 0) or changed (1). */
@@ -551,7 +554,24 @@ void idb_cg_reset_stmt(idb_cg *g);
 int idb_cg_validate_table(idb_cg *g, const idb_sql_create_table *ct);
 int idb_cg_create_trigger(idb_cg *g, const idb_sql_parsed *parsed);
 int idb_cg_drop_trigger(idb_cg *g, const idb_sql_stmt *s);
-/** PRAGMA foreign_keys [= value]. */
+
+/* codegen_alter.c */
+/** DROP TABLE / INDEX / VIEW (TRIGGER: idb_cg_drop_trigger). */
+int idb_cg_drop(idb_cg *g, const idb_sql_stmt *s);
+/** ALTER TABLE ... ADD COLUMN. */
+int idb_cg_alter(idb_cg *g, const idb_sql_parsed *parsed);
+
+/* codegen_pragma.c */
+/** PRAGMA journal_mode, synchronous, foreign_keys, user_version, busy_timeout, table_info. */
 int idb_cg_pragma(idb_cg *g, const idb_sql_stmt *s);
+/** BEGIN / COMMIT / END / ROLLBACK (not TO). */
+int idb_cg_txn(idb_cg *g, const idb_sql_stmt *s);
+/** 1 when the PRAGMA is one Phase 17 builds (the features check lets it through). */
+int idb_cg_pragma_built(const idb_sql_pragma *pr);
+/** sqlite_schema / sqlite_master, pragma_table_info(...) in FROM: a ROWS source (1), not one
+ *  (0), or an error (< 0, g->rc set). */
+int idb_cg_system_src(idb_cg *g, const idb_sql_src_item *it, const char *alias, idb_cg_src **out);
+/** DEFAULT-value helpers shared with CREATE: SQLite's sqlite3ValueFromExpr can make a value. */
+int idb_cg_value_expr(const idb_sql_expr *e);
 
 #endif /* IDB_SQL_CODEGEN_H */

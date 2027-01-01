@@ -53,7 +53,7 @@ size_t idb_vprog_listing(const idb_vprog *p, char *buf, size_t cap)
             snprintf(p4, sizeof p4, "%s()", o->p4.bx && o->p4.bx->func ? o->p4.bx->func->name : "?");
             break;
         case IDB_OP_Halt: case IDB_OP_HaltIfNull: case IDB_OP_SorterOpen: case IDB_OP_Ddl:
-        case IDB_OP_Savepoint:
+        case IDB_OP_Savepoint: case IDB_OP_AddColumn:
             snprintf(p4, sizeof p4, "%.80s", o->p4.z ? o->p4.z : "");
             break;
         case IDB_OP_Affinity:

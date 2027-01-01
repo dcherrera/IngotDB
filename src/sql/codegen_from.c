@@ -203,7 +203,8 @@ int idb_cg_from(idb_cg *g, const idb_sql_src *from)
         idb_cg_src *s = NULL;
         const char *alias = it->alias.z ? idb_cg_str(g, it->alias.z, strlen(it->alias.z)) : NULL;
 
-        if (it->nested || it->has_args || it->indexed_by.z || it->not_indexed)
+        if (it->nested || (it->has_args && !idb_sql_ieq(it->table.z ? it->table.z : "", "pragma_table_info")) ||
+            it->indexed_by.z || it->not_indexed)
             return idb_cg_error(g, IDB_SQL_ERROR, -1, "unsupported: this FROM clause");
         if (it->join & (IDB_SQL_JOIN_RIGHT | IDB_SQL_JOIN_NATURAL))
             return idb_cg_error(g, IDB_SQL_ERROR, -1, "unsupported: RIGHT / FULL / NATURAL JOIN");
@@ -226,6 +227,9 @@ int idb_cg_from(idb_cg *g, const idb_sql_src *from)
                 s = idb_cg_rows_src(g, cte->select, alias ? alias : idb_cg_str(g, cte->name.z, strlen(cte->name.z)),
                                     cte->has_columns ? cte->columns : NULL, cte->ncolumns);
                 g->nbusy--;
+            } else if (idb_cg_system_src(g, it, alias, &s) != 0) {
+                if (g->rc)
+                    return g->rc;
             } else {
                 idb_sql_tabinfo *ti = idb_cg_alloc(g, sizeof *ti);
                 if (!ti || idb_cg_load_table(g, &it->schema, &it->table, 0, ti))

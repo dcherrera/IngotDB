@@ -6,7 +6,7 @@
  *        single-table name resolver, the statement dispatch, CREATE TABLE / INDEX and the
  *        SAVEPOINT statements, and the root compile that adds trigger programs.
  *
- * @status Complete for Phase 16.
+ * @status Complete for Phase 17.
  * @issues None
  * @todo None
  */
@@ -21,7 +21,7 @@
 #include "sql/features.h"
 #include "sql/table.h"
 
-#define BUILT_PHASE 16
+#define BUILT_PHASE 17
 
 /* Features the expression binder refuses itself, with the node's offset (12a's behaviour). */
 static const char *const feature_tags[] = {
@@ -432,6 +432,8 @@ int idb_cg_load_table(idb_cg *g, const idb_sql_name *schema, const idb_sql_name 
             return idb_cg_error(g, IDB_SQL_ERROR, -1, "no such table: %s.%s", schema->z, name->z);
         return idb_cg_error(g, IDB_SQL_ERROR, -1, "unknown database %s", schema->z);
     }
+    if (writing && (idb_sql_ieq(name->z, "sqlite_schema") || idb_sql_ieq(name->z, "sqlite_master")))
+        return idb_cg_error(g, IDB_SQL_ERROR, -1, "table sqlite_master may not be modified");
     if (idb_sql_ieq(name->z, "sqlite_schema") || idb_sql_ieq(name->z, "sqlite_master") ||
         idb_sql_ieq(name->z, "sqlite_sequence"))
         return idb_cg_error(g, IDB_SQL_ERROR, -1, "unsupported: %s", name->z);
@@ -456,7 +458,6 @@ int idb_cg_load_table(idb_cg *g, const idb_sql_name *schema, const idb_sql_name 
     keep[g->p->nkeep++] = ti->parsed;
     g->p->keep = keep;
     ti->parsed = NULL;
-    (void)writing;
     return 0;
 }
 
@@ -548,6 +549,11 @@ static int compile_ddl(idb_cg *g, const idb_sql_parsed *parsed)
     const idb_sql_stmt *s = parsed->stmt;
     const char *sql = idb_cg_str(g, parsed->sql + s->text.off, s->text.len);
 
+    if (s->kind == IDB_SQL_STMT_CREATE_INDEX) { /* sqlite3CreateIndex: the table first, IF NOT EXISTS or not */
+        const idb_sql_create_index *ci = &s->u.create_index;
+        if ((!ci->schema.z || idb_sql_ieq(ci->schema.z, "main")) && !idb_sql_table_name(g->txn, ci->table.z))
+            return idb_cg_error(g, IDB_SQL_ERROR, -1, "no such table: main.%s", ci->table.z);
+    }
     if (ddl_exists(g, s))
         return g->rc;
     if (s->kind == IDB_SQL_STMT_CREATE_TABLE && idb_cg_validate_table(g, &s->u.create_table))
@@ -571,21 +577,14 @@ static int compile_savepoint(idb_cg *g, const idb_sql_stmt *s)
     return g->rc;
 }
 
-/* Phase-17 statements Phase 16 runs a part of: DROP TRIGGER, PRAGMA foreign_keys. And INSTEAD OF:
- * with no views, its target is a table or nothing, which SQLite refuses with its own messages
- * (trigger.c gives them). */
-static void phase16_parts(const idb_sql_stmt *s, idb_sql_features *used)
+/* INSTEAD OF: with no views, its target is a table or nothing, which SQLite refuses with its own
+ * messages (trigger.c gives them). */
+static void built_parts(const idb_sql_stmt *s, idb_sql_features *used)
 {
     int f = -1;
 
     if (s->kind == IDB_SQL_STMT_CREATE_TRIGGER && s->u.create_trigger.time == IDB_SQL_TRIG_INSTEAD_OF)
         f = IDB_SQL_FEAT_DDL_TRIGGER_INSTEAD_OF;
-
-    if (s->kind == IDB_SQL_STMT_DROP && s->u.drop.what == IDB_SQL_DROP_TRIGGER)
-        f = IDB_SQL_FEAT_STMT_DROP;
-    if (s->kind == IDB_SQL_STMT_PRAGMA && idb_sql_ieq(s->u.pragma.name.z, "foreign_keys") &&
-        (!s->u.pragma.schema.z || idb_sql_ieq(s->u.pragma.schema.z, "main")))
-        f = IDB_SQL_FEAT_STMT_PRAGMA;
     if (f >= 0)
         used->bits[f / 64] &= ~((uint64_t)1 << (f % 64));
 }
@@ -629,7 +628,7 @@ int idb_sql_compile(idb_txn *t, const idb_sql_parsed *parsed, unsigned flags, id
         if (s->kind == IDB_SQL_STMT_INSERT && idb_sql_features_has(&used, IDB_SQL_FEAT_DML_OR_CONFLICT) &&
             idb_cg_fts_target(&g, &s->u.insert.target.schema, &s->u.insert.target.table))
             used.bits[IDB_SQL_FEAT_DML_OR_CONFLICT / 64] &= ~((uint64_t)1 << (IDB_SQL_FEAT_DML_OR_CONFLICT % 64));
-        phase16_parts(s, &used);
+        built_parts(s, &used);
         f = first_unsupported(&used);
         if (f >= 0) {
             char m[200];
@@ -660,7 +659,14 @@ int idb_sql_compile(idb_txn *t, const idb_sql_parsed *parsed, unsigned flags, id
                 idb_cg_create_trigger(&g, parsed);
                 break;
             case IDB_SQL_STMT_DROP:
-                idb_cg_drop_trigger(&g, s);
+                idb_cg_drop(&g, s);
+                break;
+            case IDB_SQL_STMT_ALTER:
+                idb_cg_alter(&g, parsed);
+                break;
+            case IDB_SQL_STMT_BEGIN:
+            case IDB_SQL_STMT_COMMIT:
+                idb_cg_txn(&g, s);
                 break;
             case IDB_SQL_STMT_PRAGMA:
                 idb_cg_pragma(&g, s);
@@ -668,9 +674,14 @@ int idb_sql_compile(idb_txn *t, const idb_sql_parsed *parsed, unsigned flags, id
             case IDB_SQL_STMT_CREATE_VIEW:
                 idb_cg_error(&g, IDB_SQL_ERROR, -1, "unsupported: CREATE VIEW");
                 break;
+            case IDB_SQL_STMT_ROLLBACK: /* ROLLBACK, or ROLLBACK TO a savepoint */
+                if (!s->u.txn.savepoint.z)
+                    idb_cg_txn(&g, s);
+                else
+                    compile_savepoint(&g, s);
+                break;
             case IDB_SQL_STMT_SAVEPOINT:
             case IDB_SQL_STMT_RELEASE:
-            case IDB_SQL_STMT_ROLLBACK:
                 compile_savepoint(&g, s);
                 break;
             default:

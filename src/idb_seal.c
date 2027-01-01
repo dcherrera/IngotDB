@@ -281,13 +281,16 @@ static int seal_key(fold_t *f, seal_blobs *sb, idb_seg_writer *w, const uint8_t 
     const idb_stable *tab;
     idb_blob_src bs = {sb->db, v, NULL};
     idb_val *row;
-    uint64_t id;
+    uint64_t id = 0;
     int rc = res->state ? 0 : push_older(v, key, klen, res, a);
 
     if (rc == 0)
         rc = idb_res_end(res);
     if (rc < 0)
         return rc;
+    idb_key_get_id(key, klen, &id);
+    if (idb_schema_dropped(f->schema, id))
+        rc = 0; /* its table or index was dropped: sealed as a tombstone, compaction drops it */
     if (rc == 0) {
         rc = account_key(sb, key, klen, logx, IDB_VK_TOMB, NULL, 0);
         return rc ? rc : idb_seg_writer_add(w, key, klen, seq, IDB_VK_TOMB, NULL, 0);
@@ -296,7 +299,6 @@ static int seal_key(fold_t *f, seal_blobs *sb, idb_seg_writer *w, const uint8_t 
         rc = account_key(sb, key, klen, logx, IDB_VK_PUT, res->base, res->nbase);
         return rc ? rc : idb_seg_writer_add(w, key, klen, seq, IDB_VK_PUT, res->base, res->nbase);
     }
-    idb_key_get_id(key, klen, &id);
     tab = idb_schema_table_by_id(f->schema, id);
     if (!tab)
         return IDB_ECORRUPT; /* appends on an index entry */
@@ -421,7 +423,11 @@ static int next_manifest(const idb *db, const fold_t *f, seal_blobs *blobs,
     if (f->ids.n && !m->ids)
         return IDB_ENOMEM;
     for (int i = 0; i < f->ids.n; i++) { /* increasing table id, as the format requires */
-        int j = m->nids++;
+        int j;
+
+        if (!idb_schema_table_by_id(f->schema, f->ids.v[i].table_id))
+            continue; /* a dropped table's counter */
+        j = m->nids++;
 
         while (j > 0 && m->ids[j - 1].table_id > f->ids.v[i].table_id) {
             m->ids[j] = m->ids[j - 1];

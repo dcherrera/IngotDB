@@ -94,6 +94,15 @@ void idb_cg_default(idb_cg *g, const idb_sql_tabinfo *ti, int j, int target)
         idb_cg_op(g, IDB_OP_Null, 0, target, target);
         return;
     }
+    if (ti->cols[j].dflt_name) { /* DEFAULT word: the string 'word' */
+        idb_sql_value v;
+        idb_sql_value_init(&v);
+        v.type = IDB_SQL_TEXT;
+        v.z = (char *)idb_cg_str(g, d->names[0].z, strlen(d->names[0].z));
+        v.n = (int)strlen(d->names[0].z);
+        idb_cg_value(g, &v, target);
+        return;
+    }
     idb_sql_binder_init(&b, &g->p->arena, sql, NULL, NULL, 0);
     if (idb_sql_bind_expr(&b, d, &x) || idb_sql_bind_finish(&b)) {
         idb_cg_error(g, IDB_SQL_ERROR, -1, "%s", b.msg[0] ? b.msg : b.err.msg ? b.err.msg : "bad DEFAULT");

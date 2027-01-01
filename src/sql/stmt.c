@@ -3,9 +3,10 @@
 /**
  * @file stmt.c
  * @brief Implementation of stmt.h: connections, prepared statements, transactions around each
- *        run, statement savepoints, SAVEPOINT / RELEASE / ROLLBACK TO, re-prepare.
+ *        run, statement savepoints, SAVEPOINT / RELEASE / ROLLBACK TO, re-prepare. BEGIN /
+ *        COMMIT / ROLLBACK and the connection's pragmas are stmt_txn.c's.
  *
- * @status Complete for Phase 14b.
+ * @status Complete for Phase 17.
  * @issues None
  * @todo None
  */
@@ -22,50 +23,8 @@
 #include "sql/parse.h"
 #include "sql/tabinfo.h"
 #include "sql/table.h"
+#include "sql/stmt_int.h"
 #include "sql/vdbe.h"
-
-typedef struct {
-    char *name;
-    int depth;          /* idb_savepoint depth */
-} named_sp;
-
-struct idb_sql_conn {
-    idb *db;
-    idb_txn *txn;       /* the shared transaction (idb_sql_conn_begin or a SAVEPOINT), or NULL */
-    int txn_by_sp;      /* it was opened by the outermost SAVEPOINT (its RELEASE commits) */
-    named_sp *sps;
-    int nsps, capsps;
-    idb_sql_env env;
-    unsigned plan;
-    int fk;             /* PRAGMA foreign_keys */
-    int notrig;         /* idb_sql_conn_set_triggers(c, 0) */
-    size_t spill;
-    uint64_t spills;
-    uint64_t runs;
-    char tmpdir[1100];
-    idb_sql_prep *stmts; /* every live statement (closed with the connection) */
-    int errcode;
-    int erroff;
-    char errmsg[600];
-};
-
-struct idb_sql_prep {
-    idb_sql_conn *conn;
-    idb_sql_prep *next, *prev;
-    idb_sql_parsed parsed;
-    idb_vprog prog;
-    int compiled;
-    uint64_t cookie;
-    idb_sql_value *params;
-    int nparams;
-    idb_vm vm;
-    int running;        /* vm is set up */
-    int last_rc;
-    idb_txn *txn;       /* the transaction this run uses */
-    int own_txn;        /* ... opened for it (autocommit) */
-    int sp;             /* its statement savepoint (0 = none) */
-    int aborted;        /* a ROLLBACK of another statement ended its run: SQLITE_ABORT_ROLLBACK */
-};
 
 /* ---- errors ---- */
 
@@ -91,6 +50,16 @@ static int storage_rc(idb_sql_conn *c, int code)
     memset(&vm, 0, sizeof vm);
     idb_vm_storage_error(&vm, code);
     return set_error(c, vm.rc, vm.ext, -1, vm.errmsg);
+}
+
+int idb_sql_set_error(idb_sql_conn *c, int rc, int ext, int off, const char *msg)
+{
+    return set_error(c, rc, ext, off, msg);
+}
+
+int idb_sql_storage_rc(idb_sql_conn *c, int code)
+{
+    return storage_rc(c, code);
 }
 
 /* ---- connections ---- */
@@ -121,6 +90,7 @@ int idb_sql_conn_open(idb *db, idb_sql_conn **out)
     if (!c)
         return IDB_VM_NOMEM;
     c->db = db;
+    c->sync_level = db->sync == IDB_SYNC_NONE ? 2 : db->sync == IDB_SYNC_FULL ? 4 : 3;
     if ((size_t)snprintf(c->tmpdir, sizeof c->tmpdir, "%s/tmp", db->dir) >= sizeof c->tmpdir)
         c->tmpdir[0] = 0;
     clean_tmp(c);
@@ -137,8 +107,7 @@ void idb_sql_conn_close(idb_sql_conn *c)
         idb_sql_prep_finalize(c->stmts);
     if (c->txn)
         idb_rollback(c->txn);
-    for (int i = 0; i < c->nsps; i++)
-        free(c->sps[i].name);
+    idb_sql_txn_end(c);
     free(c->sps);
     clean_tmp(c);
     free(c);
@@ -148,13 +117,15 @@ int idb_sql_conn_begin(idb_sql_conn *c, int mode)
 {
     int rc;
 
-    if (c->txn)
+    if (c->explicit_txn)
         return set_error(c, IDB_VM_ERROR, 0, -1, "cannot start a transaction within a transaction");
     rc = idb_begin(c->db, mode == IDB_READ ? IDB_READ : IDB_WRITE, &c->txn);
     if (rc) {
         c->txn = NULL;
         return storage_rc(c, rc);
     }
+    c->explicit_txn = 1;
+    c->deferred = 0;
     c->txn_by_sp = 0;
     clear_error(c);
     return IDB_VM_OK;
@@ -166,15 +137,23 @@ static void drop_savepoints(idb_sql_conn *c, int from)
         free(c->sps[--c->nsps].name);
 }
 
+void idb_sql_drop_savepoints(idb_sql_conn *c, int from)
+{
+    drop_savepoints(c, from);
+}
+
 int idb_sql_conn_commit(idb_sql_conn *c)
 {
     int rc;
 
-    if (!c->txn)
+    if (!c->explicit_txn)
         return set_error(c, IDB_VM_ERROR, 0, -1, "cannot commit - no transaction is active");
-    rc = idb_commit(c->txn, NULL);
-    c->txn = NULL;
-    drop_savepoints(c, 0);
+    rc = 0;
+    if (c->txn && c->txn->mode == IDB_WRITE)
+        rc = idb_commit(c->txn, NULL);
+    else if (c->txn)
+        idb_rollback(c->txn);
+    idb_sql_txn_end(c);
     if (rc)
         return storage_rc(c, rc);
     clear_error(c);
@@ -185,8 +164,7 @@ void idb_sql_conn_rollback(idb_sql_conn *c)
 {
     if (c->txn)
         idb_rollback(c->txn);
-    c->txn = NULL;
-    drop_savepoints(c, 0);
+    idb_sql_txn_end(c);
 }
 
 idb_txn *idb_sql_conn_txn(idb_sql_conn *c)
@@ -196,7 +174,7 @@ idb_txn *idb_sql_conn_txn(idb_sql_conn *c)
 
 int idb_sql_conn_autocommit(const idb_sql_conn *c)
 {
-    return c->txn == NULL;
+    return !c->explicit_txn;
 }
 
 void idb_sql_conn_set_plan(idb_sql_conn *c, unsigned flags)
@@ -252,16 +230,13 @@ static int savepoint_op(idb_vm *vm, int what, const char *name)
     int i, rc;
 
     if (what == 0) {
-        int depth;
-        if (!c->txn) {
-            rc = idb_begin(c->db, IDB_WRITE, &c->txn);
-            if (rc) {
-                c->txn = NULL;
-                return idb_vm_storage_error(vm, rc);
-            }
+        int depth = 0;
+        if (!c->explicit_txn) { /* SAVEPOINT outside a transaction begins a deferred one */
+            c->explicit_txn = 1;
+            c->deferred = 1;
             c->txn_by_sp = 1;
         }
-        rc = idb_savepoint(c->txn, &depth);
+        rc = c->txn && c->txn->mode == IDB_WRITE ? idb_savepoint(c->txn, &depth) : 0;
         if (rc == 0 && c->nsps == c->capsps) {
             int cap = c->capsps ? c->capsps * 2 : 8;
             named_sp *n = realloc(c->sps, sizeof *n * (size_t)cap);
@@ -282,22 +257,16 @@ static int savepoint_op(idb_vm *vm, int what, const char *name)
         ;
     if (i < 0)
         return idb_vm_error(vm, IDB_VM_ERROR, 0, "no such savepoint: %s", name);
-    if (what == 2) {
-        rc = idb_savepoint_rollback(c->txn, c->sps[i].depth);
+    if (what == 2) { /* ROLLBACK TO: a savepoint made before any write has nothing to undo */
+        rc = c->sps[i].depth ? idb_savepoint_rollback(c->txn, c->sps[i].depth) : 0;
         drop_savepoints(c, i + 1);
         return rc ? idb_vm_storage_error(vm, rc) : 0;
     }
-    rc = idb_savepoint_release(c->txn, c->sps[i].depth);
+    if (i == 0 && c->txn_by_sp) /* the RELEASE of the savepoint that began it commits */
+        return idb_sql_txn_commit(c, s, vm, "cannot release savepoint - SQL statements in progress");
+    rc = c->sps[i].depth ? idb_savepoint_release(c->txn, c->sps[i].depth) : 0;
     drop_savepoints(c, i);
-    if (rc)
-        return idb_vm_storage_error(vm, rc);
-    if (c->nsps == 0 && c->txn_by_sp) { /* the RELEASE of the savepoint that began it commits */
-        rc = idb_commit(c->txn, NULL);
-        c->txn = NULL;
-        if (rc)
-            return idb_vm_storage_error(vm, rc);
-    }
-    return 0;
+    return rc ? idb_vm_storage_error(vm, rc) : 0;
 }
 
 /* ---- statements ---- */
@@ -312,7 +281,10 @@ static int compile(idb_sql_prep *s, idb_txn *t)
         idb_vprog_free(&s->prog);
     idb_vprog_init(&s->prog);
     s->compiled = 0;
-    rc = idb_sql_compile(t, &s->parsed, c->plan | (c->fk ? IDB_SQL_FK_ON : 0u) | (c->notrig ? IDB_SQL_NO_TRIGGERS : 0u), &s->prog, msg, sizeof msg, &off);
+    rc = idb_sql_compile(t, &s->parsed,
+                         c->plan | (c->fk ? IDB_SQL_FK_ON : 0u) | (c->notrig ? IDB_SQL_NO_TRIGGERS : 0u) |
+                             (c->explicit_txn ? IDB_SQL_IN_TXN : 0u),
+                         &s->prog, msg, sizeof msg, &off);
     if (rc) {
         idb_vprog_free(&s->prog);
         return set_error(c, rc == IDB_SQL_NOMEM ? IDB_VM_NOMEM : rc, 0, off, msg);
@@ -459,6 +431,11 @@ static int finish(idb_sql_prep *s, int ok)
     return rc;
 }
 
+void idb_sql_finish_run(idb_sql_prep *s, int ok)
+{
+    finish(s, ok);
+}
+
 static int fk_pragma(idb_vm *vm, int set);
 
 static int start(idb_sql_prep *s)
@@ -470,15 +447,36 @@ static int start(idb_sql_prep *s)
     s->txn = NULL;
     s->own_txn = 0;
     c->env.now_jdms = 0; /* 'now' is read once per execution (spec v2 §22.7) */
+    if (!s->compiled) { /* its last re-prepare failed: compile first, it says which transaction it needs */
+        idb_txn *t = c->txn;
+        if (!t && (rc = idb_begin(c->db, IDB_READ, &t)) != 0)
+            return storage_rc(c, rc);
+        rc = compile(s, t);
+        if (t != c->txn)
+            idb_rollback(t);
+        if (rc)
+            return rc;
+    }
+    if (s->prog.destroys) { /* OP_Destroy: "database table is locked" while another statement runs */
+        for (idb_sql_prep *o = c->stmts; o; o = o->next) {
+            if (o != s && o->running)
+                return set_error(c, IDB_VM_LOCKED, 0, -1, "database table is locked");
+        }
+    }
     if (!s->prog.notxn) {
-        if (c->txn) {
+        if (c->explicit_txn) {
+            if ((rc = idb_sql_txn_for(s, !s->prog.readonly)) != IDB_VM_OK) {
+                if (s->prog.counts_changes) /* OP_Transaction failed: the statement changed 0 rows */
+                    c->env.changes = 0;
+                return rc;
+            }
             s->txn = c->txn;
-            if (!s->prog.readonly && c->txn->mode != IDB_WRITE)
-                return set_error(c, IDB_VM_READONLY, 0, -1, "attempt to write a readonly database");
         } else {
             rc = idb_begin(c->db, s->prog.readonly ? IDB_READ : IDB_WRITE, &s->txn);
             if (rc) {
                 s->txn = NULL;
+                if (s->prog.counts_changes)
+                    c->env.changes = 0;
                 return storage_rc(c, rc);
             }
             s->own_txn = 1;
@@ -509,6 +507,8 @@ static int start(idb_sql_prep *s)
     }
     s->vm.savepoint_fn = savepoint_op;
     s->vm.fk_fn = fk_pragma;
+    s->vm.txn_fn = idb_sql_txn_op;
+    s->vm.pragma_fn = idb_sql_pragma_op;
     s->vm.owner = s;
     s->running = 1;
     return IDB_VM_OK;
@@ -519,7 +519,7 @@ static int fk_pragma(idb_vm *vm, int set)
 {
     idb_sql_conn *c = ((idb_sql_prep *)vm->owner)->conn;
 
-    if (set >= 0 && !c->txn)
+    if (set >= 0 && !c->explicit_txn)
         c->fk = set != 0;
     return c->fk;
 }
@@ -530,10 +530,10 @@ static void rollback_all(idb_sql_prep *s)
 {
     idb_sql_conn *c = s->conn;
 
-    if (!c->txn)
+    if (!c->explicit_txn)
         return;
     for (idb_sql_prep *o = c->stmts; o; o = o->next) {
-        if (o != s && o->running && o->txn == c->txn) {
+        if (o != s && o->running && o->txn && (o->txn == c->txn || o->txn == c->rtxn)) {
             finish(o, 0);
             o->aborted = 1;
         }

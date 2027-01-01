@@ -113,6 +113,7 @@ typedef struct {
     idb_dict *wdict;
     uint64_t wbytes;
     idb_buf vb;
+    const idb_schema *schema; /* the handle's at the start (kept until close): dropped ids */
     idb_compact_stats st;
 } cctx;
 
@@ -483,9 +484,10 @@ static int write_key(cctx *x, const idb_mem_rec *recs, int n)
     const idb_mem_rec *k = &recs[0];
     idb_xset kept = {0}, dead = {0};
     tdict *t;
-    int rc = k->kind == IDB_VK_PUT ? idb_xset_add_row(&kept, k->val, k->vlen) : 0;
+    int gone = x->schema && idb_schema_dropped(x->schema, key_id(k)); /* DROP TABLE / INDEX */
+    int rc = k->kind == IDB_VK_PUT && !gone ? idb_xset_add_row(&kept, k->val, k->vlen) : 0;
 
-    for (int i = 1; rc == 0 && i < n; i++) {
+    for (int i = gone ? 0 : 1; rc == 0 && i < n; i++) {
         if (recs[i].kind == IDB_VK_PUT)
             rc = idb_xset_add_row(&dead, recs[i].val, recs[i].vlen);
     }
@@ -494,10 +496,10 @@ static int write_key(cctx *x, const idb_mem_rec *recs, int n)
             rc = idb_bdeltas_add(&x->live, dead.v[i].shard, -(int64_t)dead.v[i].stored);
     }
     idb_xset_free(&dead);
-    x->st.dropped += (uint64_t)(n - 1);
-    if (rc || k->kind == IDB_VK_TOMB) {
+    x->st.dropped += (uint64_t)(n - 1 + gone);
+    if (rc || k->kind == IDB_VK_TOMB || gone) {
         idb_xset_free(&kept);
-        if (rc == 0)
+        if (rc == 0 && !gone)
             x->st.tombs++;
         return rc;
     }
@@ -772,6 +774,9 @@ int idb_compact_step(idb *db, int force)
         rc = idb_manifest_copy(&x.man, &db->man);
         x.v = idb_view_pin(db);
         pthread_mutex_unlock(&db->rmu);
+        pthread_rwlock_rdlock(&db->rw);
+        x.schema = db->schema;
+        pthread_rwlock_unlock(&db->rw);
     }
     if (rc == 0 && !force && !idb_compact_due(&x.man, x.cfg))
         rc = 2; /* not due */

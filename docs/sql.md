@@ -361,14 +361,16 @@ Statements run on a register VM (spec v2 §23.4, Phase 14b; multi-table queries 
 - `INSERT ... VALUES` or `INSERT ... SELECT` (one row or many, column lists, `rowid` / `oid` / `_rowid_` as a column), `UPDATE ... SET ... WHERE`
   (the rowid and the INTEGER PRIMARY KEY included), `DELETE ... WHERE`; `OR` conflict clauses, `REPLACE INTO`, UPSERT, and
   the triggers and foreign keys they fire (Phase 16, below).
-- `CREATE TRIGGER` / `DROP TRIGGER`, `PRAGMA foreign_keys` (read and set).
+- `CREATE TRIGGER` / `DROP TRIGGER`.
 - `CREATE TABLE` / `CREATE [UNIQUE] INDEX` (through `src/sql/table.h`; `IF NOT EXISTS` on a taken name compiles to nothing
-  and `table x already exists` fails at prepare, as SQLite settles both while it parses), `SAVEPOINT` / `RELEASE` /
-  `ROLLBACK TO` (a SAVEPOINT outside a transaction opens one; the RELEASE of that one commits).
+  and `table x already exists` fails at prepare, as SQLite settles both while it parses), `DROP TABLE` / `INDEX` / `VIEW`
+  `[IF EXISTS]`, `ALTER TABLE ... ADD COLUMN`, `sqlite_schema` / `sqlite_master` and `pragma_table_info(...)` in FROM,
+  `BEGIN [DEFERRED | IMMEDIATE | EXCLUSIVE]`, `COMMIT` / `END`, `ROLLBACK`, `SAVEPOINT` / `RELEASE` / `ROLLBACK TO`, and the
+  pragmas `journal_mode`, `synchronous`, `foreign_keys`, `user_version`, `busy_timeout`, `table_info` (Phase 17, below).
 - Refused (`unsupported: ...`, their phases in `src/sql/features.def`): `RIGHT` / `FULL` / `NATURAL` joins, `INTERSECT` /
-  `EXCEPT`, recursive CTEs, table-valued functions, views (`CREATE VIEW`; a stored view object is still to come), `RETURNING`,
-  `BEGIN` / `COMMIT` / `ROLLBACK` (Phase 17; the C calls `idb_sql_conn_begin` / `_commit` / `_rollback` exist), other
-  `PRAGMA`s and `DROP`s, `sqlite_schema` as a table, `DEFERRABLE` foreign keys, TEMP triggers.
+  `EXCEPT`, recursive CTEs, other table-valued functions, views (`CREATE VIEW`; a stored view object is still to come),
+  `RETURNING`, `ALTER TABLE RENAME` / `DROP COLUMN` (Phase 28), the other pragmas SQLite knows (`unsupported: PRAGMA x`; a
+  name SQLite does not know does nothing, as there), `sqlite_sequence`, `DEFERRABLE` foreign keys, TEMP triggers.
 
 ### Programs
 
@@ -483,17 +485,71 @@ op for op where it shows: `codegen_cons.c`, `codegen_upsert.c`, `codegen_fk.c`, 
   spill to a temporary IngotDB under `<store>/tmp/<pid>-<n>/`, removed when the run ends. A spilled sort or set key above
   60,000 bytes fails with `unsupported: ...`.
 
-### Transactions and connections
+### Schema changes (Phase 17, `src/sql/codegen_alter.c`, `table_ddl.c`)
+
+- `DROP TABLE` takes the table's indexes and triggers with it (an fts5 table its shadow tables); with `foreign_keys` on and
+  the table a parent, an implicit `DELETE FROM` runs first (its triggers off, foreign key actions on), as SQLite's
+  sqlite3FkDropTable. `DROP INDEX` refuses a constraint's index. `DROP VIEW` finds only tables (there are no views): `use
+  DROP TABLE to delete table x`. `sqlite_schema` / `sqlite_master` / `sqlite_sequence` may not be dropped or altered; a DROP
+  while another statement of the connection runs is `database table is locked` (SQLITE_LOCKED, OP_Destroy's rule).
+- Storage: a dropped table's or index's rows stay under an id no object owns (ids are never reused). The dropping commit
+  leaves out the frames it wrote for them, a seal writes them as tombstones and leaves their counters out of the manifest,
+  compaction drops them (`idb_schema_dropped`).
+- `ADD COLUMN`: SQLite's checks in its order: no such table, `virtual tables may not be altered`, `duplicate column name`,
+  the column's own constraint errors, `Cannot add a PRIMARY KEY column` / `a UNIQUE column`, `cannot add rowid alias`; then,
+  only when the table has a row (SQLite's `raise(ABORT, ...)` over it): a REFERENCES column with a default (foreign keys
+  on), NOT NULL without a default, a default `sqlite3ValueFromExpr` cannot make (anything but literals, `-`, `+`, CAST,
+  TRUE / FALSE; `DEFAULT (1 + 1)`, `CURRENT_TIME`). A CHECK on the new column checks every row against every CHECK (`CHECK
+  constraint failed`). The definition text, trailing `;` and spaces cut, goes into the stored CREATE text at SQLite's
+  addColOffset (before the first table constraint's comma, else the closing parenthesis). Old rows read the default with
+  the column's affinity (the storage column's default). `DEFAULT word` (no parentheses) is the string `'word'`.
+- `sqlite_schema` (`type, name, tbl_name, rootpage, sql`; affinities TEXT, INTEGER for rootpage) and
+  `pragma_table_info('t')` / `PRAGMA table_info(t)` (`cid, name, type, notnull, dflt_value, pk`, no types; nothing for a
+  missing table) are read as rows in creation order. A `pragma_table_info` argument may not reference the query's columns.
+- A statement prepared against an older schema compiles again at its next step; one whose re-prepare failed compiles
+  first at its next step, then takes the transaction it needs.
+
+### Transactions and connections (Phase 17, `src/sql/stmt_txn.c`)
 
 - Autocommit: a read-only statement runs in a read transaction held until it ends or is reset; a write statement in a write
-  transaction committed at its end. Inside `idb_sql_conn_begin` or a SAVEPOINT, statements share the transaction.
+  transaction committed at its end (waiting for LOCK up to the busy timeout).
+- `BEGIN` / `BEGIN DEFERRED` starts nothing: the first statement takes a read snapshot, or LOCK if it writes. A write after
+  reads takes LOCK at once (`database is locked`, SQLITE_BUSY, without waiting: SQLite calls no busy handler while a read
+  transaction is open), and if a commit landed after the snapshot it fails with BUSY_SNAPSHOT (517); the transaction
+  stays, as a read one. `BEGIN IMMEDIATE` / `EXCLUSIVE` take LOCK at BEGIN (BUSY after the timeout; inside a transaction
+  they try LOCK before `cannot start a transaction within a transaction`, SQLite's opcode order). A SAVEPOINT outside a
+  transaction begins a deferred one; its RELEASE commits.
+- `COMMIT` / `END` while another statement of the connection runs is BUSY `cannot commit transaction - SQL statements in
+  progress` (RELEASE: `cannot release savepoint - ...`). `ROLLBACK` ends every other running statement
+  (SQLITE_ABORT_ROLLBACK at its next step). `cannot commit - no transaction is active`, `cannot rollback - ...`.
 - Every write statement runs inside a savepoint: an error takes back that statement only. `changes()` is 0 after a failed
-  statement; `last_insert_rowid()` keeps the last row it inserted (both as SQLite).
-- A statement compiled against an older schema compiles again at its next step (another connection's DDL included).
+  statement, one that failed to get its transaction (BUSY, BUSY_SNAPSHOT) included; `last_insert_rowid()` keeps the last
+  row it inserted (both as SQLite).
+
+### Pragmas (Phase 17, `src/sql/codegen_pragma.c`)
+
+| Pragma | Reads | Sets |
+|---|---|---|
+| `journal_mode` | `wal` | any value; still `wal` (one mode) |
+| `synchronous` | SQLite's level - 1 | `(value + 1) & 7` (0 = 1), names by getSafetyLevel; OFF / NORMAL = `IDB_SYNC_NONE`, FULL = `IDB_SYNC_DATA`, EXTRA = `IDB_SYNC_FULL`; `Safety level may not be changed inside a transaction` (at prepare) |
+| `foreign_keys` | 0 / 1 | a boolean; nothing inside a transaction |
+| `user_version` | the 32-bit cookie | sqlite3Atoi (decimal or `0x`, 0 otherwise); in the schema record, so a ROLLBACK takes it back |
+| `busy_timeout` | column `timeout`: the lock timeout (0 = none) | sqlite3GetInt32; 0 or less turns it off; returns the new value |
+| `table_info(t)` | see above | |
 
 ### Known differences (documented, spec v2 §22.6-§22.7)
 
 - At rowid `INT64_MAX` IngotDB returns `SQLITE_FULL` where SQLite tries random rowids.
+- Phase 17 (each one proven by `test_sql_ddl_oracle`'s known-differences step):
+  - `sqlite_schema` has no `sqlite_sequence` row and `rootpage` is 0.
+  - `journal_mode` is always `wal`.
+  - A write transaction whose every write a `ROLLBACK TO` took back commits nothing; SQLite writes its pages back, so
+    there a reader's later write gets BUSY_SNAPSHOT and here it does not.
+  - `COMMIT` while a read statement of the connection runs is BUSY here; SQLite commits and the reader goes on.
+  - A statement is prepared against the current schema. SQLite prepares against its connection's cached schema and finds
+    out at step when another connection changed it: it can then fail at step (after re-preparing) where IngotDB fails at
+    prepare, report an error from the old schema, or ask for LOCK first. The oracle refreshes SQLite's cache before every
+    statement outside a transaction and counts the few it cannot (a transaction that has not read yet).
 - An fts5 table's own statements (its shadow tables) count in SQLite's `total_changes()` and, when fts5 flushes at a
   statement's start, set `changes()` before that statement; IngotDB's fts5 writes are storage writes and count nowhere.
   `changes()` after a DML statement, and every table's rows, agree. No store reads `total_changes()`.
@@ -522,6 +578,21 @@ op for op where it shows: `codegen_cons.c`, `codegen_upsert.c`, `codegen_fk.c`, 
   forms, `REPLACE INTO`, savepoints, `PRAGMA foreign_keys` flips, DDL between writes): codes, messages, `changes()`,
   `total_changes()`, `last_insert_rowid()`, every table and `sqlite_schema` after each statement. `make cons-redproof`
   holds a mutant for each rule (21); each fails it.
+- `test_sql_schema` (`make test`): DROP through commit, recovery, seal, compaction and `idb_check --deep`; ADD COLUMN
+  defaults in sealed and compacted rows; `user_version` across reopen and ROLLBACK (schema record format 3 only while it
+  is not 0); re-prepare across handles; a write after reads not waiting for LOCK; ROLLBACK ending a running statement;
+  DROP while a statement runs; the `synchronous` to sync mapping; an fts5 table dropped and made again; history's ADD
+  COLUMNs at a second open; queue's claim and drain lock by four processes (each job claimed once, the lock never held by
+  two).
+- `test_sql_ddl_oracle` (`make difftest`): SQLite on a WAL file and IngotDB, two statement connections each plus one
+  that reads the committed state: 213 scripted statements (every DROP / ADD COLUMN check and message, the stored texts,
+  the defaults old rows read, `sqlite_schema`, table_info, every pragma and value form, BEGIN modes, BUSY, BUSY_SNAPSHOT,
+  savepoints, re-prepare after DROP and ADD COLUMN), the stores' migrations (history's ten ADD COLUMNs at three opens,
+  context's table_info migration, mail- and Superconnector-shaped `user_version` migrations from every old version, one
+  failing its CHECK), the known differences, and 40 rounds of 150 random statements over both connections. Compared:
+  rows, codes, messages, `changes()`, `last_insert_rowid()`, autocommit and the transaction state (none / read / write)
+  after every statement, and every committed table, `sqlite_schema` and `user_version` after each. `make ddl-redproof`
+  holds 36 mutants; each fails it or `test_sql_schema`.
 - `test_sql_query_oracle` (`make difftest`): three random tables, random multi-table queries (joins, subqueries, FROM
   subqueries, CTEs, GROUP BY / HAVING, UNION, INSERT ... SELECT, UPDATE / DELETE with subqueries) on SQLite and IngotDB:
   rows, codes, messages, `changes()`, table states; every SELECT again with the planner off.

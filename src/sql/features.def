@@ -58,6 +58,7 @@ X(FROM_NATURAL, "NATURAL JOIN", 31)
 X(FROM_USING, "USING", 15)
 X(FROM_SUBQUERY, "subquery in FROM", 15)
 X(FROM_TABLE_FUNCTION, "table-valued function", 31)
+X(FROM_PRAGMA_TABLE_INFO, "pragma_table_info", 17)
 X(FROM_INDEXED_BY, "INDEXED BY / NOT INDEXED", 31)
 
 /* DML */

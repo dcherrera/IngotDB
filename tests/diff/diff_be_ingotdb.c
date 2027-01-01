@@ -13,8 +13,9 @@
  * A statement's side is chosen at prepare: the engine when idb_sql_prepare accepts it; the
  * shadow when the engine says "unsupported: ..." or names a table only the shadow holds (a
  * view, a virtual table, a TEMP table); BEGIN / COMMIT / ROLLBACK run on the shadow and are
- * mirrored on the engine connection (idb_sql_conn_begin / _commit / _rollback) until Phase 17
- * parses them. Counts go to stderr when the backend is destroyed.
+ * mirrored on the engine connection (idb_sql_conn_begin / _commit / _rollback), which keeps the
+ * shadow's writes inside the same transaction (the engine runs them itself since Phase 17: its
+ * own rules are test_sql_ddl_oracle's). Counts go to stderr when the backend is destroyed.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -177,19 +178,22 @@ static void log_shadow(const char *why, const char *sql, size_t n)
 static int engine_prepare(ib_conn *c, ib_stmt *s, int shadow_ok)
 {
     ib_ctx *x = ctx_of(&c->base);
-    int rc = idb_sql_prepare(c->c, s->sql, (long long)s->nsql, &s->en, NULL);
-    const char *m = idb_sql_conn_errmsg(c->c);
+    int rc, txn = txn_kind(s->sql, s->nsql);
+    const char *m;
 
     s->gen = c->f->gen;
+    if (txn) { /* the shadow's transaction, mirrored on the engine connection */
+        s->txn = txn;
+        s->mode = IB_TXN;
+        return 0;
+    }
+    rc = idb_sql_prepare(c->c, s->sql, (long long)s->nsql, &s->en, NULL);
+    m = idb_sql_conn_errmsg(c->c);
     if (rc == IDB_VM_OK && s->en) {
         s->mode = IB_ENGINE;
         return 0;
     }
     s->en = NULL;
-    if ((s->txn = txn_kind(s->sql, s->nsql)) != 0) {
-        s->mode = IB_TXN;
-        return 0;
-    }
     if (shadow_ok && strncmp(m, "unsupported:", 12) == 0) {
         s->mode = IB_SHADOW;
         x->shadow_unsupported++;

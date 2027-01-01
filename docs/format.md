@@ -121,14 +121,16 @@ bytes). A read applies the append versions above a row's put, oldest first.
 The whole schema, written after every change (the `schema` frame's payload; later also inside the manifest):
 
 ```
-u32 format (1, or 2 with objects) ‖ uvarint gen ‖ uvarint next_obj_id ‖ uvarint ntables ‖ table* ‖ [objects]
+u32 format (1; 2 with objects; 3 with a user_version) ‖ uvarint gen ‖ uvarint next_obj_id ‖ uvarint ntables ‖ table* ‖
+[objects] ‖ [u32 user_version]
 table  = uvarint id ‖ str name ‖ u32 flags (IDB_KEY_AUTO | IDB_TABLE_SQL) ‖ uvarint nkey ‖ uvarint version ‖
          uvarint blob_inline_max ‖ uvarint ncols ‖ column* ‖ uvarint nindexes ‖ index* ‖ [sql]
 column = str name ‖ u8 type ‖ u32 flags (IDB_COL_NOT_NULL, IDB_COL_SHUFFLE2 / IDB_COL_SHUFFLE4: text or blob only, one of
          them) ‖ uvarint added_at_version ‖ default (tag ‖ payload, as in rows; never an extent)
 index  = uvarint id ‖ str name ‖ u8 unique ‖ uvarint ncols ‖ uvarint column*
 sql    = str table_text ‖ str index_text*     only when flags has IDB_TABLE_SQL; one index_text per index, "" = none
-objects = uvarint nobjs (>= 1) ‖ object*      only in format 2
+objects = uvarint nobjs ‖ object*             format 2 (nobjs >= 1) and 3 (nobjs may be 0)
+user_version = u32 (not 0)                   only in format 3
 object = uvarint id ‖ u8 type (1 = trigger) ‖ str name ‖ str table ‖ str sql
 str    = uvarint length ‖ bytes (names: 1-255 bytes, no NUL)
 ```
@@ -143,6 +145,16 @@ SQLite stores it, `table` the table it is on (its name as written). A record is 
 without triggers writes format 1, byte for byte as before; a reader takes both. Decode fails (`IDB_ECORRUPT`) on an unknown
 type, an id of 0, at or above `next_obj_id` or already used, two triggers of one name, format 2 with no objects, or bytes left
 over.
+
+`user_version` (Phase 17) is SQLite's `PRAGMA user_version`, a 32-bit cookie: in the schema record, so it commits and rolls
+back with the transaction that set it. A record is format 3 only while it is not 0; setting it back to 0 writes format 1
+or 2 again, byte for byte. Decode fails on format 3 with a zero user_version.
+
+**Dropped objects** (Phase 17): `DROP TABLE` / `DROP INDEX` remove the object from the record; ids are never reused, so an id
+below `next_obj_id` that no table or index owns names a dropped one. Its keys still in the memtable or segments are
+garbage: the dropping transaction writes no frames for them, a seal writes them as tombstones and keeps a dropped table's
+id counter out of the manifest, compaction drops them. A replayed row frame for an id that no object owns is still
+`IDB_ECORRUPT`.
 
 ## SQL tables
 

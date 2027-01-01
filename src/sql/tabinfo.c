@@ -184,6 +184,10 @@ static int constraints(idb_sql_arena *a, const char *sql, const idb_sql_create_t
                 break;
             case IDB_SQL_CC_DEFAULT:
                 out->cols[j].dflt_text = span_text(a, sql, cc->text);
+                out->cols[j].dflt_name = cc->expr && cc->expr->kind == IDB_SQL_E_ID && cc->expr->nnames == 1 &&
+                                         !(cc->text.off > 0 && sql[cc->text.off - 1] == '(') &&
+                                         !idb_sql_ieq(cc->expr->names[0].z, "true") &&
+                                         !idb_sql_ieq(cc->expr->names[0].z, "false");
                 rc = out->cols[j].dflt_text ? 0 : IDB_ENOMEM;
                 break;
             case IDB_SQL_CC_CHECK:

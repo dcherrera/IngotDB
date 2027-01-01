@@ -2,19 +2,14 @@
 /* Copyright (C) 2026 David (Corey) Herrera */
 /**
  * @file codegen_ddl.c
- * @brief Phase 16's statements without a loop (codegen.h): CREATE TRIGGER, DROP TRIGGER,
- *        PRAGMA foreign_keys, and the checks SQLite 3.54.0 makes on a CREATE TABLE's foreign
- *        keys (sqlite3CreateForeignKey) and CHECK constraints (sqlite3ResolveSelfReference)
- *        while it parses, so they fail at prepare as there.
+ * @brief Phase 16's statements without a loop (codegen.h): CREATE TRIGGER, DROP TRIGGER, and
+ *        the checks SQLite 3.54.0 makes on a CREATE TABLE's foreign keys
+ *        (sqlite3CreateForeignKey) and CHECK constraints (sqlite3ResolveSelfReference) while it
+ *        parses, so they fail at prepare as there. The pragmas are codegen_pragma.c's.
  *
- * @status Complete for Phase 16 (the other pragmas are Phase 17's).
+ * @status Complete for Phase 16.
  * @issues None
  * @todo None
- *
- * PRAGMA foreign_keys [= value]: the value is SQLite's boolean (a number, on / yes / true, off
- * / no / false; anything else is off); setting it inside a transaction does nothing, as SQLite;
- * reading it gives one row, column "foreign_keys". A statement compiled with the other setting
- * compiles again before it runs (stmt.c).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -162,42 +157,6 @@ int idb_cg_drop_trigger(idb_cg *g, const idb_sql_stmt *s)
     } else {
         g->p->readonly = 0;
         idb_cg_at(g, idb_cg_op(g, IDB_OP_Ddl, 5, d->if_exists, 0))->p4.z = idb_cg_str(g, d->name.z, strlen(d->name.z));
-    }
-    idb_cg_op(g, IDB_OP_Halt, 0, 0, 0);
-    return g->rc;
-}
-
-/* ---- PRAGMA foreign_keys ---- */
-
-/* sqlite3GetBoolean(z, 0) */
-static int pragma_bool(const idb_sql_pragma *pr)
-{
-    const char *z = pr->value ? pr->value : "";
-
-    if (pr->negative)
-        return 0;
-    if (*z >= '0' && *z <= '9')
-        return atoi(z) != 0;
-    return idb_sql_ieq(z, "on") || idb_sql_ieq(z, "yes") || idb_sql_ieq(z, "true");
-}
-
-int idb_cg_pragma(idb_cg *g, const idb_sql_stmt *s)
-{
-    const idb_sql_pragma *pr = &s->u.pragma;
-
-    g->p->notxn = 1;
-    if (!pr->has_value) {
-        int r = idb_cg_reg(g, 1);
-        const char **names = idb_cg_alloc(g, sizeof *names);
-        idb_cg_op(g, IDB_OP_FkPragma, -1, r, 0);
-        idb_cg_op(g, IDB_OP_ResultRow, r, 1, 0);
-        if (names) {
-            names[0] = "foreign_keys";
-            g->p->colnames = names;
-            g->p->ncolumns = 1;
-        }
-    } else {
-        idb_cg_op(g, IDB_OP_FkPragma, pragma_bool(pr), 0, 0);
     }
     idb_cg_op(g, IDB_OP_Halt, 0, 0, 0);
     return g->rc;

@@ -42,6 +42,24 @@ int idb_sql_table_create(idb_txn *t, const char *sql, char *msg, size_t cap);
  *  and IDB_ENOTFOUND ("no such table: main.x", "no such column: x") */
 int idb_sql_index_create(idb_txn *t, const char *sql, char *msg, size_t cap);
 
+/** DROP TABLE: the SQL or fts5 table name (ASCII case-insensitive) with its indexes, triggers
+ *  and fts5 shadow tables (table_ddl.c). @return 0, IDB_ENOTFOUND ("no such table: x"),
+ *  IDB_EREADONLY, IDB_EARG or IDB_ENOMEM */
+int idb_sql_table_drop(idb_txn *t, const char *name, char *msg, size_t cap);
+/** DROP INDEX name (any index of a SQL table; the caller refuses autoindexes). @return as
+ *  above ("no such index: x") */
+int idb_sql_index_drop(idb_txn *t, const char *name, char *msg, size_t cap);
+/** ALTER TABLE table ADD COLUMN: coldef (the definition text, trimmed as SQLite trims it) goes
+ *  into the stored CREATE text at SQLite's addColOffset; storage gains column colname, whose
+ *  rows written before read dflt (NULL = NULL). @return 0, IDB_ENOTFOUND, IDB_ESCHEMA ("too many
+ *  columns on x"), IDB_ECORRUPT (a stored text with no column list), IDB_EREADONLY, IDB_ENOMEM */
+int idb_sql_column_add(idb_txn *t, const char *table, const char *coldef, const char *colname,
+                       const idb_val *dflt, char *msg, size_t cap);
+/** PRAGMA user_version as t sees it, and setting it (a schema change: it is in the schema
+ *  record, so a rollback takes it back). @return 0, IDB_EREADONLY, IDB_EARG or IDB_ENOMEM */
+int32_t idb_sql_user_version(const idb_txn *t);
+int idb_sql_set_user_version(idb_txn *t, int32_t v);
+
 /** The rowid an INSERT without one takes (spec §22.6): max(rowid) + 1 (1 on an empty table); an
  *  AUTOINCREMENT table: max(counter, max(rowid)) + 1. Nothing changes until the row is put.
  *  @return 0, IDB_EFULL (the largest is INT64_MAX), IDB_ENOTFOUND, IDB_EARG (not a SQL table) */

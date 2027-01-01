@@ -27,6 +27,8 @@ typedef struct {
     int notnull_conf;           /* the NOT NULL's ON CONFLICT (IDB_SQL_CONFLICT_*, 0 = none) */
     const idb_sql_expr *dflt;   /* DEFAULT expression (in parsed), NULL = none */
     const char *dflt_text;      /* its text as written (a FOREIGN KEY's SET DEFAULT), NULL = none */
+    int dflt_name;              /* DEFAULT name without parentheses: the string 'name' (SQLite's
+                                   "DEFAULT scantok id"), unless it is TRUE / FALSE */
 } idb_sql_colinfo;
 
 typedef struct {
