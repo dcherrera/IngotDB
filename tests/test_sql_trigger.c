@@ -281,6 +281,11 @@ static void pragma_fk(void)
     IS(c, "INSERT INTO e VALUES (1, 'a', 1.5)", "ok");
     IS(c, "INSERT INTO e VALUES (2, 'a', 5) ON CONFLICT(name) DO UPDATE SET name = json_array(excluded.r, typeof(excluded.r))", "ok");
     IS(c, "SELECT name FROM e", "[5.0,\"real\"];ok");
+    /* an UPSERT's target index is checked before the newer ones */
+    IS(c, "CREATE TABLE q(id INTEGER PRIMARY KEY, a UNIQUE, b UNIQUE)", "ok");
+    IS(c, "INSERT INTO q VALUES (1, 'x', 'y')", "ok");
+    IS(c, "INSERT INTO q VALUES (2, 'x', 'y') ON CONFLICT(a) DO UPDATE SET b = 'z'", "ok");
+    IS(c, "SELECT id, a, b FROM q", "1,x,z;ok");
     idb_sql_conn_close(c);
     idb_close(db);
 }
