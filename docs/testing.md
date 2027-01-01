@@ -11,7 +11,7 @@ tree and the named test must fail.
 | 3. Power loss, I/O faults | `test_idb_powerloss` | `make test` |
 | 4. Corrupt files, fuzzers | `test_idb_corrupt`; `tests/fuzz/fuzz_idb_{manifest,log,seg}.c` | `make test`; `make fuzz-idb`, CI 20 s each |
 | 5. Multi-process | `test_idb_multiproc` | `make test` |
-| 6. Mutants | `make redproof` | by hand, gate G-H (Phase 6d) |
+| 6. Mutants | `make redproof`; `tests/idb_mutants.sh` (the gate's ten) | by hand, gate G-H |
 
 ## Process rules (spec §14.1)
 
@@ -131,3 +131,27 @@ Seeds: `test_idb_corrupt --seeds DIR` (the store's manifests and logs, and its s
 - Fuzzers (by hand, recorded in the spec): dropping `end > n` in `idb_seg_check_block` is a heap overflow `fuzz_idb_seg`
   finds; dropping the commit payload length check in the log scanner is one `fuzz_idb_log` finds; skipping
   `check_rules` in the manifest decoder trips `fuzz_idb_manifest`'s log-rule invariant. Each within 4 minutes.
+
+## Suite 6 and gate G-H
+
+`tests/idb_mutants.sh` runs, through `tests/idb_redproof.sh`, the `make redproof` mutants that break each of spec §14.2
+suite 6's ten safety steps, and prints a table (for `results/crash_gate.md` in the project notes). It exits 0 only when
+every one fails a test:
+
+| Safety step broken | Mutants |
+|---|---|
+| the log fsync | `log_no_sync`, `log_no_sync_powerloss` |
+| the dir fsync after a manifest rename | `manifest_no_dir_fsync`, `current_no_dir_fsync`, and their `_powerloss` twins |
+| the segment fsync before the manifest names it | `shard_no_fsync_powerloss`, `seal_no_seg_dir_sync`, `seal_no_seg_dir_sync_powerloss` |
+| the dictionary written before the install | `compact_dict_not_written`, `dict_no_fsync_powerloss` |
+| the frame hash check | `log_no_hash_check`, `log_no_hash_check_corrupt` |
+| the torn-tail truncate | `log_no_torn_truncate`, `_txn`, `_refresh` |
+| LOCK in the write transaction | `no_lock_in_write_txn`, `no_lock_in_write_txn_lock` |
+| a fresh manifest in catch-up | `stale_manifest` |
+| tombstones kept until every older version is an input | `compact_tombs_too_early`, `compact_tombs_too_early_diff` |
+| next_id never reused after a crash | `next_id_not_logged`, `next_id_not_logged_kill`, `seal_reuses_next_id` |
+
+`make crash` is the long run: 10,000 kills, power cuts of a 60-transaction workload with every write failed once,
+every flip and cut with `idb_check` on each, and the three fuzz drivers for `CRASH_FUZZ_SECONDS` (600) each. It runs as
+a scheduled job from a copy of the tree: `sh tests/crash_job.sh [CC]` builds, runs it, and leaves `crash.log` and
+`crash-summary.txt`. Gate G-H passes when `make test`, `make crash` and `tests/idb_mutants.sh` all pass.
