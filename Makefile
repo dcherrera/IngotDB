@@ -93,7 +93,7 @@ FUZZ_SQL_SRC := $(filter-out src/sql/table.c src/sql/keyenc.c,$(SQL_SRC))
 IDB_OBJ := $(addprefix $(B)/,$(IDB_SRC:.c=.o))
 
 TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_idb_row test_idb_log test_idb_mem test_idb_txn test_idb_recover test_idb_diff test_idb_threads test_fts_unicode61 test_fts_index \
-         test_idb_lock test_idb_manifest test_idb_refresh test_idb_multiproc test_idb_kill \
+         test_idb_lock test_idb_manifest test_idb_refresh test_idb_multiproc test_idb_kill test_idb_powerloss \
          test_idb_cache test_idb_seg test_idb_seal test_idb_iter test_idb_index test_idb_undo \
          test_idb_blob test_idb_compact test_idb_its_io test_cli \
          test_sql_tok test_sql_parse test_sql_features test_sql_golden test_sql_expr test_sql_value \
@@ -112,7 +112,7 @@ LIB_ITS := $(B)/libingotts.a
         sql-oracle sql-golden sql-golden-ast sql-diff sql-redproof fuzz-sql fuzz-sql-driver \
         expr-oracle expr-diff expr-golden expr-fuzz expr-real expr-date expr-printf expr-redproof \
         json-diff json-redproof fuzz-sql-json fuzz-sql-json-driver fuzz-fts fuzz-fts-driver
-.SECONDARY: $(TEST_BINS:=.o) $(TOOL_BINS:=.o) $(B)/tests/bench_idb.o
+.SECONDARY: $(TEST_BINS:=.o) $(TOOL_BINS:=.o) $(B)/tests/bench_idb.o $(B)/tests/idb_io_record.o
 .DEFAULT_GOAL := all
 
 all: lib $(TEST_BINS) $(TOOL_BINS) $(B)/ingotdb
@@ -158,6 +158,10 @@ test: all
 bench: $(B)/tests/bench_idb
 	@mkdir -p $(TEST_TMP)
 	$(RUN) $(B)/tests/bench_idb
+
+# Suite 3 links the recording I/O backend (tests/idb_io_record.c).
+$(B)/tests/test_idb_powerloss: $(B)/tests/test_idb_powerloss.o $(B)/tests/idb_io_record.o $(LIB_IDB) $(LIB_ITS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 # The long crash run (spec §14.2 suite 2): 10,000 kill -9 iterations. A scheduled job, not make test.
 CRASH_ITERATIONS ?= 10000

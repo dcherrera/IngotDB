@@ -42,6 +42,7 @@
 
 #include "idb_internal.h"
 #include "test_kill_io.h"
+#include "test_kill_check.h"
 #include "test_kill_work.h"
 #include "test_spawn.h"
 
@@ -49,8 +50,6 @@
 #define COMPACT_EVERY 6
 #define TARGET_TIMEOUT_MS 10000
 #define FINISH_TXNS 200
-
-static uint8_t SBUF[1024], BBUF[20000];
 
 /* ---- the child ---- */
 
@@ -61,41 +60,6 @@ static void say(int fd, const char *tag, uint64_t n)
 
     if (write(fd, line, (size_t)len) != len)
         _exit(3);
-}
-
-/* The last transaction number the store holds (0 = none yet). @return 0 or an IDB_E code */
-static int last_txn(idb *db, uint64_t *n)
-{
-    idb_txn *t;
-    idb_val key = KW_I(0), row[2];
-    int rc = idb_begin(db, IDB_READ, &t);
-
-    *n = 0;
-    if (rc)
-        return rc;
-    rc = idb_get(t, "m", &key, row, 2);
-    if (rc == 0)
-        *n = (uint64_t)row[1].i;
-    idb_rollback(t);
-    return rc == IDB_ENOTFOUND ? 0 : rc;
-}
-
-/* One workload transaction (junk: the rolled-back one). @return 0 or an IDB_E code */
-static int child_txn(idb *db, uint64_t seed, uint64_t n, int junk)
-{
-    kw_txn w;
-    idb_txn *t;
-    int rc = idb_begin(db, IDB_WRITE, &t);
-
-    if (rc)
-        return rc;
-    kw_gen(seed, n, junk, &w);
-    rc = kw_run(t, &w, n, SBUF, BBUF);
-    if (rc || junk) {
-        idb_rollback(t);
-        return rc;
-    }
-    return idb_commit(t, NULL);
 }
 
 /* argv: --idb-child <dir> <pipe fd> <seed> <point> <target> <cut seed> <txns: 0 = until killed> */
@@ -131,7 +95,7 @@ static int child_main(int argc, char **argv)
     db->ccfg.l0_trigger = 2;
     db->ccfg.dict_min = 32u << 10;
     db->ccfg.dict_bytes = 4u << 10;
-    rc = last_txn(db, &last);
+    rc = kw_last_txn(db, &last);
     if (rc) {
         say(fd, "E", (uint64_t)-rc);
         return 4;
@@ -141,9 +105,9 @@ static int child_main(int argc, char **argv)
     for (n = last + 1; txns == 0 || n <= last + txns; n++) {
         if (getppid() != parent || (txns == 0 && idb_mono_ns() > until))
             break;
-        rc = kw_has_junk(seed, n) ? child_txn(db, seed, n, 1) : 0;
+        rc = kw_has_junk(seed, n) ? kw_txn_do(db, seed, n, 1) : 0;
         if (rc == 0)
-            rc = child_txn(db, seed, n, 0);
+            rc = kw_txn_do(db, seed, n, 0);
         if (rc) {
             say(fd, "E", (uint64_t)-rc);
             return 5;
@@ -164,27 +128,6 @@ static int child_main(int argc, char **argv)
 }
 
 /* ---- the parent ---- */
-
-static int setup(const char *dir)
-{
-    idb_table_def r = {.name = "r", .cols = KW_R, .ncols = 4, .nkey = 1,
-                       .blob_inline_max = KW_INLINE_MAX};
-    idb_table_def m = {.name = "m", .cols = KW_M, .ncols = 2, .nkey = 1};
-    idb_table_def ids = {.name = "ids", .cols = KW_IDS, .ncols = 2, .nkey = 1,
-                         .flags = IDB_KEY_AUTO};
-    idb_opts o = {.flags = IDB_OPEN_CREATE};
-    idb *db = NULL;
-    int rc = idb_open(dir, &o, &db, NULL, 0);
-
-    if (rc == 0)
-        rc = idb_table_create(db, &r);
-    if (rc == 0)
-        rc = idb_table_create(db, &m);
-    if (rc == 0)
-        rc = idb_table_create(db, &ids);
-    idb_close(db);
-    return rc;
-}
 
 /* What one child said and how it ended. */
 typedef struct {
@@ -287,108 +230,6 @@ static void run_child(const char *dir, uint64_t seed, int point, long target, ui
     cr->status = kids.status[slot];
 }
 
-/* Compare the store with the model, moving the model up to the store's L first. acked = the
- * higher of the child's last ack and the L it opened at. @return 0 or 1 (a mismatch, already printed) */
-static int verify(const char *dir, kw_model *m, uint64_t seed, uint64_t acked)
-{
-    idb_opts o = {.flags = IDB_OPEN_READONLY};
-    idb *db = NULL;
-    idb_txn *t = NULL;
-    idb_iter *it = NULL;
-    idb_range all = {.table = "r"};
-    uint64_t last = 0, count = 0;
-    int bad = 0, rc, rows = 0, want = 0;
-    idb_val row[4];
-
-    rc = idb_open(dir, &o, &db, NULL, 0);
-    if (rc == 0)
-        rc = last_txn(db, &last);
-    if (rc) {
-        fprintf(stderr, "kill: read-only open / read: %s\n", idb_error_name(rc));
-        idb_close(db);
-        return 1;
-    }
-    if (last < acked || last > acked + 1) {
-        fprintf(stderr, "kill: store at txn %" PRIu64 ", acked %" PRIu64 ", model %" PRIu64 "\n",
-                last, acked, m->n);
-        bad = 1;
-    }
-    while (!bad && m->n < last)
-        kw_model_apply(m, seed);
-    rc = bad ? 0 : idb_begin(db, IDB_READ, &t);
-    if (rc == 0 && !bad)
-        rc = idb_scan(t, &all, &it);
-    while (rc == 0 && !bad && (rc = idb_iter_next(it, row, 4)) == 1) {
-        int64_t k = row[0].i;
-        const kw_row *w = k >= 0 && k < KW_NKEYS ? &m->r[k] : NULL;
-
-        rc = 0;
-        rows++;
-        if (!w || !w->present || row[1].i != w->v ||
-            (row[2].type == IDB_NULL) != w->snull ||
-            (!w->snull && (row[2].len != w->slen || memcmp(row[2].p, w->s, w->slen) != 0)) ||
-            (row[3].type == IDB_NULL) != (w->bl == 0) || (w->bl && row[3].len != w->bl)) {
-            fprintf(stderr, "kill: row %" PRId64 " differs from the model at txn %" PRIu64 "\n", k,
-                    m->n);
-            bad = 1;
-        } else if (w->bl) {
-            kw_fill(BBUF, w->bh, w->bl, 0);
-            if (memcmp(row[3].p, BBUF, w->bl) != 0) {
-                fprintf(stderr, "kill: row %" PRId64 " blob bytes differ\n", k);
-                bad = 1;
-            }
-        }
-    }
-    idb_iter_free(it);
-    it = NULL;
-    for (int i = 0; i < KW_NKEYS; i++)
-        want += m->r[i].present;
-    if (rc == 0 && !bad && rows != want) {
-        fprintf(stderr, "kill: %d rows, the model has %d\n", rows, want);
-        bad = 1;
-    }
-    if (rc == 0 && !bad) { /* ids: one per committed next_id, the newest 8 in txn order */
-        idb_range ids = {.table = "ids", .flags = IDB_RANGE_REVERSE, .limit = 8};
-        idb_range idall = {.table = "ids"};
-
-        rc = idb_count(t, &idall, &count);
-        if (rc == 0 && count != m->nids) {
-            fprintf(stderr, "kill: %" PRIu64 " ids rows, %zu next_id calls committed\n", count,
-                    m->nids);
-            bad = 1;
-        }
-        if (rc == 0 && !bad)
-            rc = idb_scan(t, &ids, &it);
-        for (size_t i = 0; rc == 0 && !bad && (rc = idb_iter_next(it, row, 2)) == 1; i++) {
-            rc = 0;
-            if (i >= m->nids || (uint64_t)row[1].i != m->ids[m->nids - 1 - i]) {
-                fprintf(stderr, "kill: ids row %" PRId64 " holds txn %" PRId64 ", want %" PRIu64 "\n",
-                        row[0].i, row[1].i, i < m->nids ? m->ids[m->nids - 1 - i] : 0);
-                bad = 1;
-            }
-        }
-        idb_iter_free(it);
-    }
-    if (rc < 0) {
-        fprintf(stderr, "kill: reading the store: %s\n", idb_error_name(rc));
-        bad = 1;
-    }
-    if (t)
-        idb_rollback(t);
-    idb_close(db);
-    return bad || m->oom;
-}
-
-static int check_store(const char *dir)
-{
-    char report[8192];
-    int rc = idb_check(dir, IDB_CHECK_DEEP, report, sizeof report);
-
-    if (rc)
-        fprintf(stderr, "kill: idb_check: %s\n%s", idb_error_name(rc), report);
-    return rc;
-}
-
 IDB_TEST_MAIN_CHILD("test_idb_kill", child_main)
 {
     const char *base = idb_test_dir("test_idb_kill");
@@ -404,12 +245,10 @@ IDB_TEST_MAIN_CHILD("test_idb_kill", child_main)
 
     if (iters < 1 || iters > 1000000)
         return 1;
-    memset(&m, 0, sizeof m);
-    for (int i = 0; i < KW_NKEYS; i++)
-        m.r[i].snull = 1;
+    kw_model_init(&m);
     printf("kill: %llu iterations, seed %" PRIu64 "\n", iters, seed);
     snprintf(dir, sizeof dir, "%s/store.idb", base);
-    CHECK_EQ_INT(setup(dir), 0);
+    CHECK_EQ_INT(kw_setup(dir), 0);
     for (unsigned long long i = 0; i < iters && !failed; i++) {
         int point = i % 2 ? 1 + (int)(i / 2 % (KP_COUNT - 1)) : KP_NONE;
         long target = 1 + (long)rng_below(&rng, 12);
@@ -430,7 +269,7 @@ IDB_TEST_MAIN_CHILD("test_idb_kill", child_main)
             failed = 1;
         }
         acked = cr.acked > m.n ? cr.acked : m.n; /* where the store must be, or one more */
-        failed = failed || check_store(dir) != 0 || verify(dir, &m, seed, acked) != 0;
+        failed = failed || kw_check_store(dir) != 0 || kw_verify(dir, &m, seed, acked) != 0;
         if (failed)
             fprintf(stderr, "kill: FAILED at iteration %llu (point %s, target %ld, delay %d ms), "
                     "seed %" PRIu64 "\n", i, KP_NAMES[point], target, delay, seed);
@@ -442,8 +281,8 @@ IDB_TEST_MAIN_CHILD("test_idb_kill", child_main)
         CHECK_EQ_INT(cr.err, 0);
         CHECK_EQ_INT(cr.nacks, FINISH_TXNS);
         acked = cr.acked;
-        CHECK_EQ_INT(check_store(dir), 0);
-        CHECK_EQ_INT(verify(dir, &m, seed, acked), 0);
+        CHECK_EQ_INT(kw_check_store(dir), 0);
+        CHECK_EQ_INT(kw_verify(dir, &m, seed, acked), 0);
         CHECK_EQ_INT(m.n, acked);
     }
     for (int p = 1; p < KP_COUNT && !failed && iters >= 2 * (KP_COUNT - 1) * 3; p++)

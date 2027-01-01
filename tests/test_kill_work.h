@@ -193,6 +193,13 @@ typedef struct {
     int oom;
 } kw_model;
 
+static inline void kw_model_init(kw_model *m)
+{
+    memset(m, 0, sizeof *m);
+    for (int i = 0; i < KW_NKEYS; i++)
+        m->r[i].snull = 1;
+}
+
 static inline void kw_model_free(kw_model *m)
 {
     for (int i = 0; i < KW_NKEYS; i++)

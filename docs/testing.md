@@ -8,7 +8,7 @@ tree and the named test must fail.
 |---|---|---|
 | 1. Reference model, differential | `test_idb_diff` | `make test` |
 | 2. kill -9 | `test_idb_kill` | `make test` (1,000 kills), `make crash` (10,000) |
-| 3. Power loss, I/O faults | planned (Phase 6b) | |
+| 3. Power loss, I/O faults | `test_idb_powerloss` | `make test` |
 | 4. Corrupt files, fuzzers | planned (Phase 6c) | |
 | 5. Multi-process | `test_idb_multiproc` | `make test` |
 | 6. Mutants | `make redproof` | by hand, gate G-H (Phase 6d) |
@@ -61,3 +61,38 @@ child on what is left.
 Not caught by this suite, by design: the torn-tail truncate and the frame hash (a commit `pwrite`s at the valid end, so a
 torn tail is overwritten, and a cut frame fails on its length; `test_idb_recover`, `test_idb_log` and `test_idb_refresh`
 catch those mutants), and every fsync (a killed process keeps the page cache; that is suite 3).
+
+## Suite 3: power loss and I/O faults (`tests/test_idb_powerloss.c`)
+
+The suite 2 workload, in one process, sealing and compacting by hand (so the file calls are the same every run). Logs
+freeze every 4 KiB; a commit skips its sync (`IDB_SYNC_NONE`) when n % 4 == 2 or the log is within 1 KiB of its freeze,
+so the last commit of a log often relies on the freeze's own fsync.
+
+- **Recording** (`tests/idb_io_record.c`): an `idb_io` backend that passes every call to POSIX and records every create,
+  write (with its bytes), truncate, fsync, rename, unlink, mkdir and dir fsync, plus a mark per acked commit.
+- **Cuts:** for every k from 0 to the trace's length, the image a power cut after call k leaves, in 6 variants:
+
+  | Variant | Bytes | Names |
+  |---|---|---|
+  | durable | up to each file's last fsync | as of each directory's last fsync |
+  | all | and every write since | the same |
+  | random (2) | and a random prefix of the writes since, the last torn at a random byte, the rest of its 512-byte sector garbage | the same |
+  | names (2) | all | and a random subset, in order, of the creates, renames, unlinks and mkdirs no dir fsync covered yet (a later rename can become durable before an earlier one) |
+
+  A directory is a name like a file's: `blob/` and `dict/` (made on first use) and the files in them exist only once the
+  parent's fsync covers the mkdir. Each image must pass `idb_check` (deep), hold exactly the transactions up to L with the
+  last synced acked commit <= L <= the last acked + 1, every row equal to the model at L, and take one more commit.
+- **Faults** (`tests/test_fault_io.h`): a clean run counts the calls; then one run per fsync (`-EIO`), per write
+  (`-ENOSPC`; every 4th in `make test`, `--write-step 1` for all) and per rename (`-EIO`). The transaction that meets the
+  fault fails with `IDB_EIO` / `IDB_ENOSPC`; the handle then refuses writes (`IDB_EFAILED`) or goes on, and the same
+  transaction must then commit. Afterwards the store reopens with every acked commit, passes `idb_check` and takes a commit.
+  One more run makes every write short (a random prefix written): every commit must succeed.
+- **Size (seed 20270102, 24 transactions):** 179 recorded calls, 1,080 images, 72 fault runs, about 2 s.
+
+**How it fails on purpose** (`make redproof`, the `*_powerloss` mutants): each skipped fsync or dir fsync (the log's at
+commit, the old log's at freeze, the new log's dir, a segment's dir after a seal or a compaction, a shard file's, the
+`blob/` dir's, a dictionary's and its dir's, the manifest file's, the dir after the manifest rename, the dir after the
+`CURRENT` rename) makes some image lose an acked commit or name a file that is not there. `pwrite_short_is_done` (a
+short count taken as done) fails the short-write run; `commit_write_error_ignored` (a failed log write taken as a commit)
+fails a fault run. Not covered: IngotTS's data-only shard sync, which IngotDB never uses (shards are sealed with a full
+fsync).
