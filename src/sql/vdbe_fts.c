@@ -358,11 +358,14 @@ int idb_vc_fts_hidden(idb_vm *vm, int c, int col, idb_sql_value *out)
     idb_vcursor *k = idb_vc_at(vm, c);
     fts_state *s = k->fts;
     double score = 0;
+    int rc;
 
     idb_sql_value_set_null(out);
     if (!s || col != cfg_of(vm, c)->ncol + 1 || s->plan != PLAN_MATCH)
         return 0; /* the table's own column: FTS5's cursor number (not kept); rank: NULL on a scan */
-    return put_score(vm, idb_fts_bm25(s->f, s->expr, k->rowid, NULL, 0, &s->bm, &score), score, out);
+    /* its own statement: argument order is unspecified, and gcc on x86-64 read score first */
+    rc = idb_fts_bm25(s->f, s->expr, k->rowid, NULL, 0, &s->bm, &score);
+    return put_score(vm, rc, score, out);
 }
 
 int idb_vc_fts_bm25(idb_vm *vm, int c, const idb_sql_value *w, int nw, idb_sql_value *out)
@@ -370,15 +373,15 @@ int idb_vc_fts_bm25(idb_vm *vm, int c, const idb_sql_value *w, int nw, idb_sql_v
     idb_vcursor *k = idb_vc_at(vm, c);
     fts_state *s = k->fts;
     double score = 0, wv[IDB_FTS_MAX_COLS];
-    int n = nw < IDB_FTS_MAX_COLS ? nw : IDB_FTS_MAX_COLS;
+    int n = nw < IDB_FTS_MAX_COLS ? nw : IDB_FTS_MAX_COLS, rc;
 
     idb_sql_value_set_null(out);
     if (!s || !k->valid)
         return idb_vm_error(vm, IDB_VM_ERROR, 0, "no such cursor: 0");
     for (int i = 0; i < n; i++)
         wv[i] = idb_sql_value_double(&w[i]);
-    return put_score(vm, idb_fts_bm25(s->f, s->plan == PLAN_MATCH ? s->expr : NULL, k->rowid, wv, n, &s->bm, &score),
-                     score, out);
+    rc = idb_fts_bm25(s->f, s->plan == PLAN_MATCH ? s->expr : NULL, k->rowid, wv, n, &s->bm, &score);
+    return put_score(vm, rc, score, out); /* rc first, as in idb_vc_fts_hidden */
 }
 
 /* ---- writes (fts5UpdateMethod for INSERT) ---- */
