@@ -9,7 +9,7 @@
 #   make CC=gcc-15 test        any C11 compiler (clang and gcc 15 are both checked in CI)
 #   make MARCH=x86-64-v2 test  the target-board baseline: SSE4.2/POPCNT, no AVX
 #   make SAN=1 test            AddressSanitizer + UndefinedBehaviorSanitizer
-#   make crash                 10,000 kill -9 iterations (long: a scheduled job)
+#   make crash                 the long crash suites + 30 min of fuzzing (a scheduled job)
 #   make redproof              break the library one line at a time; each break must fail a test
 #   make RUN="qemu-x86_64 -cpu Nehalem" test   run each test under a launcher (CI: no-AVX CPU)
 #   make clean                 remove build/
@@ -164,11 +164,19 @@ bench: $(B)/tests/bench_idb
 $(B)/tests/test_idb_powerloss: $(B)/tests/test_idb_powerloss.o $(B)/tests/idb_io_record.o $(LIB_IDB) $(LIB_ITS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-# The long crash run (spec §14.2 suite 2): 10,000 kill -9 iterations. A scheduled job, not make test.
+# The long crash run (spec §14.2, gate G-H): 10,000 kill -9 iterations, power cuts of a 60-transaction
+# workload with every write failed once, every flip and cut with idb_check on each, and the
+# store-parser fuzz drivers (CRASH_FUZZ_SECONDS each, 30 minutes in all). A scheduled job
+# (tests/crash_job.sh), not make test.
 CRASH_ITERATIONS ?= 10000
-crash: $(B)/tests/test_idb_kill
+CRASH_FUZZ_SECONDS ?= 600
+crash: $(B)/tests/test_idb_kill $(B)/tests/test_idb_powerloss $(B)/tests/test_idb_corrupt
 	@mkdir -p $(TEST_TMP)
 	tests/run_capped.sh $(RUN) $(B)/tests/test_idb_kill --iterations $(CRASH_ITERATIONS)
+	$(RUN) $(B)/tests/test_idb_powerloss --txns 60 --write-step 1
+	$(RUN) $(B)/tests/test_idb_corrupt --check-every 1
+	$(MAKE) fuzz-idb-driver FUZZ_SECONDS=$(CRASH_FUZZ_SECONDS)
+	@echo "make crash: every crash suite passed ($(CONFIG))"
 
 # Every mutant in tests/idb_redproof.sh must make its test fail (slow: one rebuild per mutant).
 redproof:
