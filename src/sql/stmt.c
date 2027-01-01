@@ -37,6 +37,8 @@ struct idb_sql_conn {
     int nsps, capsps;
     idb_sql_env env;
     unsigned plan;
+    int fk;             /* PRAGMA foreign_keys */
+    int notrig;         /* idb_sql_conn_set_triggers(c, 0) */
     size_t spill;
     uint64_t spills;
     uint64_t runs;
@@ -62,6 +64,7 @@ struct idb_sql_prep {
     idb_txn *txn;       /* the transaction this run uses */
     int own_txn;        /* ... opened for it (autocommit) */
     int sp;             /* its statement savepoint (0 = none) */
+    int aborted;        /* a ROLLBACK of another statement ended its run: SQLITE_ABORT_ROLLBACK */
 };
 
 /* ---- errors ---- */
@@ -201,6 +204,21 @@ void idb_sql_conn_set_plan(idb_sql_conn *c, unsigned flags)
     c->plan = flags;
 }
 
+void idb_sql_conn_set_fk(idb_sql_conn *c, int on)
+{
+    c->fk = on != 0;
+}
+
+int idb_sql_conn_fk(const idb_sql_conn *c)
+{
+    return c->fk;
+}
+
+void idb_sql_conn_set_triggers(idb_sql_conn *c, int on)
+{
+    c->notrig = !on;
+}
+
 void idb_sql_conn_set_spill(idb_sql_conn *c, size_t bytes)
 {
     c->spill = bytes;
@@ -294,7 +312,7 @@ static int compile(idb_sql_prep *s, idb_txn *t)
         idb_vprog_free(&s->prog);
     idb_vprog_init(&s->prog);
     s->compiled = 0;
-    rc = idb_sql_compile(t, &s->parsed, c->plan, &s->prog, msg, sizeof msg, &off);
+    rc = idb_sql_compile(t, &s->parsed, c->plan | (c->fk ? IDB_SQL_FK_ON : 0u) | (c->notrig ? IDB_SQL_NO_TRIGGERS : 0u), &s->prog, msg, sizeof msg, &off);
     if (rc) {
         idb_vprog_free(&s->prog);
         return set_error(c, rc == IDB_SQL_NOMEM ? IDB_VM_NOMEM : rc, 0, off, msg);
@@ -441,6 +459,8 @@ static int finish(idb_sql_prep *s, int ok)
     return rc;
 }
 
+static int fk_pragma(idb_vm *vm, int set);
+
 static int start(idb_sql_prep *s)
 {
     idb_sql_conn *c = s->conn;
@@ -463,7 +483,7 @@ static int start(idb_sql_prep *s)
             }
             s->own_txn = 1;
         }
-        if (idb_sql_schema_cookie(s->txn) != s->cookie && (rc = compile(s, s->txn)) != 0) {
+        if ((idb_sql_schema_cookie(s->txn) != s->cookie || s->prog.fk_on != c->fk || s->prog.trig_off != c->notrig) && (rc = compile(s, s->txn)) != 0) {
             if (s->own_txn)
                 idb_rollback(s->txn);
             s->txn = NULL;
@@ -488,16 +508,49 @@ static int start(idb_sql_prep *s)
         return set_error(c, IDB_VM_NOMEM, 0, -1, "out of memory");
     }
     s->vm.savepoint_fn = savepoint_op;
+    s->vm.fk_fn = fk_pragma;
     s->vm.owner = s;
     s->running = 1;
     return IDB_VM_OK;
 }
 
+/* PRAGMA foreign_keys (the FkPragma op): -1 reads; setting it inside a transaction does nothing. */
+static int fk_pragma(idb_vm *vm, int set)
+{
+    idb_sql_conn *c = ((idb_sql_prep *)vm->owner)->conn;
+
+    if (set >= 0 && !c->txn)
+        c->fk = set != 0;
+    return c->fk;
+}
+
+/* A failed OR ROLLBACK / RAISE(ROLLBACK): the whole transaction goes, and every other statement
+ * running in it ends (its next step: SQLITE_ABORT_ROLLBACK). */
+static void rollback_all(idb_sql_prep *s)
+{
+    idb_sql_conn *c = s->conn;
+
+    if (!c->txn)
+        return;
+    for (idb_sql_prep *o = c->stmts; o; o = o->next) {
+        if (o != s && o->running && o->txn == c->txn) {
+            finish(o, 0);
+            o->aborted = 1;
+        }
+    }
+    idb_sql_conn_rollback(c);
+}
+
 int idb_sql_prep_step(idb_sql_prep *s)
 {
     idb_sql_conn *c = s->conn;
-    int rc;
+    int rc, action;
 
+    if (s->aborted) {
+        s->aborted = 0;
+        s->last_rc = set_error(c, IDB_VM_ABORT, 516, -1, "abort due to ROLLBACK");
+        return s->last_rc;
+    }
     if (!s->running) { /* a new run (after DONE or an error the statement starts over) */
         rc = start(s);
         if (rc) {
@@ -510,6 +563,10 @@ int idb_sql_prep_step(idb_sql_prep *s)
         clear_error(c);
         return rc;
     }
+    if (rc == IDB_VM_DONE && s->vm.fk != 0) /* an immediate foreign key violation is left */
+        rc = idb_vm_error(&s->vm, IDB_VM_CONSTRAINT, 787, "FOREIGN KEY constraint failed");
+    if (rc == IDB_VM_DONE && idb_vm_autoinc_end(&s->vm, 1)) /* sqlite_sequence at the end */
+        rc = s->vm.rc;
     if (rc == IDB_VM_DONE) {
         int64_t n = s->vm.nchange;
         int crc = finish(s, 1);
@@ -528,10 +585,33 @@ int idb_sql_prep_step(idb_sql_prep *s)
         s->vm.halted = 1;
         return rc;
     }
+    idb_vframe_free_all(&s->vm); /* failed inside a trigger program: back to the statement */
+    action = s->vm.action;
+    if (action == IDB_SQL_CONFLICT_FAIL && s->vm.fk != 0) { /* sqlite3VdbeCheckFkImmediate */
+        s->vm.rc = rc = IDB_VM_CONSTRAINT;
+        s->vm.ext = 787;
+        snprintf(s->vm.errmsg, sizeof s->vm.errmsg, "FOREIGN KEY constraint failed");
+        action = IDB_SQL_CONFLICT_ABORT;
+    }
     set_error(c, s->vm.rc, s->vm.ext, -1, s->vm.errmsg);
-    finish(s, 0);
-    if (s->prog.counts_changes)
-        c->env.changes = 0;
+    if (action == IDB_SQL_CONFLICT_FAIL) { /* FAIL keeps the rows changed before the failure */
+        int64_t n = s->vm.nchange;
+        idb_vm_autoinc_end(&s->vm, 0);
+        char msg[600];
+        int code = c->errcode;
+        snprintf(msg, sizeof msg, "%s", c->errmsg);
+        if (finish(s, 1) == 0 && s->prog.counts_changes) {
+            c->env.changes = n;
+            c->env.total_changes += n;
+        }
+        set_error(c, rc, code, -1, msg);
+    } else {
+        finish(s, 0);
+        if (action == IDB_SQL_CONFLICT_ROLLBACK)
+            rollback_all(s);
+        if (s->prog.counts_changes)
+            c->env.changes = 0;
+    }
     s->last_rc = rc;
     s->vm.halted = 1;
     return rc;

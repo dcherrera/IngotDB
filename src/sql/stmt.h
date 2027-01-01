@@ -8,7 +8,8 @@
  *        schema change, and EXPLAIN. Internal: Phase 18's include/idb_sql.h wraps it with
  *        SQLite's exact call signatures.
  *
- * @status Complete for Phase 14b.
+ * @status Complete for Phase 16: foreign keys per connection (PRAGMA foreign_keys), triggers
+ *         on or off, FAIL / ROLLBACK endings, the statement-end foreign key check.
  * @issues None
  * @todo Phase 17: BEGIN / COMMIT / ROLLBACK as SQL (idb_sql_conn_begin is the C form), pragmas.
  *
@@ -55,6 +56,12 @@ int idb_sql_conn_autocommit(const idb_sql_conn *c);
 
 /** Planner flags (IDB_SQL_PLAN_SCAN: every table a full scan) for statements prepared after. */
 void idb_sql_conn_set_plan(idb_sql_conn *c, unsigned flags);
+/** Foreign keys enforced for statements run from now on (PRAGMA foreign_keys sets it too, but not
+ *  inside a transaction). Default off, as SQLite. */
+void idb_sql_conn_set_fk(idb_sql_conn *c, int on);
+int idb_sql_conn_fk(const idb_sql_conn *c);
+/** Triggers fire (default 1; SQLite's SQLITE_DBCONFIG_ENABLE_TRIGGER). */
+void idb_sql_conn_set_triggers(idb_sql_conn *c, int on);
 /** Memory a statement's sorters and ephemeral tables may hold before they spill (0 = 64 MiB). */
 void idb_sql_conn_set_spill(idb_sql_conn *c, size_t bytes);
 /** Statements whose temporaries spilled since the connection opened (tests). */

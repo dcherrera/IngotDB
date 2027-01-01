@@ -18,7 +18,8 @@
 #include "idb_key.h"
 #include "idb_row.h"
 
-#define SCHEMA_FORMAT 1u
+#define SCHEMA_FORMAT 1u      /* no objects: stores without triggers stay byte-identical */
+#define SCHEMA_FORMAT_OBJS 2u /* with triggers (docs/format.md) */
 
 static atomic_ullong stamp_next;
 
@@ -57,6 +58,14 @@ static void free_table(idb_stable *t)
     memset(t, 0, sizeof(*t));
 }
 
+static void free_obj(idb_sobj *o)
+{
+    free(o->name);
+    free(o->tbl);
+    free(o->sql);
+    memset(o, 0, sizeof(*o));
+}
+
 void idb_schema_free(idb_schema *s)
 {
     while (s) {
@@ -65,6 +74,9 @@ void idb_schema_free(idb_schema *s)
         for (int i = 0; i < s->ntables; i++)
             free_table(&s->tables[i]);
         free(s->tables);
+        for (int i = 0; i < s->nobjs; i++)
+            free_obj(&s->objs[i]);
+        free(s->objs);
         free(s);
         s = older;
     }
@@ -146,6 +158,20 @@ idb_schema *idb_schema_clone(const idb_schema *s)
     for (int i = 0; i < s->ntables; i++) {
         d->ntables++;
         if (copy_table(&d->tables[i], &s->tables[i]) != 0)
+            goto fail;
+    }
+    if (s->nobjs && !(d->objs = calloc((size_t)s->nobjs, sizeof(*d->objs))))
+        goto fail;
+    for (int i = 0; i < s->nobjs; i++) {
+        const idb_sobj *o = &s->objs[i];
+        idb_sobj *c = &d->objs[d->nobjs++];
+
+        c->id = o->id;
+        c->type = o->type;
+        c->name = dup_name(o->name, strlen(o->name));
+        c->tbl = dup_name(o->tbl, strlen(o->tbl));
+        c->sql = dup_name(o->sql, strlen(o->sql));
+        if (!c->name || !c->tbl || !c->sql)
             goto fail;
     }
     return d;
@@ -437,11 +463,53 @@ int idb_schema_set_sql(idb_schema *s, const char *table, const char *index, cons
     return 0;
 }
 
+int idb_schema_add_obj(idb_schema *s, int type, const char *name, const char *tbl, const char *sql)
+{
+    idb_sobj *n, o = {0};
+
+    if (type != IDB_SOBJ_TRIGGER || !name || !*name || !tbl || !*tbl || !sql || !*sql)
+        return IDB_EARG;
+    for (int i = 0; i < s->nobjs; i++) {
+        if (s->objs[i].type == type && strcmp(s->objs[i].name, name) == 0)
+            return IDB_EEXIST;
+    }
+    n = realloc(s->objs, sizeof(*n) * (size_t)(s->nobjs + 1));
+    if (!n)
+        return IDB_ENOMEM;
+    s->objs = n;
+    o.type = type;
+    o.name = dup_name(name, strlen(name));
+    o.tbl = dup_name(tbl, strlen(tbl));
+    o.sql = dup_name(sql, strlen(sql));
+    if (!o.name || !o.tbl || !o.sql) {
+        free_obj(&o);
+        return IDB_ENOMEM;
+    }
+    o.id = s->next_obj_id++;
+    s->objs[s->nobjs++] = o;
+    s->gen++;
+    return 0;
+}
+
+int idb_schema_drop_obj(idb_schema *s, int type, const char *name)
+{
+    for (int i = 0; i < s->nobjs; i++) {
+        if (s->objs[i].type == type && strcmp(s->objs[i].name, name) == 0) {
+            free_obj(&s->objs[i]);
+            memmove(&s->objs[i], &s->objs[i + 1], sizeof(*s->objs) * (size_t)(s->nobjs - i - 1));
+            s->nobjs--;
+            s->gen++;
+            return 0;
+        }
+    }
+    return IDB_ENOTFOUND;
+}
+
 /* ---- the schema record (docs/format.md, "Schema record") ---- */
 
 void idb_schema_encode(const idb_schema *s, idb_buf *b)
 {
-    idb_buf_put_u32le(b, SCHEMA_FORMAT);
+    idb_buf_put_u32le(b, s->nobjs ? SCHEMA_FORMAT_OBJS : SCHEMA_FORMAT);
     idb_buf_put_uvarint(b, s->gen);
     idb_buf_put_uvarint(b, s->next_obj_id);
     idb_buf_put_uvarint(b, (uint64_t)s->ntables);
@@ -481,6 +549,18 @@ void idb_schema_encode(const idb_schema *s, idb_buf *b)
                 idb_buf_put_str(b, q ? q : "", q ? strlen(q) : 0);
             }
         }
+    }
+    if (!s->nobjs)
+        return;
+    idb_buf_put_uvarint(b, (uint64_t)s->nobjs);
+    for (int i = 0; i < s->nobjs; i++) {
+        const idb_sobj *o = &s->objs[i];
+
+        idb_buf_put_uvarint(b, o->id);
+        idb_buf_put_u8(b, (uint8_t)o->type);
+        idb_buf_put_str(b, o->name, strlen(o->name));
+        idb_buf_put_str(b, o->tbl, strlen(o->tbl));
+        idb_buf_put_str(b, o->sql, strlen(o->sql));
     }
 }
 
@@ -641,7 +721,46 @@ static int check_ids(const idb_schema *s)
                 return IDB_ECORRUPT;
         }
     }
+    for (int i = 0; i < s->nobjs; i++) { /* objects: ids of their own, one name per type */
+        const idb_sobj *o = &s->objs[i];
+        const idb_sidx *ix = NULL;
+
+        if (o->id == 0 || o->id >= s->next_obj_id || o->type != IDB_SOBJ_TRIGGER ||
+            idb_schema_owner(s, o->id, &ix))
+            return IDB_ECORRUPT;
+        for (int j = 0; j < i; j++) {
+            if (s->objs[j].id == o->id || (s->objs[j].type == o->type && strcmp(s->objs[j].name, o->name) == 0))
+                return IDB_ECORRUPT;
+        }
+    }
     return 0;
+}
+
+/* The objects of a format-2 record. */
+static int decode_objs(idb_rd *r, idb_schema *s)
+{
+    uint64_t n = idb_rd_uvarint(r);
+    int rc = 0;
+
+    if (r->bad || n == 0 || n > 1000000 || n > idb_rd_left(r))
+        return IDB_ECORRUPT;
+    s->objs = calloc((size_t)n, sizeof(*s->objs));
+    if (!s->objs)
+        return IDB_ENOMEM;
+    for (int i = 0; i < (int)n && rc == 0; i++) {
+        idb_sobj *o = &s->objs[s->nobjs++];
+
+        o->id = idb_rd_uvarint(r);
+        o->type = idb_rd_u8(r);
+        rc = rd_sql(r, &o->name);
+        if (rc == 0)
+            rc = rd_sql(r, &o->tbl);
+        if (rc == 0)
+            rc = rd_sql(r, &o->sql);
+        if (rc == 0 && (r->bad || !o->name || !o->tbl || !o->sql))
+            rc = IDB_ECORRUPT;
+    }
+    return rc;
 }
 
 int idb_schema_decode(const uint8_t *p, size_t n, idb_schema **out)
@@ -649,13 +768,15 @@ int idb_schema_decode(const uint8_t *p, size_t n, idb_schema **out)
     idb_rd r = idb_rd_init(p, n);
     idb_schema *s = calloc(1, sizeof(*s));
     uint64_t ntables;
+    uint32_t format;
     int rc = IDB_ECORRUPT;
 
     *out = NULL;
     if (!s)
         return IDB_ENOMEM;
     s->stamp = new_stamp();
-    if (idb_rd_u32le(&r) != SCHEMA_FORMAT)
+    format = idb_rd_u32le(&r);
+    if (format != SCHEMA_FORMAT && format != SCHEMA_FORMAT_OBJS)
         goto fail;
     s->gen = idb_rd_uvarint(&r);
     s->next_obj_id = idb_rd_uvarint(&r);
@@ -673,6 +794,8 @@ int idb_schema_decode(const uint8_t *p, size_t n, idb_schema **out)
         if (rc)
             goto fail;
     }
+    if (format == SCHEMA_FORMAT_OBJS && (rc = decode_objs(&r, s)) != 0)
+        goto fail;
     rc = IDB_ECORRUPT;
     if (r.bad || idb_rd_left(&r) != 0 || check_ids(s) != 0)
         goto fail;

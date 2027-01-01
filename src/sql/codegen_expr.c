@@ -68,6 +68,10 @@ void idb_cg_column(idb_cg *g, int cur, int slot, int target, uint32_t off)
         idb_cg_op(g, IDB_OP_Copy, s->reg + slot, target, 1);
         return;
     }
+    if (s && s->kind == IDB_CG_SRC_REG) {
+        idb_cg_op(g, IDB_OP_Copy, slot == IDB_CG_ROWID_SLOT || slot == s->ti->ipk ? s->reg : s->reg + 1 + slot, target, 1);
+        return;
+    }
     if (s) {
         if (slot == IDB_CG_ROWID_SLOT || slot == s->ti->ipk)
             idb_cg_op(g, IDB_OP_Rowid, cur, target, 0);
@@ -84,6 +88,16 @@ void idb_cg_column(idb_cg *g, int cur, int slot, int target, uint32_t off)
         }
         if (b->boundary)
             break;
+    }
+    for (const idb_cg_scope *b = sc->outer; b; b = b->outer) { /* a row in registers (NEW / OLD) */
+        for (int i = 0; i < b->nsrc; i++) {
+            const idb_cg_src *x = &b->src[i];
+            if (x->cur == cur && x->kind == IDB_CG_SRC_REG) {
+                idb_cg_op(g, IDB_OP_Copy, slot == IDB_CG_ROWID_SLOT || slot == x->ti->ipk ? x->reg : x->reg + 1 + slot,
+                          target, 1);
+                return;
+            }
+        }
     }
     idb_cg_error(g, IDB_SQL_ERROR, (int)off, "no such column");
 }
@@ -190,6 +204,17 @@ void idb_cg_expr(idb_cg *g, const idb_sql_bx *e, int target)
     switch (e->kind) {
     case IDB_SQL_BX_LITERAL:
         idb_cg_value(g, &e->lit, target);
+        return;
+    case IDB_SQL_BX_RAISE: /* sqlite3ExprCodeTarget TK_RAISE */
+        if (!g->trig_ti) {
+            idb_cg_error(g, IDB_SQL_ERROR, -1, "RAISE() may only be used within a trigger-program");
+            return;
+        }
+        r = idb_cg_reg(g, 1);
+        if (e->sub != IDB_SQL_RAISE_IGNORE)
+            idb_cg_expr(g, e->a, r);
+        idb_cg_op(g, IDB_OP_Raise, e->sub, r, 0);
+        idb_cg_op(g, IDB_OP_Null, 0, target, target);
         return;
     case IDB_SQL_BX_COLUMN:
         code_column(g, e, target);

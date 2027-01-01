@@ -65,6 +65,18 @@ size_t idb_vprog_listing(const idb_vprog *p, char *buf, size_t cap)
         case IDB_OP_Found:
             snprintf(p4, sizeof p4, "%lld", (long long)o->p4.i);
             break;
+        case IDB_OP_Insert: case IDB_OP_Update: case IDB_OP_Delete:
+            snprintf(p4, sizeof p4, "%.80s", o->p4.wt ? o->p4.wt->name : "");
+            break;
+        case IDB_OP_NoConflict:
+            snprintf(p4, sizeof p4, "%.80s", o->p4.uq ? o->p4.uq->name : "");
+            break;
+        case IDB_OP_FkParent: case IDB_OP_FkChildren:
+            snprintf(p4, sizeof p4, "%.40s->%.40s", o->p4.fk ? o->p4.fk->child : "", o->p4.fk ? o->p4.fk->parent : "");
+            break;
+        case IDB_OP_Program:
+            snprintf(p4, sizeof p4, "%.80s", o->p4.sub && o->p4.sub->token ? (const char *)o->p4.sub->token : "fk action");
+            break;
         default:
             break;
         }

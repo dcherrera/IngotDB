@@ -636,6 +636,7 @@ int idb_sql_schema_rows(const idb_txn *t, idb_sql_schema_cb cb, void *arg)
     for (;;) { /* objects in id order = creation order */
         const idb_stable *best_t = NULL;
         const idb_sidx *best_x = NULL;
+        const idb_sobj *best_o = NULL;
         uint64_t best = UINT64_MAX;
         int rc;
 
@@ -650,6 +651,17 @@ int idb_sql_schema_rows(const idb_txn *t, idb_sql_schema_cb cb, void *arg)
                 if (tab->idx[x].id > last && tab->idx[x].id < best)
                     best = tab->idx[x].id, best_t = tab, best_x = &tab->idx[x];
             }
+        }
+        for (int i = 0; i < s->nobjs; i++) { /* triggers */
+            if (s->objs[i].id > last && s->objs[i].id < best)
+                best = s->objs[i].id, best_o = &s->objs[i];
+        }
+        if (best_o && best == best_o->id) {
+            last = best;
+            rc = cb(arg, "trigger", best_o->name, best_o->tbl, best_o->sql);
+            if (rc)
+                return rc;
+            continue;
         }
         if (!best_t)
             return 0;

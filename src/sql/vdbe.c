@@ -27,6 +27,7 @@
 #include "sql/json.h"
 #include "sql/parse.h"
 #include "sql/table.h"
+#include "sql/trigger.h"
 #include "sql/value_ops.h"
 
 static const char *const opnames[] = {
@@ -48,6 +49,11 @@ void idb_vprog_init(idb_vprog *p)
 
 void idb_vprog_free(idb_vprog *p)
 {
+    for (int i = 0; i < p->nsubs; i++) { /* trigger programs: the statement owns every one */
+        idb_vprog_free(p->subs[i]);
+        free(p->subs[i]);
+    }
+    free(p->subs);
     for (int i = 0; i < p->nkeep; i++) {
         idb_sql_parsed_free(p->keep[i]);
         free(p->keep[i]);
@@ -146,6 +152,8 @@ static int ctx_error(idb_vm *vm, idb_sql_func_ctx *c, int rc)
 int idb_vm_init(idb_vm *vm, const idb_vprog *prog, idb_txn *txn, const idb_sql_value *params,
                 int nparams, idb_sql_env *env, const idb_vspill *spill)
 {
+    idb_vstate st;
+
     memset(vm, 0, sizeof *vm);
     vm->prog = prog;
     vm->txn = txn;
@@ -156,67 +164,36 @@ int idb_vm_init(idb_vm *vm, const idb_vprog *prog, idb_txn *txn, const idb_sql_v
         vm->spill = *spill;
     if (!vm->spill.budget)
         vm->spill.budget = (size_t)64 << 20;
-    vm->mem = calloc((size_t)prog->nmem + 1, sizeof *vm->mem);
-    vm->cur = calloc((size_t)prog->ncurs + 1, idb_vc_size());
-    vm->agg = calloc((size_t)prog->naggs + 1, sizeof *vm->agg);
-    vm->agg_seen = calloc((size_t)prog->naggs + 1, sizeof *vm->agg_seen);
-    vm->agg_best = calloc((size_t)prog->naggs + 1, sizeof *vm->agg_best);
-    vm->agg_best_set = calloc((size_t)prog->naggs + 1, 1);
-    if (!vm->mem || !vm->cur || !vm->agg || !vm->agg_seen || !vm->agg_best || !vm->agg_best_set) {
-        idb_vm_free(vm);
+    if (idb_vstate_alloc(prog, env, &st) != IDB_VM_OK)
         return IDB_VM_NOMEM;
-    }
-    for (int i = 0; i < prog->naggs; i++) {
-        vm->agg[i].def = prog->aggs[i]->func;
-        vm->agg[i].coll = prog->aggs[i]->coll;
-        vm->agg[i].env = env;
-    }
+    vm->mem = st.mem;
+    vm->cur = st.cur;
+    vm->agg = st.agg;
+    vm->agg_seen = st.agg_seen;
+    vm->agg_best = st.agg_best;
+    vm->agg_best_set = st.agg_best_set;
     return IDB_VM_OK;
 }
 
 void idb_vm_free(idb_vm *vm)
 {
-    if (vm->cur) {
-        for (int c = 0; c < vm->prog->ncurs; c++)
-            idb_vc_close(vm, c);
-    }
-    if (vm->agg) {
-        for (int i = 0; i < vm->prog->naggs; i++) {
-            if (vm->agg[i].def) { /* not finalized: release the state */
-                idb_sql_value scratch;
-                idb_sql_value_init(&scratch);
-                vm->agg[i].result = &scratch;
-                idb_sql_func_agg_finish(&vm->agg[i]);
-                idb_sql_value_clear(&scratch);
-            }
-        }
-    }
-    for (int i = 0; vm->agg && i < vm->prog->naggs; i++)
-        free(vm->agg[i].errfree);
-    if (vm->agg_seen) {
-        for (int i = 0; i < vm->prog->naggs; i++)
-            idb_vt_free(vm, vm->agg_seen[i]);
-    }
-    if (vm->mem) {
-        for (int i = 0; i <= vm->prog->nmem; i++)
-            idb_sql_value_clear(&vm->mem[i]);
-    }
-    for (int i = 0; vm->agg_best && i < vm->prog->naggs; i++)
-        idb_sql_value_clear(&vm->agg_best[i]);
-    free(vm->agg_best);
-    free(vm->agg_best_set);
-    vm->agg_best = NULL;
-    vm->agg_best_set = NULL;
+    idb_vstate st;
+
+    idb_vframe_free_all(vm); /* an error inside a trigger program left its frames open */
+    st = (idb_vstate){vm->prog, vm->mem, vm->cur, vm->agg, vm->agg_seen, vm->agg_best, vm->agg_best_set};
+    if (st.mem)
+        idb_vstate_free(vm, &st);
+    free(vm->ainc);
+    vm->ainc = NULL;
+    vm->nainc = 0;
     idb_vt_spill_drop(vm);
     idb_sql_json_cache_reset(vm->env); /* the JSON parse cache lives one statement */
-    free(vm->mem);
-    free(vm->cur);
-    free(vm->agg);
-    free(vm->agg_seen);
     vm->mem = NULL;
     vm->cur = NULL;
     vm->agg = NULL;
     vm->agg_seen = NULL;
+    vm->agg_best = NULL;
+    vm->agg_best_set = NULL;
 }
 
 /* ---- helpers ---- */
@@ -449,9 +426,18 @@ int idb_vm_step(idb_vm *vm)
             vm->pc = o->p2;
             break;
         case IDB_OP_Halt:
-            vm->halted = 1;
-            if (o->p1)
+            if (o->p1) {
+                vm->halted = 1;
+                vm->action = o->p3;
                 return idb_vm_error(vm, o->p1, o->p2, "%s", o->p4.z ? o->p4.z : "");
+            }
+            if (vm->frame) { /* a trigger program ends: back to its caller */
+                idb_vframe_pop(vm, 0);
+                p = vm->prog;
+                m = vm->mem;
+                break;
+            }
+            vm->halted = 1;
             return IDB_VM_DONE;
         case IDB_OP_Gosub:
             idb_sql_value_set_int(&m[o->p1], vm->pc);
@@ -686,18 +672,81 @@ int idb_vm_step(idb_vm *vm)
             }
             break;
         case IDB_OP_HaltIfNull:
-            if (m[o->p1].type == IDB_SQL_NULL)
+            if (m[o->p1].type == IDB_SQL_NULL) {
+                vm->action = o->p3;
                 rc = idb_vm_error(vm, IDB_VM_CONSTRAINT, o->p2, "%s", o->p4.z);
+            }
             break;
         case IDB_OP_Insert:
-            rc = idb_vc_insert(vm, o->p1, &m[o->p2], o->p5);
+            rc = idb_vc_insert(vm, o->p4.wt, &m[o->p2], o->p5);
             break;
         case IDB_OP_Update:
-            rc = idb_vc_update(vm, o->p1, &m[o->p2], &m[o->p3], o->p5);
+            rc = idb_vc_update(vm, o->p4.wt, &m[o->p2], &m[o->p3], o->p5);
             break;
         case IDB_OP_Delete:
-            rc = idb_vc_delete(vm, o->p1, &m[o->p2], o->p5);
+            rc = idb_vc_delete(vm, o->p4.wt, &m[o->p2], o->p5);
             break;
+        case IDB_OP_NoConflict: {
+            int64_t r = 0;
+            rc = idb_vc_no_conflict(vm, o->p4.uq, &m[o->p3], &r, &j);
+            if (!rc && !j) {
+                vm->pc = o->p2;
+            } else if (!rc) {
+                idb_sql_value_clear(&m[o->p1]);
+                idb_sql_value_set_int(&m[o->p1], r);
+            }
+            break;
+        }
+        case IDB_OP_AutoincStep:
+            rc = idb_vc_autoinc_step(vm, o->p1, &m[o->p2]);
+            break;
+        case IDB_OP_RealAffinity:
+            if (m[o->p1].type == IDB_SQL_INTEGER)
+                idb_sql_value_set_real(&m[o->p1], (double)m[o->p1].i);
+            break;
+        case IDB_OP_Program:
+            rc = idb_vframe_push(vm, o);
+            p = vm->prog;
+            m = vm->mem;
+            break;
+        case IDB_OP_ResetCount:
+            vm->env->changes = vm->nchange;
+            vm->env->total_changes += vm->nchange;
+            vm->nchange = 0;
+            break;
+        case IDB_OP_Raise:
+            if (o->p1 == IDB_SQL_RAISE_IGNORE) {
+                idb_vframe_pop(vm, 1); /* the statement's row is skipped */
+                p = vm->prog;
+                m = vm->mem;
+            } else {
+                const char *z = "";
+                if (m[o->p2].type != IDB_SQL_NULL && !idb_sql_value_stringify(&m[o->p2]))
+                    z = m[o->p2].z;
+                vm->action = o->p1 == IDB_SQL_RAISE_ROLLBACK ? IDB_SQL_CONFLICT_ROLLBACK
+                             : o->p1 == IDB_SQL_RAISE_FAIL   ? IDB_SQL_CONFLICT_FAIL
+                                                             : IDB_SQL_CONFLICT_ABORT;
+                rc = idb_vm_error(vm, IDB_VM_CONSTRAINT, 1811, "%.*s", (int)m[o->p2].n, z);
+            }
+            break;
+        case IDB_OP_FkCounter:
+            vm->fk += o->p2;
+            break;
+        case IDB_OP_FkIfZero:
+            if (vm->fk == 0)
+                vm->pc = o->p2;
+            break;
+        case IDB_OP_FkParent:
+            rc = idb_vfk_parent(vm, o->p4.fk, &m[o->p3], o->p5, &j);
+            if (!rc && j)
+                vm->pc = o->p2;
+            break;
+        case IDB_OP_FkChildren: {
+            int64_t n = 0;
+            rc = idb_vfk_children(vm, o->p4.fk, &m[o->p3], o->p5, &n);
+            vm->fk += n * o->p1;
+            break;
+        }
         case IDB_OP_AggStep:
             rc = do_agg_step(vm, o);
             break;
@@ -787,6 +836,8 @@ int idb_vm_step(idb_vm *vm)
         case IDB_OP_Ddl: {
             int r = o->p1 == 1   ? idb_sql_table_create(vm->txn, o->p4.z, vm->errmsg, sizeof vm->errmsg)
                     : o->p1 == 3 ? idb_sql_vtab_create(vm->txn, o->p4.z, vm->errmsg, sizeof vm->errmsg)
+                    : o->p1 == 4 ? idb_sql_trigger_create(vm->txn, o->p4.z, vm->errmsg, sizeof vm->errmsg)
+                    : o->p1 == 5 ? idb_sql_trigger_drop(vm->txn, o->p4.z, o->p2, vm->errmsg, sizeof vm->errmsg)
                                  : idb_sql_index_create(vm->txn, o->p4.z, vm->errmsg, sizeof vm->errmsg);
             if (r == IDB_EEXIST && strncmp(vm->errmsg, "UNIQUE", 6) == 0)
                 rc = vm->rc = IDB_VM_CONSTRAINT, vm->ext = 2067;
@@ -806,6 +857,17 @@ int idb_vm_step(idb_vm *vm)
         }
         case IDB_OP_Savepoint:
             rc = do_savepoint(vm, o);
+            break;
+        case IDB_OP_FkPragma:
+            if (!vm->fk_fn) {
+                rc = idb_vm_error(vm, IDB_VM_ERROR, 0, "PRAGMA foreign_keys is not available here");
+            } else {
+                int v = vm->fk_fn(vm, o->p1);
+                if (o->p1 < 0) {
+                    idb_sql_value_clear(&m[o->p2]);
+                    idb_sql_value_set_int(&m[o->p2], v);
+                }
+            }
             break;
         case IDB_OP_Noop:
             break;

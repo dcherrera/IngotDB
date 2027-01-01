@@ -303,10 +303,11 @@ int idb_cg_fts_insert(idb_cg *g, const idb_sql_insert *ins)
     const idb_sql_tabinfo *ti = &g->ti;
     const idb_sql_select *src = ins->select;
     int ncol = ti->ncols, nv, map[IDB_FTS_MAX_COLS + 2], rowid_pos = -1, cur, base;
-    int replace = ins->replace_into || ins->conflict == IDB_SQL_CONFLICT_REPLACE;
+    int written = ins->replace_into || ins->conflict == IDB_SQL_CONFLICT_REPLACE;
+    int replace = g->orconf ? g->orconf == IDB_SQL_CONFLICT_REPLACE : written; /* a trigger's caller decides */
     idb_sql_bx **vals;
 
-    if ((ins->conflict && !replace) || ins->upsert || ins->returning || ins->with)
+    if ((ins->conflict && !written) || ins->upsert || ins->returning || ins->with)
         return idb_cg_error(g, IDB_SQL_ERROR, -1, "unsupported: this INSERT form on an fts5 table");
     if (!ins->default_values &&
         (!src || !src->is_values || src->prior || src->order_by || src->limit || src->with))
@@ -388,6 +389,5 @@ int idb_cg_fts_insert(idb_cg *g, const idb_sql_insert *ins)
         idb_vop *o = idb_cg_at(g, idb_cg_op(g, IDB_OP_FtsWrite, cur, base, replace));
         o->p5 = IDB_WR_COUNT | IDB_WR_LASTROWID;
     }
-    idb_cg_op(g, IDB_OP_Halt, 0, 0, 0);
-    return g->rc;
+    return g->rc; /* no Halt: the caller ends the program (a trigger runs more steps) */
 }

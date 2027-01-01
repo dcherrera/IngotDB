@@ -4,9 +4,9 @@
  * @file codegen.c
  * @brief The code generator's shared parts (codegen.h): ops, registers, labels, the
  *        single-table name resolver, the statement dispatch, CREATE TABLE / INDEX and the
- *        SAVEPOINT statements.
+ *        SAVEPOINT statements, and the root compile that adds trigger programs.
  *
- * @status Complete for Phase 14b.
+ * @status Complete for Phase 16.
  * @issues None
  * @todo None
  */
@@ -21,7 +21,7 @@
 #include "sql/features.h"
 #include "sql/table.h"
 
-#define BUILT_PHASE 15
+#define BUILT_PHASE 16
 
 /* Features the expression binder refuses itself, with the node's offset (12a's behaviour). */
 static const char *const feature_tags[] = {
@@ -165,6 +165,7 @@ static int is_jump(const idb_vop *o)
     case IDB_OP_IdxEnd: case IDB_OP_SorterSort: case IDB_OP_SorterNext: case IDB_OP_Found:
     case IDB_OP_FtsFilter:
     case IDB_OP_RowSetRead:
+    case IDB_OP_NoConflict: case IDB_OP_FkIfZero: case IDB_OP_FkParent: case IDB_OP_Program:
         return 1;
     default:
         return 0;
@@ -282,7 +283,7 @@ const char *idb_cg_src_colname(const idb_cg_src *s, int slot)
 /* The column of FROM item x named col: >= 0 a column, -1 the rowid, -2 none. */
 static int src_column(const idb_cg_src *x, const char *col)
 {
-    if (x->kind == IDB_CG_SRC_TABLE)
+    if (x->kind == IDB_CG_SRC_TABLE || x->kind == IDB_CG_SRC_REG)
         return idb_sql_tabinfo_column(x->ti, col);
     for (int j = 0; j < x->ncols; j++) {
         if (idb_sql_ieq(x->colnames[j], col))
@@ -345,6 +346,8 @@ int idb_cg_resolve(void *user, const idb_sql_expr *id, int *slot, int *aff, int 
             int j;
             if (tq && !idb_sql_ieq(tq, x->name))
                 continue;
+            if (!tq && x->qualified)
+                continue; /* new.x, old.x, excluded.x: never a bare name */
             ntab++;
             j = src_column(x, col);
             if (j == -1) {
@@ -374,7 +377,7 @@ int idb_cg_resolve(void *user, const idb_sql_expr *id, int *slot, int *aff, int 
         }
         if (found) {
             *cur = m->cur;
-            if (mj >= 0 && mj != IDB_CG_ROWID_SLOT && m->kind == IDB_CG_SRC_TABLE && mj == m->ti->ipk)
+            if (mj >= 0 && mj != IDB_CG_ROWID_SLOT && m->kind != IDB_CG_SRC_ROWS && mj == m->ti->ipk)
                 mj = IDB_CG_ROWID_SLOT; /* the INTEGER PRIMARY KEY is the rowid */
             *slot = mj;
             if (mj == IDB_CG_ROWID_SLOT)
@@ -453,9 +456,20 @@ int idb_cg_load_table(idb_cg *g, const idb_sql_name *schema, const idb_sql_name 
     keep[g->p->nkeep++] = ti->parsed;
     g->p->keep = keep;
     ti->parsed = NULL;
-    if (writing && ti->has_check)
-        return idb_cg_error(g, IDB_SQL_ERROR, -1, "unsupported: CHECK constraints");
+    (void)writing;
     return 0;
+}
+
+void idb_cg_reset_stmt(idb_cg *g)
+{
+    idb_sql_tabinfo_free(&g->ti);
+    memset(&g->ti, 0, sizeof g->ti);
+    g->have_table = 0;
+    g->cur = -1;
+    g->ti_keep = 0;
+    g->nbound = 0;
+    g->nbusy = 0;
+    g->depth = 0;
 }
 
 int idb_cg_table(idb_cg *g, const idb_sql_name *schema, const idb_sql_name *name,
@@ -492,8 +506,8 @@ static int find_obj(void *arg, const char *type, const char *name, const char *t
 
     (void)tbl;
     (void)sql;
-    if (!idb_sql_ieq(name, f->name))
-        return 0;
+    if (strcmp(type, "trigger") == 0 || !idb_sql_ieq(name, f->name))
+        return 0; /* triggers have names of their own */
     f->kind = strcmp(type, "table") == 0 ? 1 : 2;
     return 1;
 }
@@ -536,6 +550,8 @@ static int compile_ddl(idb_cg *g, const idb_sql_parsed *parsed)
 
     if (ddl_exists(g, s))
         return g->rc;
+    if (s->kind == IDB_SQL_STMT_CREATE_TABLE && idb_cg_validate_table(g, &s->u.create_table))
+        return g->rc;
     g->p->readonly = 0;
     idb_cg_at(g, idb_cg_op(g, IDB_OP_Ddl, s->kind == IDB_SQL_STMT_CREATE_TABLE ? 1 : s->kind == IDB_SQL_STMT_CREATE_VTAB ? 3 : 2, 0,
                            0))->p4.z = sql;
@@ -555,21 +571,48 @@ static int compile_savepoint(idb_cg *g, const idb_sql_stmt *s)
     return g->rc;
 }
 
+/* Phase-17 statements Phase 16 runs a part of: DROP TRIGGER, PRAGMA foreign_keys. And INSTEAD OF:
+ * with no views, its target is a table or nothing, which SQLite refuses with its own messages
+ * (trigger.c gives them). */
+static void phase16_parts(const idb_sql_stmt *s, idb_sql_features *used)
+{
+    int f = -1;
+
+    if (s->kind == IDB_SQL_STMT_CREATE_TRIGGER && s->u.create_trigger.time == IDB_SQL_TRIG_INSTEAD_OF)
+        f = IDB_SQL_FEAT_DDL_TRIGGER_INSTEAD_OF;
+
+    if (s->kind == IDB_SQL_STMT_DROP && s->u.drop.what == IDB_SQL_DROP_TRIGGER)
+        f = IDB_SQL_FEAT_STMT_DROP;
+    if (s->kind == IDB_SQL_STMT_PRAGMA && idb_sql_ieq(s->u.pragma.name.z, "foreign_keys") &&
+        (!s->u.pragma.schema.z || idb_sql_ieq(s->u.pragma.schema.z, "main")))
+        f = IDB_SQL_FEAT_STMT_PRAGMA;
+    if (f >= 0)
+        used->bits[f / 64] &= ~((uint64_t)1 << (f % 64));
+}
+
 int idb_sql_compile(idb_txn *t, const idb_sql_parsed *parsed, unsigned flags, idb_vprog *out,
                     char *msg, size_t cap, int *off)
 {
     idb_cg g;
+    idb_cg_root root;
     const idb_sql_stmt *s = parsed->stmt;
     idb_sql_features used;
     int rc = 0, f;
 
     memset(&g, 0, sizeof g);
+    memset(&root, 0, sizeof root);
+    root.txn = t;
+    root.flags = flags;
+    root.top = out;
     g.p = out;
     g.txn = t;
     g.sql = parsed->sql;
     g.flags = flags;
+    g.root = &root;
     g.cur = -1;
     out->readonly = 1;
+    out->fk_on = (flags & IDB_SQL_FK_ON) != 0;
+    out->trig_off = (flags & IDB_SQL_NO_TRIGGERS) != 0;
     /* the binder keeps its own built phase: expression features land with their phases (12b,
      * 13, ...), not with the VM; subqueries come through its hook */
     idb_cg_push(&g, &g.top, NULL);
@@ -586,6 +629,7 @@ int idb_sql_compile(idb_txn *t, const idb_sql_parsed *parsed, unsigned flags, id
         if (s->kind == IDB_SQL_STMT_INSERT && idb_sql_features_has(&used, IDB_SQL_FEAT_DML_OR_CONFLICT) &&
             idb_cg_fts_target(&g, &s->u.insert.target.schema, &s->u.insert.target.table))
             used.bits[IDB_SQL_FEAT_DML_OR_CONFLICT / 64] &= ~((uint64_t)1 << (IDB_SQL_FEAT_DML_OR_CONFLICT % 64));
+        phase16_parts(s, &used);
         f = first_unsupported(&used);
         if (f >= 0) {
             char m[200];
@@ -597,18 +641,29 @@ int idb_sql_compile(idb_txn *t, const idb_sql_parsed *parsed, unsigned flags, id
                 idb_cg_select(&g, s->u.select);
                 break;
             case IDB_SQL_STMT_INSERT:
-                idb_cg_insert(&g, &s->u.insert);
-                break;
             case IDB_SQL_STMT_UPDATE:
-                idb_cg_update(&g, &s->u.update);
-                break;
             case IDB_SQL_STMT_DELETE:
-                idb_cg_delete(&g, &s->u.del);
+                if (s->kind == IDB_SQL_STMT_INSERT)
+                    idb_cg_insert(&g, &s->u.insert);
+                else if (s->kind == IDB_SQL_STMT_UPDATE)
+                    idb_cg_update(&g, &s->u.update);
+                else
+                    idb_cg_delete(&g, &s->u.del);
+                idb_cg_op(&g, IDB_OP_Halt, 0, 0, 0);
                 break;
             case IDB_SQL_STMT_CREATE_TABLE:
             case IDB_SQL_STMT_CREATE_INDEX:
             case IDB_SQL_STMT_CREATE_VTAB:
                 compile_ddl(&g, parsed);
+                break;
+            case IDB_SQL_STMT_CREATE_TRIGGER:
+                idb_cg_create_trigger(&g, parsed);
+                break;
+            case IDB_SQL_STMT_DROP:
+                idb_cg_drop_trigger(&g, s);
+                break;
+            case IDB_SQL_STMT_PRAGMA:
+                idb_cg_pragma(&g, s);
                 break;
             case IDB_SQL_STMT_CREATE_VIEW:
                 idb_cg_error(&g, IDB_SQL_ERROR, -1, "unsupported: CREATE VIEW");
@@ -635,9 +690,13 @@ int idb_sql_compile(idb_txn *t, const idb_sql_parsed *parsed, unsigned flags, id
             snprintf(msg, cap, "%s", g.msg);
         if (off)
             *off = g.off;
+    } else if (root.nsubs) { /* the trigger programs it calls (and the ones they call) */
+        rc = idb_cg_compile_subs(&root, msg, cap, off);
     }
     idb_sql_tabinfo_free(&g.ti);
     free(g.labels);
+    free(root.subs);
+    free(root.fks);
     return rc;
 }
 
@@ -658,4 +717,17 @@ void idb_cg_affinity(idb_cg *g, int reg, int n, const uint8_t *aff, int compare)
     idb_vop *o = idb_cg_at(g, idb_cg_op(g, IDB_OP_Affinity, reg, n, 0));
     o->p4.z = a;
     o->p5 = (uint16_t)(compare != 0);
+}
+
+int idb_cg_keep(idb_vprog *p, idb_sql_parsed *x)
+{
+    idb_sql_parsed **keep = idb_sql_arena_alloc(&p->arena, sizeof *keep * (size_t)(p->nkeep + 1));
+
+    if (!keep)
+        return IDB_SQL_NOMEM;
+    if (p->nkeep)
+        memcpy(keep, p->keep, sizeof *keep * (size_t)p->nkeep);
+    keep[p->nkeep++] = x;
+    p->keep = keep;
+    return 0;
 }

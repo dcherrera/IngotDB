@@ -340,6 +340,8 @@ void idb_cg_dest_put(idb_cg *g, const idb_cg_dest *d, int R, int n)
         idb_cg_op(g, IDB_OP_EphemInsert, d->cur, t, 1);
         return;
     }
+    case IDB_CG_DEST_DISCARD:
+        return;
     case IDB_CG_DEST_ROWS:
     case IDB_CG_DEST_UNION:
         idb_cg_at(g, idb_cg_op(g, IDB_OP_SorterInsert, d->cur, R, R))->p4.i = n;

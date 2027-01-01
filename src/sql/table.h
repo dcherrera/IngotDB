@@ -17,7 +17,8 @@
  * column j + 1, type 0 (any storage class). An INTEGER PRIMARY KEY column aliases the rowid:
  * its storage column holds NULL, and indexes on it use column 0. AUTOINCREMENT = IDB_KEY_AUTO
  * (its counter is SQLite's sqlite_sequence, kept in the manifest, moved by every put above it).
- * NOT NULL, DEFAULT, CHECK, REFERENCES live in the CREATE text; the VM enforces them.
+ * NOT NULL, DEFAULT, CHECK, REFERENCES live in the CREATE text; generated code enforces them
+ * (codegen_cons.c, codegen_fk.c). Triggers are schema objects (idb_schema.h), rows here too.
  *
  * Each call runs inside its own implicit savepoint: a failure changes nothing. Errors return an
  * IDB_E* code and SQLite's message in msg (snprintf rules; msg may be NULL).

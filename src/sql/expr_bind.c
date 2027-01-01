@@ -564,9 +564,15 @@ idb_sql_bx *idb_sql_bind_node(bind_state *s, const idb_sql_expr *e)
     case IDB_SQL_E_VECTOR:
         idb_sql_bind_unsupported(s, IDB_SQL_FEAT_EXPR_ROW_VALUE, e->off);
         return NULL;
-    case IDB_SQL_E_RAISE:
-        idb_sql_bind_unsupported(s, IDB_SQL_FEAT_EXPR_RAISE, e->off);
-        return NULL;
+    case IDB_SQL_E_RAISE: { /* the code generator refuses it outside a trigger program */
+        idb_sql_bx *m = e->left ? idb_sql_bind_node(s, e->left) : NULL;
+        idb_sql_bx *x = s->abort || (e->left && !m) ? NULL : idb_sql_bind_new(s, IDB_SQL_BX_RAISE, e->off);
+        if (x) {
+            x->sub = e->op; /* IDB_SQL_RAISE_* */
+            x->a = m;
+        }
+        return x;
+    }
     default:
         idb_sql_bind_error(s->b, e->off, "unsupported: this expression");
         s->abort = 1;

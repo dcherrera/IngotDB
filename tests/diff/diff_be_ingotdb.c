@@ -174,25 +174,6 @@ static void log_shadow(const char *why, const char *sql, size_t n)
     fclose(f);
 }
 
-/* 1 if sql is a CREATE VIRTUAL TABLE: fts5 tables stay in the shadow until the engine runs the
- * triggers that keep them in sync (Phase 16); make fts-sql-oracle compares fts5 itself. */
-static int is_create_vtab(const char *sql, size_t n)
-{
-    static const char *const want[] = {"create", "virtual"};
-    size_t i = 0;
-
-    for (int w = 0; w < 2; w++) {
-        size_t k = 0;
-        while (i < n && (sql[i] == ' ' || sql[i] == '\t' || sql[i] == '\n' || sql[i] == '\r'))
-            i++;
-        while (i < n && want[w][k] && (sql[i] | 32) == want[w][k])
-            i++, k++;
-        if (want[w][k] || (i < n && ((sql[i] | 32) >= 'a' && (sql[i] | 32) <= 'z')))
-            return 0;
-    }
-    return 1;
-}
-
 static int engine_prepare(ib_conn *c, ib_stmt *s, int shadow_ok)
 {
     ib_ctx *x = ctx_of(&c->base);
@@ -200,14 +181,6 @@ static int engine_prepare(ib_conn *c, ib_stmt *s, int shadow_ok)
     const char *m = idb_sql_conn_errmsg(c->c);
 
     s->gen = c->f->gen;
-    if (rc == IDB_VM_OK && s->en && shadow_ok && is_create_vtab(s->sql, s->nsql)) {
-        idb_sql_prep_finalize(s->en);
-        s->en = NULL;
-        s->mode = IB_SHADOW;
-        x->shadow_object++;
-        log_shadow("fts5 table (shadow until Phase 16 triggers)", s->sql, s->nsql);
-        return 0;
-    }
     if (rc == IDB_VM_OK && s->en) {
         s->mode = IB_ENGINE;
         return 0;
