@@ -113,14 +113,14 @@ static int child_main(int argc, char **argv)
     if (argc != 9)
         return 2;
     fd = atoi(argv[3]);
-    seed = strtoull(argv[4], NULL, 0);
+    seed = (uint64_t)strtoull(argv[4], NULL, 0);
     point = atoi(argv[5]);
     target = atol(argv[6]);
-    txns = strtoull(argv[8], NULL, 0);
+    txns = (uint64_t)strtoull(argv[8], NULL, 0);
     if (fd < 3 || fstat(fd, &st) != 0 || !S_ISFIFO(st.st_mode) || point < 0 ||
         point >= KP_COUNT || target < 1 || target > 100 || txns > 100000)
         return 2;
-    o.io = kill_io_init(point, target, strtoull(argv[7], NULL, 0), fd);
+    o.io = kill_io_init(point, target, (uint64_t)strtoull(argv[7], NULL, 0), fd);
     idb_compact_default = 0; /* this child compacts itself, so kio_in_compact marks it */
     rc = idb_open(argv[2], &o, &db, NULL, 0);
     if (rc) {
@@ -137,7 +137,7 @@ static int child_main(int argc, char **argv)
         return 4;
     }
     say(fd, "R", last);
-    until = idb_mono_ns() + 30 * 1000000000LL; /* the parent kills long before this */
+    until = idb_mono_ns() + (int64_t)30 * 1000000000; /* the parent kills long before this */
     for (n = last + 1; txns == 0 || n <= last + txns; n++) {
         if (getppid() != parent || (txns == 0 && idb_mono_ns() > until))
             break;
@@ -393,7 +393,7 @@ IDB_TEST_MAIN_CHILD("test_idb_kill", child_main)
 {
     const char *base = idb_test_dir("test_idb_kill");
     unsigned long long iters = idb_test_arg_u64("--iterations", 1000);
-    unsigned long long seed = idb_test_arg_u64("--seed", 20270101);
+    uint64_t seed = (uint64_t)idb_test_arg_u64("--seed", 20270101);
     long fired[KP_COUNT] = {0}, tried[KP_COUNT] = {0}, acks = 0, ended = 0;
     uint64_t acked;
     kw_model m;
@@ -407,7 +407,7 @@ IDB_TEST_MAIN_CHILD("test_idb_kill", child_main)
     memset(&m, 0, sizeof m);
     for (int i = 0; i < KW_NKEYS; i++)
         m.r[i].snull = 1;
-    printf("kill: %llu iterations, seed %llu\n", iters, seed);
+    printf("kill: %llu iterations, seed %" PRIu64 "\n", iters, seed);
     snprintf(dir, sizeof dir, "%s/store.idb", base);
     CHECK_EQ_INT(setup(dir), 0);
     for (unsigned long long i = 0; i < iters && !failed; i++) {
@@ -433,7 +433,7 @@ IDB_TEST_MAIN_CHILD("test_idb_kill", child_main)
         failed = failed || check_store(dir) != 0 || verify(dir, &m, seed, acked) != 0;
         if (failed)
             fprintf(stderr, "kill: FAILED at iteration %llu (point %s, target %ld, delay %d ms), "
-                    "seed %llu\n", i, KP_NAMES[point], target, delay, seed);
+                    "seed %" PRIu64 "\n", i, KP_NAMES[point], target, delay, seed);
     }
     CHECK(!failed);
     if (!failed) { /* a further workload continues cleanly, to the end */

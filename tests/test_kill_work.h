@@ -54,7 +54,7 @@ static const idb_col_def KW_IDS[] = {{.name = "id", .type = IDB_INT}, {.name = "
 
 static inline uint8_t kw_byte(uint64_t h, size_t i, int text)
 {
-    uint64_t z = (h ^ (uint64_t)(i / 8)) * 0x9E3779B97F4A7C15ULL;
+    uint64_t z = (h ^ (uint64_t)(i / 8)) * UINT64_C(0x9E3779B97F4A7C15);
     uint8_t b;
 
     z ^= z >> 29;
@@ -71,8 +71,9 @@ static inline void kw_fill(uint8_t *p, uint64_t h, size_t len, int text)
 /* Operations of transaction n (junk = the rolled-back one that may run before it). */
 static inline void kw_gen(uint64_t seed, uint64_t n, int junk, kw_txn *t)
 {
-    test_rng r = {seed * 0x100000001B3ULL ^ n * 0xD6E8FEB86659FD93ULL ^ (uint64_t)junk};
+    test_rng r;
 
+    r.s = seed * UINT64_C(0x100000001B3) ^ n * UINT64_C(0xD6E8FEB86659FD93) ^ (uint64_t)junk;
     t->nops = 1 + (int)rng_below(&r, KW_MAX_OPS);
     for (int i = 0; i < t->nops; i++) {
         kw_op *o = &t->ops[i];
@@ -97,7 +98,9 @@ static inline void kw_gen(uint64_t seed, uint64_t n, int junk, kw_txn *t)
 /* Does a junk transaction run before transaction n? */
 static inline int kw_has_junk(uint64_t seed, uint64_t n)
 {
-    test_rng r = {seed ^ n * 0xA0761D6478BD642FULL};
+    test_rng r;
+
+    r.s = seed ^ n * UINT64_C(0xA0761D6478BD642F);
 
     return rng_below(&r, 8) == 0;
 }
