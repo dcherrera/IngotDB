@@ -109,6 +109,37 @@ m compact_unlink_before_install_kill src/idb_compact.c test_idb_kill \
 	's/        rc = next_manifest(x, &m, &drop, &ndrop);/        { rc = next_manifest(x, \&m, \&drop, \&ndrop); if (rc == 0) unlink_old(x, \&m); }/'
 m seal_unlink_log_before_install_kill src/idb_seal.c test_idb_kill \
 	's/        rc = install(db, &f, &sb, have ? &info : NULL, &installed);/        { if (idb_log_path(path, sizeof path, db->dir, number) == 0) db->io->unlink(db->io->ctx, path); rc = install(db, \&f, \&sb, have ? \&info : NULL, \&installed); }/'
+# power loss and I/O faults (spec §14.2 suite 3): each skipped fsync loses an acked commit or
+# names a file that is not there in some power-cut image. (No mutant for IngotTS's data-only
+# sync: IngotDB never asks for it; shards are sealed with a full fsync.)
+m log_no_sync_powerloss src/idb_txn.c test_idb_powerloss \
+	's/        return io->fdatasync(io->ctx, log_fd);/        return 0;/'
+m manifest_no_dir_fsync_powerloss src/idb_manifest.c test_idb_powerloss \
+	's/rc = io->sync_dir(io->ctx, dir); \/\* MANIFEST/rc = 0; \/* MANIFEST/'
+m current_no_dir_fsync_powerloss src/idb_manifest.c test_idb_powerloss \
+	's/        rc = io->sync_dir(io->ctx, dir);$/        rc = 0;/'
+m manifest_no_file_fsync_powerloss src/idb_manifest.c test_idb_powerloss \
+	's/rc = full ? io->full_fsync(io->ctx, fd) : io->fsync(io->ctx, fd);/rc = 0 * full;/'
+m freeze_no_old_sync_powerloss src/idb_refresh.c test_idb_powerloss \
+	's/        rc = sync_file(db, db->log_fd); /        rc = 0; /'
+m freeze_no_log_dir_sync_powerloss src/idb_refresh.c test_idb_powerloss \
+	's/        rc = io->sync_dir(io->ctx, path);/        rc = 0;/'
+m seal_no_seg_dir_sync_powerloss src/idb_seal.c test_idb_powerloss \
+	's/        rc = io->sync_dir(io->ctx, segdir);/        rc = 0;/'
+m compact_no_seg_dir_sync_powerloss src/idb_compact.c test_idb_powerloss \
+	's/else if ((rc = io->sync_dir(io->ctx, segdir)) != 0)/else if ((rc = 0) != 0)/'
+m shard_no_fsync_powerloss src/idb_ingotts.c test_idb_powerloss \
+	's/    return x->full ? x->io->full_fsync(x->io->ctx, fd) : x->io->fsync(x->io->ctx, fd);/    (void)fd; return 0 * x->full;/'
+m blob_dir_no_sync_powerloss src/idb_blob.c test_idb_powerloss \
+	's/        rc = io->sync_dir(io->ctx, dir); \/\* the new blob\/ entry is durable \*\//        rc = 0;/'
+m dict_no_fsync_powerloss src/idb_dict.c test_idb_powerloss \
+	's/^        rc = io->fsync(io->ctx, fd);$/        rc = 0;/'
+m dict_no_dir_sync_powerloss src/idb_dict.c test_idb_powerloss \
+	's/^        rc = io->sync_dir(io->ctx, ddir);$/        rc = 0;/'
+m pwrite_short_is_done_powerloss src/idb_io.c test_idb_powerloss \
+	's/^        p += n;$/        return 0; p += n;/'
+m commit_write_error_ignored_powerloss src/idb_txn.c test_idb_powerloss \
+	's/        rc = idb_io_pwrite_all(db->io, log_fd, b.p, b.len, off);/        (void)idb_io_pwrite_all(db->io, log_fd, b.p, b.len, off); rc = 0;/'
 # transactions
 m next_id_not_logged src/idb_txn.c test_idb_txn \
 	's/for (int i = 0; i < t->counters.n; i++) {/for (int i = 0; i < 0; i++) {/'
