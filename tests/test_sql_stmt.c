@@ -462,8 +462,8 @@ static void api(void)
     r = rows(c, "SELECT v FROM t INTERSECT SELECT v FROM t");
     CHECK(strcmp(r, "error: unsupported: INTERSECT") == 0);
     free(r);
-    r = rows(c, "INSERT OR IGNORE INTO t(v) VALUES(1)");
-    CHECK(strcmp(r, "error: unsupported: OR conflict clause") == 0);
+    r = rows(c, "INSERT INTO t(v) VALUES(1) RETURNING v");
+    CHECK(strcmp(r, "error: unsupported: RETURNING") == 0);
     free(r);
     r = rows(c, "SELECT 1 FROM t ORDER BY 2");
     CHECK(strcmp(r, "error: 1st ORDER BY term out of range - should be between 1 and 1") == 0);

@@ -359,14 +359,16 @@ Statements run on a register VM (spec v2 §23.4, Phase 14b; multi-table queries 
   expression equal to a result column reuses its value), `LIMIT` / `OFFSET` (negative LIMIT = none, negative OFFSET = 0,
   non-integer = `datatype mismatch`). `VALUES` rows.
 - `INSERT ... VALUES` or `INSERT ... SELECT` (one row or many, column lists, `rowid` / `oid` / `_rowid_` as a column), `UPDATE ... SET ... WHERE`
-  (the rowid and the INTEGER PRIMARY KEY included), `DELETE ... WHERE`.
+  (the rowid and the INTEGER PRIMARY KEY included), `DELETE ... WHERE`; `OR` conflict clauses, `REPLACE INTO`, UPSERT, and
+  the triggers and foreign keys they fire (Phase 16, below).
+- `CREATE TRIGGER` / `DROP TRIGGER`, `PRAGMA foreign_keys` (read and set).
 - `CREATE TABLE` / `CREATE [UNIQUE] INDEX` (through `src/sql/table.h`; `IF NOT EXISTS` on a taken name compiles to nothing
   and `table x already exists` fails at prepare, as SQLite settles both while it parses), `SAVEPOINT` / `RELEASE` /
   `ROLLBACK TO` (a SAVEPOINT outside a transaction opens one; the RELEASE of that one commits).
 - Refused (`unsupported: ...`, their phases in `src/sql/features.def`): `RIGHT` / `FULL` / `NATURAL` joins, `INTERSECT` /
-  `EXCEPT`, recursive CTEs, table-valued functions, views (`CREATE VIEW`; a stored view object is still to come), `OR` conflict clauses, UPSERT, `RETURNING`, `BEGIN` / `COMMIT` / `ROLLBACK` (Phase 17; the C
-  calls `idb_sql_conn_begin` / `_commit` / `_rollback` exist), `PRAGMA`, `sqlite_schema` as a table, writes to a table with a
-  CHECK constraint.
+  `EXCEPT`, recursive CTEs, table-valued functions, views (`CREATE VIEW`; a stored view object is still to come), `RETURNING`,
+  `BEGIN` / `COMMIT` / `ROLLBACK` (Phase 17; the C calls `idb_sql_conn_begin` / `_commit` / `_rollback` exist), other
+  `PRAGMA`s and `DROP`s, `sqlite_schema` as a table, `DEFERRABLE` foreign keys, TEMP triggers.
 
 ### Programs
 
@@ -377,14 +379,56 @@ Statements run on a register VM (spec v2 §23.4, Phase 14b; multi-table queries 
   loop, so (as in SQLite) an erroring constant in an indexed term fails even on an empty table.
 - Bare columns beside aggregates follow SQLite's updateAccumulator: with a `min()` / `max()`, the row the last one stepped
   took as its new extreme; without one, the first row.
-- Index maintenance is storage's (`idb_put` keeps every secondary index); the write opcodes check the rowid, then each
-  UNIQUE index newest first (SQLite's pIndex order), with SQLite's messages and extended codes (`UNIQUE constraint failed:
-  t.a, t.b` 2067, the PRIMARY KEY's index or an INTEGER PRIMARY KEY 1555, a plain rowid 2579, `NOT NULL constraint failed:
-  t.c` 1299).
+- Index maintenance is storage's (`idb_put` keeps every secondary index); the constraint checks are generated code, in
+  SQLite's order (below).
 - INSERT evaluates a one-row VALUES in table column order, then the rowid (NULL = a new one, else `MustBeInt`); a
   multi-row VALUES as written. UPDATE computes the new rowid first, then the columns. UPDATE and DELETE collect the matching
   rowids first, then change each row once. An UPDATE never moves an AUTOINCREMENT counter (SQLite leaves `sqlite_sequence`
   alone; storage's put would raise it, so it is put back).
+
+### Constraints, UPSERT, foreign keys, triggers (Phase 16)
+
+SQLite 3.54.0's generated code (insert.c sqlite3GenerateConstraintChecks, update.c, delete.c, upsert.c, fkey.c, trigger.c),
+op for op where it shows: `codegen_cons.c`, `codegen_upsert.c`, `codegen_fk.c`, `codegen_trig.c`, `codegen_ddl.c`.
+
+- **Check order** per row: NOT NULL (columns in order; REPLACE puts the default, then a second pass), affinity, CHECK (in
+  declaration order; an UPDATE skips a CHECK that reads no changed column), the rowid, then each UNIQUE / PRIMARY KEY index
+  newest first. An UPSERT's target indexes go first, in clause order; REPLACE for the rowid alone waits until after the
+  indexes. Messages and codes are SQLite's: `NOT NULL constraint failed: t.c` 1299, `CHECK constraint failed: <name>` 275
+  (the `CONSTRAINT` name, else the expression's text), `UNIQUE constraint failed: t.a, t.b` 2067, `... t.id` 1555 (PRIMARY
+  KEY), 2579 (a plain rowid), `FOREIGN KEY constraint failed` 787, RAISE 1811.
+- **Conflict actions** (statement `OR`, else the constraint's `ON CONFLICT`, else ABORT): ABORT takes the statement back;
+  FAIL keeps the rows changed before the failure (and their `changes()`); IGNORE skips the row; REPLACE deletes the
+  conflicting rows (their delete triggers fire only with `recursive_triggers`, off as SQLite's default; foreign key
+  actions do run, and then every unique constraint is checked again with ABORT); ROLLBACK ends the transaction, and
+  every other statement running in it ends with `abort due to ROLLBACK` (516). A CHECK takes only the statement's `OR`
+  (REPLACE acts as ABORT).
+- **UPSERT:** every form (`DO NOTHING`, `DO UPDATE SET ... WHERE`, several clauses, the last without a target). A target
+  must match a PRIMARY KEY or UNIQUE index (`%s ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint`,
+  with `2nd` etc.). `excluded.x` reads the new row (a REAL column's INTEGER made REAL first); the DO UPDATE runs SQLite's
+  UPDATE checks and triggers on the existing row.
+- **AUTOINCREMENT:** the statement's largest rowid is kept aside and written at its end (none on ABORT; FAIL keeps it only
+  for the rows kept); an ignored row takes no number.
+- **Foreign keys** with `PRAGMA foreign_keys = ON` (per connection, off by default; setting it inside a transaction does
+  nothing, as SQLite). One counter per statement: an orphaned child adds 1, removing it or adding its parent takes 1 away;
+  the statement fails at its end unless the counter is 0 (so a new parent for an older orphan fails too, as SQLite). A
+  one-row INSERT outside a trigger fails at once. The parent key must be the rowid, the PRIMARY KEY or a UNIQUE index
+  with its default collation (`foreign key mismatch - "c" referencing "p"`; a missing parent table: `no such table:
+  main.p`), checked when a write needs it, as SQLite. Actions (`CASCADE`, `SET NULL`, `SET DEFAULT`, `RESTRICT`, `NO
+  ACTION`) are trigger programs made from SQL text, as SQLite makes them from parse trees.
+- **Triggers:** `BEFORE` / `AFTER`, `INSERT` / `UPDATE [OF cols]` / `DELETE`, `FOR EACH ROW`, `WHEN`, `new.x` / `old.x`,
+  `RAISE(IGNORE | ABORT | FAIL | ROLLBACK, msg)`, INSERT / UPDATE / DELETE / SELECT steps (a step's `OR` is replaced by the
+  firing statement's). Triggers of one event fire newest first (SQLite's list order); a BEFORE INSERT sees `new.rowid` -1
+  for a new rowid. A trigger program runs in a VM frame (no C recursion): a trigger that reaches itself does not fire
+  (`recursive_triggers` off), and 1000 nested frames fail with `triggers nested too deep`. Inside, `changes()` counts from
+  each step, `last_insert_rowid()` is the frame's own; both go back to the caller's at the frame's end, and `total_changes()`
+  gets the frame's rows. `RAISE()` outside a trigger: `RAISE() may only be used within a trigger-program`.
+  `CREATE TRIGGER` checks and messages follow SQLite's BeginTrigger (`trigger t already exists`, `no such table: main.x`,
+  `cannot create trigger on system table`, `object name reserved for internal use: ...`); the text is stored as SQLite
+  stores it (`CREATE TRIGGER ` + the statement from the name to `END`). INSTEAD OF needs a view (none yet).
+- `idb_sql_conn_set_triggers(c, 0)` turns triggers off (SQLITE_DBCONFIG_ENABLE_TRIGGER; foreign key actions still run).
+- **CREATE TABLE** refuses what SQLite refuses while it parses: a CHECK naming a missing column, aggregates, subqueries
+  (`subqueries prohibited in CHECK constraints`) or parameters in a CHECK, foreign key column count errors.
 
 ### Access paths (`src/sql/plan.c`)
 
@@ -450,6 +494,9 @@ Statements run on a register VM (spec v2 §23.4, Phase 14b; multi-table queries 
 ### Known differences (documented, spec v2 §22.6-§22.7)
 
 - At rowid `INT64_MAX` IngotDB returns `SQLITE_FULL` where SQLite tries random rowids.
+- An fts5 table's own statements (its shadow tables) count in SQLite's `total_changes()` and, when fts5 flushes at a
+  statement's start, set `changes()` before that statement; IngotDB's fts5 writes are storage writes and count nowhere.
+  `changes()` after a DML statement, and every table's rows, agree. No store reads `total_changes()`.
 - Where SQLite's plan differs (it may scan a covering index, or stream an `ORDER BY` from an index), the order of rows
   without `ORDER BY`, `group_concat()`'s order, which of equal values `DISTINCT` / `min()` / `max()` keep (1 or 1.0), first-row
   bare columns, `sum()` integer overflow, and which row fails first can differ: the order is the plan's (§22.7). The
@@ -465,6 +512,16 @@ Statements run on a register VM (spec v2 §23.4, Phase 14b; multi-table queries 
 - `test_sql_vm_oracle` (`make difftest`): random schemas and single-table statements on SQLite and IngotDB with the same
   bound values: rows, codes, messages, `changes()`, `last_insert_rowid()`, and both tables and index order after every
   write; every SELECT again with the planner off.
+- `test_sql_trigger` (`make test`): trigger DDL checks and messages, `sqlite_schema` order, triggers surviving a reopen
+  (schema record format 2, back to format 1 without them) and the record's corruption checks, `PRAGMA foreign_keys`, the
+  CREATE TABLE refusals, a missing or mismatched parent, RAISE outside a trigger and with NULL, triggers turned off.
+- `test_sql_cons_oracle` (`make difftest`): a schema shaped like Superconnector's (CHECKs with `json_valid` / `IN` /
+  `BETWEEN`, `ON CONFLICT REPLACE` keys, CASCADE / SET NULL / SET DEFAULT / RESTRICT foreign keys, self references, an
+  fts5 table synced by triggers, in random combinations) plus 20 random triggers (RAISE of every kind, `UPDATE OF`,
+  `WHEN`, nested, `changes()` / `last_insert_rowid()` inside) and 150 random statements per round (every `OR`, UPSERT
+  forms, `REPLACE INTO`, savepoints, `PRAGMA foreign_keys` flips, DDL between writes): codes, messages, `changes()`,
+  `total_changes()`, `last_insert_rowid()`, every table and `sqlite_schema` after each statement. `make cons-redproof`
+  holds a mutant for each rule (21); each fails it.
 - `test_sql_query_oracle` (`make difftest`): three random tables, random multi-table queries (joins, subqueries, FROM
   subqueries, CTEs, GROUP BY / HAVING, UNION, INSERT ... SELECT, UPDATE / DELETE with subqueries) on SQLite and IngotDB:
   rows, codes, messages, `changes()`, table states; every SELECT again with the planner off.

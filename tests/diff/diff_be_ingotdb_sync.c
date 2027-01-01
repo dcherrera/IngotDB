@@ -11,7 +11,7 @@
  * @issues None
  * @todo None
  *
- * Objects the engine cannot hold (views, triggers, virtual tables and their shadow tables,
+ * Objects the engine cannot hold (views, the shadow tables of fts5 tables,
  * tables whose CREATE text the engine refuses) stay in the shadow only; statements on them are
  * answered by the shadow. Resync and rebuild write through the engine's own INSERT, so they
  * are covered by every comparison that follows.
@@ -178,7 +178,7 @@ static void rows_idb(idb_sql_conn *c, const char *t, sb *out)
 
 typedef struct {
     char **name, **tbl, **sql;
-    int *is_index;
+    int *kind;          /* 0 a table, 1 an index, 2 a trigger */
     int n;
 } objs;
 
@@ -192,35 +192,34 @@ static void objs_free(objs *o)
     free(o->name);
     free(o->tbl);
     free(o->sql);
-    free(o->is_index);
+    free(o->kind);
     memset(o, 0, sizeof *o);
 }
 
-static void objs_add(objs *o, const char *name, const char *tbl, const char *sql, int is_index)
+static void objs_add(objs *o, const char *name, const char *tbl, const char *sql, int kind)
 {
     o->name = realloc(o->name, sizeof *o->name * (size_t)(o->n + 1));
     o->tbl = realloc(o->tbl, sizeof *o->tbl * (size_t)(o->n + 1));
     o->sql = realloc(o->sql, sizeof *o->sql * (size_t)(o->n + 1));
-    o->is_index = realloc(o->is_index, sizeof *o->is_index * (size_t)(o->n + 1));
+    o->kind = realloc(o->kind, sizeof *o->kind * (size_t)(o->n + 1));
     o->name[o->n] = strdup(name);
     o->tbl[o->n] = strdup(tbl);
     o->sql[o->n] = strdup(sql ? sql : "");
-    o->is_index[o->n++] = is_index;
+    o->kind[o->n++] = kind;
 }
 
-/* The shadow's tables and indexes (implicit ones too) the engine may hold, in creation order:
- * no sqlite_sequence / sqlite_stat tables, no virtual tables or their shadow tables, no views
- * or triggers. */
+/* The shadow's tables, indexes (implicit ones too) and triggers the engine may hold, in creation
+ * order: no sqlite_sequence / sqlite_stat tables, no shadow tables of fts5 tables, no views. */
 static void shadow_objs(sqlite3 *db, objs *o)
 {
     sqlite3_stmt *st = NULL;
 
     if (sqlite3_prepare_v2(db,
-                           "SELECT type, name, tbl_name, sql FROM sqlite_schema s WHERE type IN ('table', 'index') "
+                           "SELECT type, name, tbl_name, sql FROM sqlite_schema s WHERE type IN ('table', 'index', 'trigger') "
                            "AND name <> 'sqlite_sequence' AND name NOT LIKE 'sqlite\\_stat%' ESCAPE '\\' "
                            "AND NOT EXISTS (SELECT 1 FROM sqlite_schema v WHERE v.type = 'table' AND v.sql LIKE "
-                           "'CREATE VIRTUAL TABLE%' AND (s.tbl_name = v.name OR s.tbl_name LIKE v.name || '\\_%' "
-                           "ESCAPE '\\')) ORDER BY rowid",
+                           "'CREATE VIRTUAL TABLE%' AND s.type <> 'trigger' AND s.tbl_name LIKE v.name || '\\_%' "
+                           "ESCAPE '\\') ORDER BY rowid",
                            -1, &st, NULL) != SQLITE_OK) {
         sqlite3_finalize(st);
         return;
@@ -228,14 +227,14 @@ static void shadow_objs(sqlite3 *db, objs *o)
     while (sqlite3_step(st) == SQLITE_ROW) {
         const char *type = (const char *)sqlite3_column_text(st, 0);
         objs_add(o, (const char *)sqlite3_column_text(st, 1), (const char *)sqlite3_column_text(st, 2),
-                 (const char *)sqlite3_column_text(st, 3), strcmp(type, "index") == 0);
+                 (const char *)sqlite3_column_text(st, 3), strcmp(type, "index") == 0 ? 1 : strcmp(type, "trigger") == 0 ? 2 : 0);
     }
     sqlite3_finalize(st);
 }
 
 static int collect_idb(void *arg, const char *type, const char *name, const char *tbl, const char *sql)
 {
-    objs_add(arg, name, tbl, sql, strcmp(type, "index") == 0);
+    objs_add(arg, name, tbl, sql, strcmp(type, "index") == 0 ? 1 : strcmp(type, "trigger") == 0 ? 2 : 0);
     return 0;
 }
 
@@ -358,17 +357,29 @@ void ib_close_engines(ib_file *f)
 
 /* ---- copying rows ---- */
 
-/* Rewrite table t in IngotDB (through conn e, in its transaction) from the shadow's rows. */
-static int copy_rows(sqlite3 *sq, idb_sql_conn *e, const char *t, int clear)
+/* Rewrite table t in IngotDB (through conn e, in its transaction) from the shadow's rows. The
+ * copy fires no trigger and checks no foreign key (the shadow's rows are already what they made);
+ * an fts5 table (vtab) is emptied with its 'delete-all' command and filled by INSERTs. */
+static int copy_rows(sqlite3 *sq, idb_sql_conn *e, const char *t, int clear, int vtab)
 {
     sb q = {0}, ins = {0};
     sqlite3_stmt *st = NULL;
     idb_sql_prep *p = NULL;
-    int rc = 0, n;
+    int rc = 0, n, fk = idb_sql_conn_fk(e);
 
+    idb_sql_conn_set_triggers(e, 0);
+    idb_sql_conn_set_fk(e, 0);
     if (clear) {
-        sb_str(&q, "DELETE FROM ");
-        sb_ident(&q, t);
+        if (vtab) {
+            sb_str(&q, "INSERT INTO ");
+            sb_ident(&q, t);
+            sb_str(&q, "(");
+            sb_ident(&q, t);
+            sb_str(&q, ") VALUES('delete-all')");
+        } else {
+            sb_str(&q, "DELETE FROM ");
+            sb_ident(&q, t);
+        }
         rc = idb_sql_conn_exec(e, q.z);
         q.n = 0;
     }
@@ -377,6 +388,8 @@ static int copy_rows(sqlite3 *sq, idb_sql_conn *e, const char *t, int clear)
     if (rc || sqlite3_prepare_v2(sq, q.z, -1, &st, NULL) != SQLITE_OK) {
         free(q.z);
         sqlite3_finalize(st);
+        idb_sql_conn_set_triggers(e, 1);
+        idb_sql_conn_set_fk(e, fk);
         return rc ? rc : DRC_ERROR;
     }
     n = sqlite3_column_count(st);
@@ -421,7 +434,15 @@ static int copy_rows(sqlite3 *sq, idb_sql_conn *e, const char *t, int clear)
     sqlite3_finalize(st);
     free(q.z);
     free(ins.z);
+    idb_sql_conn_set_triggers(e, 1);
+    idb_sql_conn_set_fk(e, fk);
     return rc;
+}
+
+/* An fts5 table (its stored text is a CREATE VIRTUAL TABLE). */
+static int is_vtab(const char *sql)
+{
+    return strncmp(sql, "CREATE VIRTUAL TABLE", 20) == 0;
 }
 
 /* The shadow's AUTOINCREMENT counter of t (sqlite_sequence), 0 if none. */
@@ -471,38 +492,48 @@ void ib_seal_sync(ib_ctx *x, ib_conn *c)
 int ib_rebuild(ib_ctx *x, ib_file *f, ib_conn *c)
 {
     idb_sql_env *envs = NULL;
-    int n = 0, rc = 0;
+    int n = 0, rc = 0, *fks;
     objs sh = {0};
     refusal *ref = refused_of(f->store, 1);
 
     for (ib_conn *k = f->conns; k; k = k->next)
         n++;
     envs = calloc((size_t)n + 1, sizeof *envs);
+    fks = calloc((size_t)n + 1, sizeof *fks);
     n = 0;
     for (ib_conn *k = f->conns; k; k = k->next, n++) {
-        if (k->c)
+        if (k->c) {
             envs[n] = *idb_sql_conn_env(k->c);
+            fks[n] = idb_sql_conn_fk(k->c); /* PRAGMA foreign_keys carries over too */
+        }
     }
     ib_close_engines(f);
     idb_vt_rmtree(f->store);
     rc = ib_open_engine(x, c);
     if (rc) {
         free(envs);
+        free(fks);
         return rc;
     }
     shadow_objs(c->sq, &sh);
     if (idb_sql_conn_begin(c->c, IDB_WRITE) == IDB_VM_OK) {
         for (int i = 0; i < sh.n; i++) { /* tables and their rows, then indexes */
-            if (sh.is_index[i])
+            if (sh.kind[i])
                 continue;
-            if (idb_sql_conn_exec(c->c, sh.sql[i]) != IDB_VM_OK || copy_rows(c->sq, c->c, sh.name[i], 0) != 0) {
+            if (idb_sql_conn_exec(c->c, sh.sql[i]) != IDB_VM_OK || copy_rows(c->sq, c->c, sh.name[i], 0, is_vtab(sh.sql[i])) != 0) {
                 ref->names = realloc(ref->names, sizeof *ref->names * (size_t)(ref->n + 1));
                 ref->names[ref->n++] = strdup(sh.name[i]);
             }
         }
         for (int i = 0; i < sh.n; i++) {
-            if (sh.is_index[i] && sh.sql[i][0] && find(&sh, sh.tbl[i]) >= 0 &&
+            if (sh.kind[i] == 1 && sh.sql[i][0] && find(&sh, sh.tbl[i]) >= 0 &&
                 idb_sql_conn_exec(c->c, sh.sql[i]) != IDB_VM_OK) {
+                ref->names = realloc(ref->names, sizeof *ref->names * (size_t)(ref->n + 1));
+                ref->names[ref->n++] = strdup(sh.name[i]);
+            }
+        }
+        for (int i = 0; i < sh.n; i++) { /* triggers last: the rows above were copied without them */
+            if (sh.kind[i] == 2 && idb_sql_conn_exec(c->c, sh.sql[i]) != IDB_VM_OK) {
                 ref->names = realloc(ref->names, sizeof *ref->names * (size_t)(ref->n + 1));
                 ref->names[ref->n++] = strdup(sh.name[i]);
             }
@@ -527,9 +558,11 @@ int ib_rebuild(ib_ctx *x, ib_file *f, ib_conn *c)
             e->changes = envs[n].changes;
             e->total_changes = envs[n].total_changes;
             e->last_insert_rowid = envs[n].last_insert_rowid;
+            idb_sql_conn_set_fk(k->c, fks[n]);
         }
     }
     free(envs);
+    free(fks);
     f->gen++;
     f->stale = 0;
     x->rebuilds++;
@@ -584,13 +617,13 @@ static int resync_rows(ib_ctx *x, ib_conn *c, int own, int *lowerp)
         return 0;
     }
     for (int i = 0; i < en.n && !rc; i++) {
-        if (en.is_index[i])
+        if (en.kind[i])
             continue;
         sb a = {0}, b = {0};
         rows_sq(c->sq, en.name[i], &a);
         rows_idb(c->c, en.name[i], &b);
         if (strcmp(a.z ? a.z : "", b.z ? b.z : "") != 0) {
-            rc = copy_rows(c->sq, c->c, en.name[i], 1);
+            rc = copy_rows(c->sq, c->c, en.name[i], 1, is_vtab(en.sql[i]));
         }
         free(a.z);
         free(b.z);
@@ -651,7 +684,9 @@ char *ib_state_diff(ib_ctx *x, ib_conn *c)
         sb_str(&out, "schema differs");
     for (int i = 0; i < en.n && !out.n; i++) {
         sb a = {0}, b = {0};
-        if (!en.is_index[i]) {
+        if (en.kind[i] == 2) { /* a trigger: its text is compared with the schema */
+            continue;
+        } else if (en.kind[i] == 0) {
             rows_sq(sq, en.name[i], &a);
             rows_idb(e, en.name[i], &b);
         } else { /* the index's order: rowids as the index yields them */
@@ -695,7 +730,7 @@ char *ib_state_diff(ib_ctx *x, ib_conn *c)
             snprintf(tail, sizeof tail, " differs at row %zu: sqlite \"%.*s\" ingotdb \"%.*s\"", line + 1,
                      (int)(ea ? ea - (pa + k) : (long)strlen(pa + k)) > 150 ? 150 : (int)(ea ? ea - (pa + k) : (long)strlen(pa + k)), pa + k,
                      (int)(eb ? eb - (pb + k) : (long)strlen(pb + k)) > 150 ? 150 : (int)(eb ? eb - (pb + k) : (long)strlen(pb + k)), pb + k);
-            sb_str(&out, en.is_index[i] ? "index " : "table ");
+            sb_str(&out, en.kind[i] == 1 ? "index " : "table ");
             sb_str(&out, en.name[i]);
             sb_str(&out, tail);
         }

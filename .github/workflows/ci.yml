@@ -10,7 +10,7 @@ name: ci
 # (the differential harness against the fetched SQLite oracle, docs/difftest.md).
 # The clang and macOS jobs also run make fts-oracle (unicode61 vs the same oracle) and make
 # fts-query-oracle (the text index: postings, MATCH, bm25 vs FTS5) and make fts-sql-oracle
-# (fts5 tables through SQL); the sanitizer job runs both, 60 s of the FTS fuzz driver and 20 s
+# (fts5 tables through SQL), the gcc job the last two; the sanitizer job runs both, 60 s of the FTS fuzz driver and 20 s
 # of each store-parser fuzz driver (manifest, log, segment).
 
 on:
@@ -39,6 +39,8 @@ jobs:
           make -j2 CC=gcc MARCH=x86-64-v2 RUN="qemu-x86_64 -cpu Nehalem" test
       - name: make difftest (gcc 15, x86-64-v2, no-AVX CPU)
         run: make -j2 CC=gcc MARCH=x86-64-v2 RUN="qemu-x86_64 -cpu Nehalem" difftest
+      - name: make fts-query-oracle fts-sql-oracle (gcc 15, x86-64-v2, no-AVX CPU)
+        run: make -j2 CC=gcc MARCH=x86-64-v2 RUN="qemu-x86_64 -cpu Nehalem" fts-query-oracle fts-sql-oracle
 
   linux-clang-v2:
     runs-on: ubuntu-latest

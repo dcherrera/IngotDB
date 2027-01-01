@@ -11,11 +11,11 @@
  *         subqueries (correlated or not), WHERE, GROUP BY / HAVING, aggregates, DISTINCT,
  *         ORDER BY (an index or a sorter), LIMIT / OFFSET, UNION / UNION ALL, VALUES,
  *         INSERT ... VALUES / SELECT, UPDATE, DELETE, CREATE TABLE / INDEX, SAVEPOINT /
- *         RELEASE / ROLLBACK TO. Everything else fails at prepare with "unsupported: <what>"
- *         (features.def).
+ *         RELEASE / ROLLBACK TO; Phase 16's constraints, OR conflicts, UPSERT, foreign keys,
+ *         CREATE / DROP TRIGGER, PRAGMA foreign_keys. Everything else fails at prepare with
+ *         "unsupported: <what>" (features.def).
  * @issues None
- * @todo Phase 16: constraints, conflicts, UPSERT, triggers. Phase 17: DDL, transactions,
- *       pragmas. Views wait for a stored view object.
+ * @todo Phase 17: DDL, transactions, pragmas. Views wait for a stored view object.
  *
  * Scopes: each SELECT being compiled is a scope (its FROM items, its result columns, its
  * aggregates); a subquery's scope points at the one it is written in. A column reference binds
@@ -36,7 +36,11 @@
 #include "sql/vdbe.h"
 
 /* Planner flags (idb_sql_compile). */
-enum { IDB_SQL_PLAN_SCAN = 1u << 0 /* every table a full scan, written join order (tests: spec v2 §23.3) */ };
+enum {
+    IDB_SQL_PLAN_SCAN = 1u << 0, /* every table a full scan, written join order (tests: spec v2 §23.3) */
+    IDB_SQL_FK_ON = 1u << 1,     /* foreign keys enforced (the connection's PRAGMA foreign_keys) */
+    IDB_SQL_NO_TRIGGERS = 1u << 2 /* triggers do not fire (SQLITE_DBCONFIG_ENABLE_TRIGGER off) */
+};
 
 #define IDB_MAX_COLS_SQL 2000 /* SQLITE_MAX_COLUMN */
 #define IDB_CG_MAX_SRC 64     /* FROM items in one SELECT (SQLite's BMS) */
@@ -48,7 +52,9 @@ enum { IDB_SQL_PLAN_SCAN = 1u << 0 /* every table a full scan, written join orde
 /* FROM item kinds. */
 enum {
     IDB_CG_SRC_TABLE = 1, /* a table: read through a TABLE cursor */
-    IDB_CG_SRC_ROWS       /* a subquery or CTE materialized in a sorter: read through registers */
+    IDB_CG_SRC_ROWS,      /* a subquery or CTE materialized in a sorter: read through registers */
+    IDB_CG_SRC_REG        /* a row of a table in registers (reg: rowid, then the columns): a
+                           * trigger's NEW / OLD, an upsert's excluded, a CHECK's own row */
 };
 
 /** One FROM item (or an INSERT / UPDATE / DELETE target). */
@@ -67,6 +73,7 @@ typedef struct {
     const idb_sql_name *using_names; /* USING (...): the right side's columns * skips */
     int nusing;
     uint64_t dep;               /* LEFT: the FROM items its ON may reference (it and before) */
+    int qualified;              /* REG: only a qualified name (new.x) reads it */
 } idb_cg_src;
 
 /** (cursor, slot) -> register: a subquery's outer references, a GROUP BY's saved columns. */
@@ -102,11 +109,23 @@ struct idb_cg_scope {
     int nmap;
 };
 
+typedef struct idb_cg_root idb_cg_root;
+
+/** One trigger of a table, as a write statement fires it (codegen_trig.c). */
+typedef struct {
+    const char *name;           /* the stored name */
+    int time;                   /* IDB_SQL_TRIG_BEFORE / AFTER (not written = BEFORE) */
+    int event;                  /* IDB_SQL_TRIG_DELETE / INSERT / UPDATE */
+    const char **of;            /* UPDATE OF columns, as written */
+    int nof;
+} idb_cg_trig;
+
 typedef struct {
     idb_vprog *p;
     idb_txn *txn;
     const char *sql;
     unsigned flags;
+    idb_cg_root *root;          /* the statement's compile (trigger programs, foreign keys) */
     idb_cg_scope *sc;           /* the scope being compiled */
     idb_cg_scope top;           /* the statement's own */
     /* an INSERT / UPDATE / DELETE target (and the single table DEFAULT / CHECK code reads) */
@@ -114,6 +133,10 @@ typedef struct {
     int have_table;
     int cur;
     int ti_keep;                /* the program's kept parse of ti's CREATE text (DEFAULTs) */
+    /* a trigger program being compiled (SQLite's pParse->pTriggerTab / eOrconf) */
+    const idb_sql_tabinfo *trig_ti; /* the table its trigger is on, NULL = the statement itself */
+    int orconf;                 /* the firing statement's OR conflict (0 = each step's own) */
+    int multi_write;            /* SQLite's isMultiWrite (a single-row INSERT leaves it 0) */
     /* labels: -1 - k is label k */
     int *labels;
     int nlabels, caplabels;
@@ -132,6 +155,41 @@ typedef struct {
     int off;
     char msg[512];
 } idb_cg;
+
+/** One FOREIGN KEY of the schema, as the code generator uses it (codegen_fk.c). */
+typedef struct {
+    idb_sql_tabinfo *child;
+    int fkno;                   /* its index in child->fks */
+    int state;                  /* 0 not resolved, 1 resolved, 2 the parent is missing or no key */
+    idb_sql_tabinfo *parent;
+    int pidx;                   /* the parent key's index in parent->idx, -1 = the rowid */
+    int aicol[IDB_KEY_MAXCOLS]; /* the child column for each parent key column (index order) */
+    idb_vfkey *vk;
+    int action[2];              /* its ON DELETE / ON UPDATE program (root->subs), -1 = none yet */
+} idb_cg_fkref;
+
+/** A trigger program waiting to be compiled (no C recursion: the root compiles them in order). */
+typedef struct {
+    idb_vprog *prog;
+    const char *name;           /* trigger: its stored name; NULL = an FK action */
+    int orconf;
+    const idb_sql_tabinfo *ti;  /* the table it fires on */
+    int fk;                     /* FK action: root->fks index; which: 0 ON DELETE, 1 ON UPDATE */
+    int which;
+    int depth;                  /* trigger programs between it and the statement */
+} idb_cg_pending;
+
+/** What a statement's compile shares with the trigger programs it needs. */
+struct idb_cg_root {
+    idb_txn *txn;
+    unsigned flags;
+    idb_vprog *top;             /* the statement's program (owns every trigger program) */
+    idb_cg_pending *subs;       /* every trigger program made, in order (compiled from `next`) */
+    int nsubs, capsubs, next;
+    int depth;                  /* the depth of the program being compiled */
+    idb_cg_fkref *fks;          /* every FOREIGN KEY of the schema (IDB_SQL_FK_ON only) */
+    int nfks, fks_loaded;
+};
 
 /** Compile parsed (one statement) against what t sees into out (initialised by the caller).
  *  @return IDB_SQL_OK, or an error code with msg (and *off, -1 = none) set */
@@ -214,7 +272,8 @@ enum {
     IDB_CG_DEST_SET,        /* IN (SELECT): column 0 into set cursor cur (affinity aff); reg = 1
                              * once a NULL went in */
     IDB_CG_DEST_ROWS,       /* every row into sorter cursor cur (materialized, insertion order) */
-    IDB_CG_DEST_UNION       /* every row into the UNION set / sorter (codegen_compound.c) */
+    IDB_CG_DEST_UNION,      /* every row into the UNION set / sorter (codegen_compound.c) */
+    IDB_CG_DEST_DISCARD     /* nothing (a trigger's SELECT step: its RAISE() calls run) */
 };
 
 typedef struct {
@@ -370,9 +429,129 @@ int idb_cg_fts_target(idb_cg *g, const idb_sql_name *schema, const idb_sql_name 
 /** INSERT into the fts5 table loaded as g->ti. */
 int idb_cg_fts_insert(idb_cg *g, const idb_sql_insert *ins);
 
-/* codegen_dml.c */
+/* codegen_dml.c: INSERT / UPDATE / DELETE (no Halt: a trigger program runs several). */
 int idb_cg_insert(idb_cg *g, const idb_sql_insert *ins);
 int idb_cg_update(idb_cg *g, const idb_sql_update *up);
 int idb_cg_delete(idb_cg *g, const idb_sql_delete *del);
+
+#define IDB_CG_UPSERT_UPDATE 100 /* a conflict action beside IDB_SQL_CONFLICT_*: DO UPDATE */
+#define IDB_CG_MAX_INDEX 256     /* indexes on one written table */
+
+/** An INSERT's ON CONFLICT clauses, matched to their targets (codegen_upsert.c). */
+typedef struct {
+    const idb_sql_upsert *u;
+    int target;                 /* -1 none (the catch-all), -2 the rowid, else ti->idx's index */
+    int dup;                    /* an earlier clause has the same target (never runs) */
+} idb_cg_upclause;
+
+typedef struct idb_cg_upsert {
+    idb_cg_upclause *c;
+    int n;
+} idb_cg_upsert;
+
+/** The constraint checks of one new row (codegen_cons.c). */
+typedef struct {
+    const idb_sql_tabinfo *ti;  /* the table (g->ti: its DEFAULT / CHECK texts are kept) */
+    int cur;                    /* its write cursor */
+    const idb_vtable *wt;
+    const idb_cg_trig *trigs;   /* its triggers (an UPSERT's UPDATE fires them) */
+    int ntrigs;
+    int base;                   /* the new row: rowid, then the declared columns */
+    int old;                    /* UPDATE: r[old] = the old rowid; 0 = INSERT */
+    int pk_chng;                /* the rowid may be taken (an explicit rowid, an UPDATE of it) */
+    int chng_rowid;             /* UPDATE: the rowid is SET */
+    int oe;                     /* the statement's OR conflict (IDB_SQL_CONFLICT_*, 0 = none) */
+    int ignore;                 /* the label IGNORE / DO NOTHING / DO UPDATE go on at */
+    const int *xref;            /* UPDATE: declared column -> SET item, -1 = unchanged */
+    int has_fk;                 /* UPDATE: idb_cg_fk_required's answer */
+    idb_cg_upsert *up;
+    /* set while coding */
+    int replaced;               /* a REPLACE may delete rows (SQLite's bMayReplace) */
+    int replace_trig;
+    int affinity_done;
+} idb_cg_cons;
+
+/** One row an UPDATE (or an UPSERT's DO UPDATE) changes: the cursor stands on it and r[old]
+ *  holds its rowid; the OLD block (old .. old + ncols) is followed by the NEW one. */
+typedef struct {
+    const idb_sql_tabinfo *ti;
+    int cur;
+    const idb_vtable *wt;
+    const idb_cg_trig *trigs;
+    int ntrigs;
+    const idb_sql_list *changes; /* the SET list (UPDATE OF) */
+    idb_sql_bx **set;
+    const int *xref;
+    const idb_sql_bx *rowid_x;  /* the new rowid's expression, NULL = unchanged */
+    int chng_rowid;
+    const idb_sql_bx *where;    /* DO UPDATE ... WHERE: tested first */
+    int oe;
+    int has_fk;
+    int old;
+    int cont;                   /* where the next row starts */
+} idb_cg_urow;
+
+/** The rest of one UPDATE row, in sqlite3Update's order (codegen_dml.c). */
+void idb_cg_update_row(idb_cg *g, idb_cg_urow *u);
+
+/* codegen_cons.c */
+/** The write descriptor of table ti (its storage layout, affinities, unique indexes). */
+idb_vtable *idb_cg_write_table(idb_cg *g, const idb_sql_tabinfo *ti);
+/** sqlite3GenerateConstraintChecks for c. */
+void idb_cg_constraints(idb_cg *g, idb_cg_cons *c);
+/** Column j's DEFAULT of g->ti into target (NULL without one). */
+void idb_cg_default(idb_cg *g, const idb_sql_tabinfo *ti, int j, int target);
+/** sqlite3GenerateRowDelete: the row r[key] (seek: look it up first; gone = nothing), its
+ *  DELETE triggers, foreign keys and actions; count: it counts for changes(). */
+void idb_cg_row_delete(idb_cg *g, const idb_sql_tabinfo *ti, int cur, const idb_vtable *wt, const idb_cg_trig *trigs,
+                       int ntrigs, int key, int count, int onconf, int seek);
+
+/* codegen_upsert.c */
+/** Match each ON CONFLICT target of list to table ti (cursor cur, in the current scope). */
+idb_cg_upsert *idb_cg_upsert_analyze(idb_cg *g, const idb_sql_upsert *list, const idb_sql_tabinfo *ti, int cur);
+/** DO UPDATE of clause cl for the conflicting row the cursor stands on (x: the index, -1 the
+ *  rowid). The caller jumps to c->ignore after. */
+void idb_cg_upsert_do_update(idb_cg *g, idb_cg_cons *c, int cl, int x);
+
+/* codegen_trig.c */
+/** Table's triggers, newest first (the order they fire in), into the program's arena. */
+int idb_cg_triggers(idb_cg *g, const char *table, idb_cg_trig **out, int *n);
+/** The times (1 BEFORE, 2 AFTER) at which t[0..n) fire on event (UPDATE: the SET list). */
+int idb_cg_trig_mask(const idb_cg_trig *t, int n, int event, const idb_sql_list *changes);
+/** sqlite3CodeRowTrigger: a Program op for each trigger of t[0..n) firing on event at time,
+ *  OLD at r[old..] and NEW at r[new_row..] (0 = none); RAISE(IGNORE) goes on at ignore. */
+void idb_cg_fire(idb_cg *g, const idb_cg_trig *t, int n, int event, const idb_sql_list *changes, int time,
+                 const idb_sql_tabinfo *ti, int old, int new_row, int orconf, int ignore);
+/** The root's trigger program for (name, orconf) on table ti (made and queued once); name NULL:
+ *  the action program of FK root->fks[fk] (which: 0 ON DELETE, 1 ON UPDATE). -1 on error. */
+int idb_cg_sub_add(idb_cg *g, const char *name, int orconf, const idb_sql_tabinfo *ti, int fk, int which);
+/** A Program op calling root program k (recursive: skip it while it runs). */
+void idb_cg_program(idb_cg *g, int k, int old, int new_row, int ignore, int recursive);
+/** Compile every queued trigger program. @return IDB_SQL_OK or the error (msg, *off). */
+int idb_cg_compile_subs(idb_cg_root *r, char *msg, size_t cap, int *off);
+
+/* codegen_fk.c (all no-ops without IDB_SQL_FK_ON) */
+/** sqlite3FkRequired: 0 none, 1 foreign key work, 2 the row must be deleted and put again
+ *  (ch: UPDATE's changed columns, NULL = a DELETE). */
+int idb_cg_fk_required(idb_cg *g, const idb_sql_tabinfo *ti, const int *ch, int chng_rowid);
+/** sqlite3FkCheck for a row leaving (old) and / or coming (new_row). */
+void idb_cg_fk_check(idb_cg *g, const idb_sql_tabinfo *ti, int old, int new_row, const int *ch, int chng_rowid);
+/** sqlite3FkActions after a parent row was deleted (update 0) or changed (1). */
+void idb_cg_fk_actions(idb_cg *g, const idb_sql_tabinfo *ti, int update, int old, const int *ch, int chng_rowid);
+/** The CREATE TRIGGER text of FK root->fks[k]'s action (malloc'ed, NULL = out of memory). */
+char *idb_cg_fk_action_sql(idb_cg_root *r, int k, int which);
+
+/** Keep parsed x with program p (freed with it; its constants point into it). 0 or NOMEM. */
+int idb_cg_keep(idb_vprog *p, idb_sql_parsed *x);
+/** Start the next statement of a trigger program: forget the last one's write target. */
+void idb_cg_reset_stmt(idb_cg *g);
+
+/* codegen_ddl.c */
+/** The foreign key and CHECK errors SQLite raises while it parses a CREATE TABLE. */
+int idb_cg_validate_table(idb_cg *g, const idb_sql_create_table *ct);
+int idb_cg_create_trigger(idb_cg *g, const idb_sql_parsed *parsed);
+int idb_cg_drop_trigger(idb_cg *g, const idb_sql_stmt *s);
+/** PRAGMA foreign_keys [= value]. */
+int idb_cg_pragma(idb_cg *g, const idb_sql_stmt *s);
 
 #endif /* IDB_SQL_CODEGEN_H */

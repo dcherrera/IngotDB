@@ -6,7 +6,7 @@
  *        schema record the log (and later the manifest) carries.
  *
  * @status Complete: tables, idb_column_add, secondary index definitions (created by
- *         idb_index_create, maintained by idb_index.c).
+ *         idb_index_create, maintained by idb_index.c), objects (triggers; record format 2).
  * @issues None
  * @todo None
  *
@@ -64,6 +64,17 @@ typedef struct {
     char *sql;         /* IDB_TABLE_SQL: the CREATE TABLE text, else NULL */
 } idb_stable;
 
+enum { IDB_SOBJ_TRIGGER = 1 };
+
+/** A SQL schema object that owns no rows (a trigger): its CREATE text as SQLite stores it. */
+typedef struct {
+    uint64_t id;       /* from the shared id space (creation order among tables and indexes) */
+    int type;          /* IDB_SOBJ_* */
+    char *name;
+    char *tbl;         /* the table it belongs to, as its CREATE text names it */
+    char *sql;
+} idb_sobj;
+
 typedef struct idb_schema {
     uint64_t stamp;        /* unique per schema object in the process (new, clone, decode): the
                               SQL layer's schema cookie (spec v2 §23.5); never stored */
@@ -71,6 +82,8 @@ typedef struct idb_schema {
     uint64_t next_obj_id;  /* the id the next table or index gets */
     int ntables;
     idb_stable *tables;
+    int nobjs;             /* triggers, in creation order */
+    idb_sobj *objs;
     struct idb_schema *older; /* the schema this one replaced (freed together at close) */
 } idb_schema;
 
@@ -105,6 +118,12 @@ int idb_schema_add_index(idb_schema *s, const char *table, const char *name,
 /** The table that owns object id (a table, or one of its indexes: *ix then points at it, else
  *  NULL). NULL when no object has that id. */
 const idb_stable *idb_schema_owner(const idb_schema *s, uint64_t id, const idb_sidx **ix);
+
+/** Add an object to s (a clone being edited); it takes the next object id, texts are copied.
+ *  @return 0, IDB_EEXIST (same type and name), IDB_EARG or IDB_ENOMEM */
+int idb_schema_add_obj(idb_schema *s, int type, const char *name, const char *tbl, const char *sql);
+/** Remove the object of this type and exact name. @return 0 or IDB_ENOTFOUND */
+int idb_schema_drop_obj(idb_schema *s, int type, const char *name);
 
 /** Count of columns that existed at table version v. */
 int idb_stable_ncols_at(const idb_stable *t, uint32_t v);

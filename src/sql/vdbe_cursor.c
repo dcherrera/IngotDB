@@ -4,9 +4,10 @@
  * @file vdbe_cursor.c
  * @brief The VM's cursors over v1 storage (vdbe.h): scans and seeks by rowid or through a
  *        secondary index, column reads, pseudo rows, and the write ops (Insert, Update,
- *        Delete, NewRowid) with SQLite's rowid and UNIQUE checks.
+ *        Delete, NewRowid; the checks are generated code, codegen_cons.c), NoConflict and the
+ *        statement's AUTOINCREMENT counters.
  *
- * @status Complete for Phase 14b.
+ * @status Complete for Phase 16.
  * @issues None
  * @todo None
  *
@@ -440,76 +441,76 @@ int idb_vc_save_row(idb_vm *vm, int from, int to)
 
 /* ---- writes ---- */
 
+static idb_vainc *ainc_of(idb_vm *vm, const idb_stable *tab, int make);
+
 int idb_vc_new_rowid(idb_vm *vm, int c, idb_sql_value *out)
 {
     int64_t r = 0;
     int rc = idb_sql_rowid_new(vm->txn, vm->prog->curs[c].table, &r);
+    const idb_stable *tab = idb_schema_table(vm->txn->schema, vm->prog->curs[c].table);
+    const idb_vainc *a = tab && (tab->flags & IDB_KEY_AUTO) ? ainc_of(vm, tab, 0) : NULL;
 
     if (rc)
         return idb_vm_storage_error(vm, rc);
+    if (a && r <= a->max) { /* above every rowid the statement took */
+        if (a->max == INT64_MAX)
+            return idb_vm_storage_error(vm, IDB_EFULL);
+        r = a->max + 1;
+    }
     idb_sql_value_set_int(out, r);
     return 0;
 }
 
-/* 1 if a row with this rowid exists, 0 if not, < 0 on error. */
-static int rowid_exists(idb_vm *vm, const char *table, int64_t rowid)
+/* SQLite's OP_NoConflict over a unique index: the first entry with base's values (none NULL). */
+int idb_vc_no_conflict(idb_vm *vm, const idb_vunique *u, idb_sql_value *base, int64_t *rowid, int *conflict)
 {
-    idb_val kv = {.type = IDB_INT, .i = rowid}, one;
-    int rc = idb_get(vm->txn, table, &kv, &one, 1);
+    idb_val vals[IDB_KEY_MAXCOLS], got[1];
+    idb_range r = {0};
+    idb_iter *it;
+    int n;
 
-    if (rc == IDB_ENOTFOUND)
-        return 0;
-    if (rc)
-        return idb_vm_storage_error(vm, rc), -1;
-    return 1;
-}
-
-/* SQLite's UNIQUE checks before the put: the first unique index (in its check order) holding
- * another row with the same non-NULL values fails the statement. */
-static int unique_checks(idb_vm *vm, const idb_vtable *w, idb_val *row, int64_t self, int has_self)
-{
-    for (int u = 0; u < w->nuniq; u++) {
-        const idb_vunique *x = &w->uniq[u];
-        idb_val vals[IDB_KEY_MAXCOLS], got[1];
-        idb_range r = {0};
-        idb_iter *it;
-        int any_null = 0, n;
-
-        for (int i = 0; i < x->ncols; i++) {
-            vals[i] = row[x->cols[i]];
-            any_null |= vals[i].type == IDB_NULL;
-        }
-        if (any_null)
-            continue; /* NULLs never conflict */
-        r.table = w->name;
-        r.index = x->name;
-        r.lo = vals;
-        r.nlo = x->ncols;
-        r.flags = IDB_RANGE_PREFIX;
-        r.limit = 2;
-        n = idb_scan(vm->txn, &r, &it);
-        if (n)
-            return idb_vm_storage_error(vm, n);
-        while ((n = idb_iter_next(it, got, 1)) == 1) {
-            if (!has_self || got[0].i != self)
-                break;
-        }
-        idb_iter_free(it);
-        if (n < 0)
-            return idb_vm_storage_error(vm, n);
-        if (n == 1)
-            return idb_vm_error(vm, IDB_VM_CONSTRAINT, x->primary ? 1555 : 2067, "%s", x->msg);
+    *conflict = 0;
+    for (int i = 0; i < u->ncols; i++) {
+        idb_sql_value *v = &base[u->cols[i]];
+        if (v->type == IDB_SQL_NULL)
+            return 0; /* NULLs never conflict */
+        if (idb_sql_value_expand(v))
+            return nomem(vm);
+        idb_vc_to_val(v, &vals[i]);
+    }
+    r.table = u->table;
+    r.index = u->name;
+    r.lo = vals;
+    r.nlo = u->ncols;
+    r.flags = IDB_RANGE_PREFIX;
+    r.limit = 1;
+    n = idb_scan(vm->txn, &r, &it);
+    if (n)
+        return idb_vm_storage_error(vm, n);
+    n = idb_iter_next(it, got, 1);
+    idb_iter_free(it);
+    if (n < 0)
+        return idb_vm_storage_error(vm, n);
+    if (n == 1) {
+        *conflict = 1;
+        *rowid = got[0].i;
     }
     return 0;
 }
 
-/* The storage row of base (rowid, then the declared columns; the IPK column holds NULL). */
+/* The storage row of base (rowid, then the declared columns; the IPK column holds NULL). A REAL
+ * column keeps an INTEGER as REAL (SQLite stores it as an integer and reads it back REAL). */
 static int build_row(idb_vm *vm, const idb_vtable *w, idb_sql_value *base, idb_val *row)
 {
     for (int i = 0; i < w->ncols; i++) {
         if (idb_sql_value_expand(&base[i]))
             return nomem(vm);
         idb_vc_to_val(&base[i], &row[i]);
+        if (i > 0 && row[i].type == IDB_INT && w->aff && w->aff[i] == IDB_SQL_AFF_REAL) {
+            int64_t v = row[i].i;
+            row[i].type = IDB_REAL;
+            row[i].r = (double)v;
+        }
     }
     if (w->ipk > 0)
         row[w->ipk] = (idb_val){.type = IDB_NULL};
@@ -523,26 +524,27 @@ static int put_error(idb_vm *vm, int rc)
     return idb_vm_storage_error(vm, rc);
 }
 
-int idb_vc_insert(idb_vm *vm, int c, idb_sql_value *base, int flags)
-{
-    const idb_vtable *w = vm->prog->wtab;
-    idb_val *row;
-    int rc;
+static void counter_mark(idb_txn *t, const char *table, uint64_t *id, int *existed, int64_t *last);
 
-    (void)c;
+int idb_vc_insert(idb_vm *vm, const idb_vtable *w, idb_sql_value *base, int flags)
+{
+    idb_val *row;
+    uint64_t id = 0;
+    int rc, existed = 0;
+    int64_t last = 0;
+
     if (base[0].type != IDB_SQL_INTEGER)
         return idb_vm_error(vm, IDB_VM_MISMATCH, 0, "datatype mismatch");
-    rc = rowid_exists(vm, w->name, base[0].i);
-    if (rc)
-        return rc < 0 ? vm->rc : idb_vm_error(vm, IDB_VM_CONSTRAINT, w->rowid_code, "%s", w->rowid_msg);
     row = calloc((size_t)w->ncols, sizeof *row);
     if (!row)
         return nomem(vm);
     rc = build_row(vm, w, base, row);
-    if (!rc)
-        rc = unique_checks(vm, w, row, 0, 0);
+    if (!rc && (flags & IDB_WR_KEEPSEQ)) /* an UPDATE never moves sqlite_sequence */
+        counter_mark(vm->txn, w->name, &id, &existed, &last);
     if (!rc) {
         int r = idb_put_new(vm->txn, w->name, row, w->ncols);
+        if (r == 0 && id)
+            r = idb_txn_counter_restore(vm->txn, id, existed, last);
         rc = r ? put_error(vm, r) : 0;
     }
     free(row);
@@ -573,27 +575,18 @@ static void counter_mark(idb_txn *t, const char *table, uint64_t *id, int *exist
     }
 }
 
-int idb_vc_update(idb_vm *vm, int c, const idb_sql_value *old_rowid, idb_sql_value *base, int flags)
+int idb_vc_update(idb_vm *vm, const idb_vtable *w, const idb_sql_value *old_rowid, idb_sql_value *base, int flags)
 {
-    const idb_vtable *w = vm->prog->wtab;
     int64_t old = old_rowid->i;
     idb_val *row;
     int rc;
 
-    (void)c;
     if (base[0].type != IDB_SQL_INTEGER)
         return idb_vm_error(vm, IDB_VM_MISMATCH, 0, "datatype mismatch");
-    if (base[0].i != old) {
-        rc = rowid_exists(vm, w->name, base[0].i);
-        if (rc)
-            return rc < 0 ? vm->rc : idb_vm_error(vm, IDB_VM_CONSTRAINT, w->rowid_code, "%s", w->rowid_msg);
-    }
     row = calloc((size_t)w->ncols, sizeof *row);
     if (!row)
         return nomem(vm);
     rc = build_row(vm, w, base, row);
-    if (!rc)
-        rc = unique_checks(vm, w, row, old, 1);
     if (!rc) {
         /* SQLite's UPDATE never moves sqlite_sequence (a new or rewritten rowid above it does
          * not raise it); storage's put does, so the counter is put back */
@@ -621,13 +614,14 @@ int idb_vc_update(idb_vm *vm, int c, const idb_sql_value *old_rowid, idb_sql_val
     return 0;
 }
 
-int idb_vc_delete(idb_vm *vm, int c, const idb_sql_value *rowid, int flags)
+int idb_vc_delete(idb_vm *vm, const idb_vtable *w, const idb_sql_value *rowid, int flags)
 {
     idb_val kv = {.type = IDB_INT, .i = rowid->i};
     int r;
 
-    (void)c;
-    r = idb_delete(vm->txn, vm->prog->wtab->name, &kv);
+    if (rowid->type != IDB_SQL_INTEGER)
+        return 0;
+    r = idb_delete(vm->txn, w->name, &kv);
     if (r < 0)
         return idb_vm_storage_error(vm, r);
     if (r == 1 && (flags & IDB_WR_COUNT))
@@ -638,4 +632,69 @@ int idb_vc_delete(idb_vm *vm, int c, const idb_sql_value *rowid, int flags)
 void idb_vc_null_row(idb_vm *vm, int c)
 {
     drop_row(&vm->cur[c]);
+}
+
+/* ---- AUTOINCREMENT (SQLite's autoIncBegin / autoIncStep / sqlite3AutoincrementEnd) ---- */
+
+/* The statement's entry for table id (made with the counter as the statement found it). */
+static idb_vainc *ainc_of(idb_vm *vm, const idb_stable *tab, int make)
+{
+    idb_vainc *n;
+    int64_t *p;
+
+    for (int i = 0; i < vm->nainc; i++) {
+        if (vm->ainc[i].id == tab->id)
+            return &vm->ainc[i];
+    }
+    if (!make)
+        return NULL;
+    n = realloc(vm->ainc, sizeof *n * (size_t)(vm->nainc + 1));
+    if (!n)
+        return NULL;
+    vm->ainc = n;
+    n = &vm->ainc[vm->nainc++];
+    memset(n, 0, sizeof *n);
+    n->id = tab->id;
+    if ((p = idb_counter_find(&vm->txn->counters, tab->id)) != NULL) {
+        n->existed = 1;
+        n->start = *p;
+    } else {
+        pthread_rwlock_rdlock(&vm->txn->db->rw);
+        p = idb_counter_find(&vm->txn->db->counters, tab->id);
+        n->start = p ? *p : 0;
+        pthread_rwlock_unlock(&vm->txn->db->rw);
+    }
+    n->max = n->start;
+    return n;
+}
+
+int idb_vc_autoinc_step(idb_vm *vm, int c, const idb_sql_value *rowid)
+{
+    const idb_stable *tab = idb_schema_table(vm->txn->schema, vm->prog->curs[c].table);
+    idb_vainc *a;
+
+    if (!tab || !(tab->flags & IDB_KEY_AUTO) || rowid->type != IDB_SQL_INTEGER)
+        return 0;
+    if (!(a = ainc_of(vm, tab, 1)))
+        return nomem(vm);
+    if (rowid->i > a->max)
+        a->max = rowid->i; /* taken even if the row is then ignored */
+    return 0;
+}
+
+int idb_vm_autoinc_end(idb_vm *vm, int ok)
+{
+    for (int i = 0; i < vm->nainc; i++) {
+        idb_vainc *a = &vm->ainc[i];
+        int64_t *p = idb_counter_find(&vm->txn->counters, a->id);
+        int rc = 0;
+        if (ok && a->max > (p ? *p : a->start))
+            rc = idb_txn_counter_set(vm->txn, a->id, a->max);
+        else if (!ok) /* a statement that failed writes no sqlite_sequence */
+            rc = idb_txn_counter_restore(vm->txn, a->id, a->existed, a->start);
+        if (rc)
+            return idb_vm_storage_error(vm, rc);
+    }
+    vm->nainc = 0;
+    return 0;
 }

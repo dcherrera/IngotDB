@@ -55,8 +55,9 @@ enum {
     IDB_SQL_BX_FUNCTION,    /* func(args) */
     IDB_SQL_BX_COALESCE,    /* first non-NULL of args, lazily */
     IDB_SQL_BX_AGG,         /* aggregate: func(args), slot, distinct; reads its final value */
-    IDB_SQL_BX_SUBQUERY     /* sub: IDB_SQL_SUBQ_*; IN: a = the left side, cmp_aff; ext = the
+    IDB_SQL_BX_SUBQUERY,    /* sub: IDB_SQL_SUBQ_*; IN: a = the left side, cmp_aff; ext = the
                              * code generator's subquery (codegen_subq.c) */
+    IDB_SQL_BX_RAISE        /* RAISE(sub = IDB_SQL_RAISE_*, a = the message or NULL): trigger programs */
 };
 
 typedef struct idb_sql_bx idb_sql_bx;

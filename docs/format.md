@@ -121,20 +121,28 @@ bytes). A read applies the append versions above a row's put, oldest first.
 The whole schema, written after every change (the `schema` frame's payload; later also inside the manifest):
 
 ```
-u32 format (1) ‖ uvarint gen ‖ uvarint next_obj_id ‖ uvarint ntables ‖ table*
+u32 format (1, or 2 with objects) ‖ uvarint gen ‖ uvarint next_obj_id ‖ uvarint ntables ‖ table* ‖ [objects]
 table  = uvarint id ‖ str name ‖ u32 flags (IDB_KEY_AUTO | IDB_TABLE_SQL) ‖ uvarint nkey ‖ uvarint version ‖
          uvarint blob_inline_max ‖ uvarint ncols ‖ column* ‖ uvarint nindexes ‖ index* ‖ [sql]
 column = str name ‖ u8 type ‖ u32 flags (IDB_COL_NOT_NULL, IDB_COL_SHUFFLE2 / IDB_COL_SHUFFLE4: text or blob only, one of
          them) ‖ uvarint added_at_version ‖ default (tag ‖ payload, as in rows; never an extent)
 index  = uvarint id ‖ str name ‖ u8 unique ‖ uvarint ncols ‖ uvarint column*
 sql    = str table_text ‖ str index_text*     only when flags has IDB_TABLE_SQL; one index_text per index, "" = none
+objects = uvarint nobjs (>= 1) ‖ object*      only in format 2
+object = uvarint id ‖ u8 type (1 = trigger) ‖ str name ‖ str table ‖ str sql
 str    = uvarint length ‖ bytes (names: 1-255 bytes, no NUL)
 ```
 
-`gen` is +1 per change; table and index ids share one id space from `next_obj_id` (id 0 is never used). Key columns come first and
+`gen` is +1 per change; table, index and object ids share one id space from `next_obj_id` (id 0 is never used). Key columns come first and
 are added at version 1; `added_at_version` never decreases along the columns. A replayed schema record must have `gen` one above
 the current one. A write transaction writes at most one schema record, whatever number of changes it made (its `gen` is the
 snapshot's + 1).
+
+Objects (Phase 16) are the schema's non-table entries, kept in creation order: a trigger's `sql` is its CREATE TRIGGER text as
+SQLite stores it, `table` the table it is on (its name as written). A record is format 2 only when it has objects, so a store
+without triggers writes format 1, byte for byte as before; a reader takes both. Decode fails (`IDB_ECORRUPT`) on an unknown
+type, an id of 0, at or above `next_obj_id` or already used, two triggers of one name, format 2 with no objects, or bytes left
+over.
 
 ## SQL tables
 

@@ -7,7 +7,7 @@
  *        constraints, and its indexes with their storage columns, read from the CREATE text
  *        storage keeps (the text is the truth).
  *
- * @status Complete for Phase 14b.
+ * @status Complete for Phase 16 (CHECK names, ON CONFLICT clauses, FOREIGN KEY definitions).
  * @issues None
  * @todo None
  */
@@ -24,16 +24,35 @@ typedef struct {
     const char *type;           /* declared type text ("" = none) */
     int aff;                    /* IDB_SQL_AFF_* */
     int notnull;
+    int notnull_conf;           /* the NOT NULL's ON CONFLICT (IDB_SQL_CONFLICT_*, 0 = none) */
     const idb_sql_expr *dflt;   /* DEFAULT expression (in parsed), NULL = none */
+    const char *dflt_text;      /* its text as written (a FOREIGN KEY's SET DEFAULT), NULL = none */
 } idb_sql_colinfo;
 
 typedef struct {
     const char *name;
     int unique;
     int primary;                /* the implicit index of a PRIMARY KEY that is not the rowid */
+    int onerror;                /* UNIQUE / PRIMARY KEY ON CONFLICT (IDB_SQL_CONFLICT_*, 0 = none) */
+    int explicit_sql;           /* made by CREATE INDEX (else a constraint's implicit index) */
     int ncols;
     int *scols;                 /* storage columns (0 = the rowid) */
 } idb_sql_idxinfo;
+
+/** A CHECK constraint: its expression (in parsed) and the name its failure reports. */
+typedef struct {
+    const idb_sql_expr *expr;
+    const char *name;           /* the CONSTRAINT name, else the expression's text trimmed */
+} idb_sql_checkinfo;
+
+/** A FOREIGN KEY of the table (the child): its columns, the parent and the parent's columns. */
+typedef struct {
+    int ncols;
+    int *cols;                  /* the child's declared columns */
+    const char *parent;         /* the parent table, as written */
+    const char **pcols;         /* the parent's columns as written; NULL = its PRIMARY KEY */
+    int on_delete, on_update;   /* IDB_SQL_FK_* (NONE and NO_ACTION are the same) */
+} idb_sql_fkinfo;
 
 typedef struct {
     idb_sql_parsed *parsed;     /* the CREATE TABLE text, parsed (malloc'ed; see _load) */
@@ -41,8 +60,12 @@ typedef struct {
     int ncols;                  /* declared columns; storage column j + 1 holds column j */
     idb_sql_colinfo *cols;
     int ipk;                    /* the declared column aliasing the rowid, -1 = none */
+    int keyconf;                /* the INTEGER PRIMARY KEY's ON CONFLICT (0 = none) */
     int autoinc;
-    int has_check;              /* a CHECK constraint (enforced from Phase 16) */
+    int nchecks;                /* CHECK constraints in SQLite's order (columns, then the table's) */
+    idb_sql_checkinfo *checks;
+    int nfks;                   /* FOREIGN KEYs in declaration order */
+    idb_sql_fkinfo *fks;
     int nidx;                   /* indexes in creation order */
     idb_sql_idxinfo *idx;
     /* an fts5 table (fts_sql.h): its options; cols then has two more entries, the hidden
