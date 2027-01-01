@@ -36,7 +36,7 @@ static int checks_fail(idb_vm *vm, const char *table)
     idb_sql_sbuf b;
     idb_vprog prog;
     idb_vm sub;
-    char *sql = NULL, msg[256];
+    char *sql = NULL, msg[sizeof vm->errmsg + 64];
     size_t need = 0;
     int rc, off = -1, bad = 0;
 

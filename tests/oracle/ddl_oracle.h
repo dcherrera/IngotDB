@@ -114,19 +114,19 @@ static ORACLE_UNUSED int sq_window(pair *p, int k)
  * error at step ("R1/1:x" where IngotDB gives "P1:x") only comes from SQLite's re-prepare after it
  * found the schema changed; an error from a table its cache still has, or LOCK asked for (BUSY)
  * before the re-prepare, come from the old cache (docs/sql.md, known differences). */
-static ORACLE_UNUSED int stale_shape(const char *sql, const char *sq, const char *idb)
+static ORACLE_UNUSED int stale_shape(const char *sql, const char *sq, const char *en)
 {
     int a = 0, x = 0, b = 0, na = 0, nb = 0;
 
-    if (strcmp(sq, "R5/5:database is locked") == 0 && strcmp(idb, "R101/0:") == 0)
+    if (strcmp(sq, "R5/5:database is locked") == 0 && strcmp(en, "R101/0:") == 0)
         return strstr(sql, " IF EXISTS ") || strstr(sql, " IF NOT EXISTS ");
-    if (sq[0] == 'P' && strncmp(idb, "P1:no such table: ", 18) == 0)
+    if (sq[0] == 'P' && strncmp(en, "P1:no such table: ", 18) == 0)
         return 1;
-    if ((strcmp(sq, "R5/5:database is locked") == 0 || strcmp(sq, "R5/517:database is locked") == 0) && idb[0] == 'P')
+    if ((strcmp(sq, "R5/5:database is locked") == 0 || strcmp(sq, "R5/517:database is locked") == 0) && en[0] == 'P')
         return 1;
-    if (sscanf(sq, "R%d/%d:%n", &a, &x, &na) != 2 || na == 0 || sscanf(idb, "P%d:%n", &b, &nb) != 1 || nb == 0)
+    if (sscanf(sq, "R%d/%d:%n", &a, &x, &na) != 2 || na == 0 || sscanf(en, "P%d:%n", &b, &nb) != 1 || nb == 0)
         return 0;
-    return a == b && x == a && strcmp(sq + na, idb + nb) == 0;
+    return a == b && x == a && strcmp(sq + na, en + nb) == 0;
 }
 
 /* 1 when SQLite committed since the last look and IngotDB did not: a write transaction whose
