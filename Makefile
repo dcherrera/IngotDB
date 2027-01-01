@@ -93,7 +93,7 @@ FUZZ_SQL_SRC := $(filter-out src/sql/table.c src/sql/keyenc.c,$(SQL_SRC))
 IDB_OBJ := $(addprefix $(B)/,$(IDB_SRC:.c=.o))
 
 TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_idb_row test_idb_log test_idb_mem test_idb_txn test_idb_recover test_idb_diff test_idb_threads test_fts_unicode61 test_fts_index \
-         test_idb_lock test_idb_manifest test_idb_refresh test_idb_multiproc test_idb_kill test_idb_powerloss \
+         test_idb_lock test_idb_manifest test_idb_refresh test_idb_multiproc test_idb_kill test_idb_powerloss test_idb_corrupt \
          test_idb_cache test_idb_seg test_idb_seal test_idb_iter test_idb_index test_idb_undo \
          test_idb_blob test_idb_compact test_idb_its_io test_cli \
          test_sql_tok test_sql_parse test_sql_features test_sql_golden test_sql_expr test_sql_value \
@@ -111,7 +111,8 @@ LIB_ITS := $(B)/libingotts.a
 .PHONY: all lib test bench crash redproof clean submodule-check fts-tables fts-tables-check fts-oracle fts-query-oracle fts-query-redproof fts-sql-oracle fts-sql-redproof \
         sql-oracle sql-golden sql-golden-ast sql-diff sql-redproof fuzz-sql fuzz-sql-driver \
         expr-oracle expr-diff expr-golden expr-fuzz expr-real expr-date expr-printf expr-redproof \
-        json-diff json-redproof fuzz-sql-json fuzz-sql-json-driver fuzz-fts fuzz-fts-driver
+        json-diff json-redproof fuzz-sql-json fuzz-sql-json-driver fuzz-fts fuzz-fts-driver \
+        fuzz-idb fuzz-idb-driver
 .SECONDARY: $(TEST_BINS:=.o) $(TOOL_BINS:=.o) $(B)/tests/bench_idb.o $(B)/tests/idb_io_record.o
 .DEFAULT_GOAL := all
 
@@ -401,6 +402,40 @@ fuzz-fts-driver: $(FTS_DRIVER_BIN) $(FUZZ_DIR)/fts_seeds/.done
 	@mkdir -p $(FUZZ_DIR)/tmp
 	TMPDIR=$(abspath $(FUZZ_DIR)/tmp) $(FTS_DRIVER_BIN) $(FUZZ_SEED) $(FUZZ_SECONDS) tests/fuzz/fts_query.dict \
 	    $(FUZZ_DIR)/fts_seeds/s*
+
+# libFuzzer targets for the store's own parsers (spec §14.2 suite 4): the manifest, log frames,
+# and a segment's directory and row blocks (tests/fuzz/fuzz_idb_*.c), each with the hashes in
+# front of it put right, ASan + UBSan. Seeds: test_idb_corrupt's store (--seeds). make fuzz-idb
+# FUZZ_SECONDS=1800 runs each for 30 minutes; fuzz-idb-driver is the same without libFuzzer.
+IDB_FUZZ := manifest log seg
+IDB_SEEDS := $(FUZZ_DIR)/idb_seeds
+
+$(FUZZ_DIR)/fuzz_idb_%: tests/fuzz/fuzz_idb_%.c $(FTS_FUZZ_SRC) | submodule-check
+	@mkdir -p $(dir $@)/tmp
+	TMPDIR=$(abspath $(dir $@)tmp) $(FUZZ_CC) $(FUZZ_FLAGS) -I$(ITS_ROOT) -o $@ $< $(FTS_FUZZ_SRC) -lm -lpthread
+
+$(FUZZ_DIR)/fuzz_idb_%_driver-$(CONFIG): tests/fuzz/fuzz_idb_%.c tests/fuzz/fuzz_driver.c $(FTS_FUZZ_SRC) | submodule-check
+	@mkdir -p $(dir $@)
+	$(CC) -std=c11 -g -O1 $(FUZZ_DRIVER_SAN) -fno-sanitize-recover=all -fno-omit-frame-pointer \
+	    -D_DARWIN_C_SOURCE -D_DEFAULT_SOURCE -Iinclude -Isrc -I$(ITS_ROOT) -o $@ tests/fuzz/fuzz_driver.c \
+	    $< $(FTS_FUZZ_SRC) -lm -lpthread
+
+$(IDB_SEEDS)/.done: $(B)/tests/test_idb_corrupt
+	@rm -rf $(IDB_SEEDS) && mkdir -p $(TEST_TMP)
+	$(B)/tests/test_idb_corrupt --seeds $(IDB_SEEDS) --file-max 0 >/dev/null
+	@touch $@
+
+fuzz-idb: $(addprefix $(FUZZ_DIR)/fuzz_idb_,$(IDB_FUZZ)) $(IDB_SEEDS)/.done
+	@set -e; for t in $(IDB_FUZZ); do mkdir -p $(FUZZ_DIR)/idb_corpus_$$t $(FUZZ_DIR)/tmp; \
+	    TMPDIR=$(abspath $(FUZZ_DIR)/tmp) ASAN_OPTIONS=detect_leaks=1:allocator_may_return_null=1 \
+	    LSAN_OPTIONS=suppressions=$(abspath tests/fuzz/lsan.supp) $(FUZZ_DIR)/fuzz_idb_$$t \
+	        -max_total_time=$(FUZZ_SECONDS) -max_len=4096 -print_final_stats=1 \
+	        $(FUZZ_DIR)/idb_corpus_$$t $(IDB_SEEDS)/$$t; done
+
+fuzz-idb-driver: $(foreach t,$(IDB_FUZZ),$(FUZZ_DIR)/fuzz_idb_$(t)_driver-$(CONFIG)) $(IDB_SEEDS)/.done
+	@set -e; for t in $(IDB_FUZZ); do \
+	    $(FUZZ_DIR)/fuzz_idb_$${t}_driver-$(CONFIG) $(FUZZ_SEED) $(FUZZ_SECONDS) /dev/null $(IDB_SEEDS)/$$t/*; \
+	done
 
 clean:
 	rm -rf build

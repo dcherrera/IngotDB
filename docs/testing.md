@@ -9,7 +9,7 @@ tree and the named test must fail.
 | 1. Reference model, differential | `test_idb_diff` | `make test` |
 | 2. kill -9 | `test_idb_kill` | `make test` (1,000 kills), `make crash` (10,000) |
 | 3. Power loss, I/O faults | `test_idb_powerloss` | `make test` |
-| 4. Corrupt files, fuzzers | planned (Phase 6c) | |
+| 4. Corrupt files, fuzzers | `test_idb_corrupt`; `tests/fuzz/fuzz_idb_{manifest,log,seg}.c` | `make test`; `make fuzz-idb`, CI 20 s each |
 | 5. Multi-process | `test_idb_multiproc` | `make test` |
 | 6. Mutants | `make redproof` | by hand, gate G-H (Phase 6d) |
 
@@ -96,3 +96,38 @@ commit, the old log's at freeze, the new log's dir, a segment's dir after a seal
 short count taken as done) fails the short-write run; `commit_write_error_ignored` (a failed log write taken as a commit)
 fails a fault run. Not covered: IngotTS's data-only shard sync, which IngotDB never uses (shards are sealed with a full
 fsync).
+
+## Suite 4: corrupt files and fuzzers
+
+**Exhaustive** (`tests/test_idb_corrupt.c`): a small store (seed 2: transactions 1-4 sealed into a segment, 5-7 in a
+frozen log, 8-10 in the active log, one blob shard, all of it live; `STORE`, `CURRENT`, four manifests). Every
+single-bit flip and every truncation of every file (97,317 mutations), each followed by a read-only open, a read of
+every row of every table (hashed), `idb_check` (deep; every 4th mutation in `make test`, `--check-every 1` for all), and
+the file put back. Each must fail the open or a read, or read the original data exactly (a flip in bytes nothing reads:
+an old manifest, a dead blob extent). Never a crash, never different data.
+
+One exception, by design (spec §11, recovery replays each log's valid prefix): a flip or a cut in the **active** log reads
+as a torn tail, so the store may read as it was after an earlier transaction of that log (12,416 of the active log's
+14,400 mutations do). A frozen log gets no such leeway.
+
+**Fuzzers** (`tests/fuzz/fuzz_idb_*.c`, libFuzzer + ASan + UBSan; `make fuzz-idb FUZZ_SECONDS=N`, or
+`make fuzz-idb-driver` on gcc boxes): each puts the hashes in front of its parser right first, so the fuzzer reaches
+the checks behind them.
+
+| Target | Parser | Invariants |
+|---|---|---|
+| `manifest` | `idb_manifest_decode` | a decoded manifest keeps the log rules (re-checked here); re-encodes stably |
+| `log` | `idb_log_header_decode`, `idb_log_scan`, `idb_log_scan_tail` (every frame hash fixed) | valid end inside the input; txns in seq order; frames inside the input |
+| `seg` | `idb_seg_parse_dir`, `idb_seg_check_block` on decoded bytes | an accepted directory is filled in; no read outside the input |
+
+Seeds: `test_idb_corrupt --seeds DIR` (the store's manifests and logs, and its segment's decoded directory + row block).
+
+**How it fails on purpose:**
+- `log_no_hash_check_corrupt` (`make redproof`): a flipped frame reads as different data. The store's other checks each
+  have a second layer behind them, so a single skip does not show here: the segment file hash, a row block's checks and
+  a blob extent's hash sit behind IngotTS's frame checksums; the manifest hash behind the manifest's rules and the
+  segment expectations; `CURRENT`'s strict parse behind the manifest it names; the frozen-log torn check behind the
+  log-gap check and more (even with both off, no mutation read different data).
+- Fuzzers (by hand, recorded in the spec): dropping `end > n` in `idb_seg_check_block` is a heap overflow `fuzz_idb_seg`
+  finds; dropping the commit payload length check in the log scanner is one `fuzz_idb_log` finds; skipping
+  `check_rules` in the manifest decoder trips `fuzz_idb_manifest`'s log-rule invariant. Each within 4 minutes.

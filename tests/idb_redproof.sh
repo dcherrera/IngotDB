@@ -140,6 +140,11 @@ m pwrite_short_is_done_powerloss src/idb_io.c test_idb_powerloss \
 	's/^        p += n;$/        return 0; p += n;/'
 m commit_write_error_ignored_powerloss src/idb_txn.c test_idb_powerloss \
 	's/        rc = idb_io_pwrite_all(db->io, log_fd, b.p, b.len, off);/        (void)idb_io_pwrite_all(db->io, log_fd, b.p, b.len, off); rc = 0;/'
+# corrupt files (spec §14.2 suite 4): a flip that the skipped check lets through reads as
+# different data. Only the log frame hash stands alone; the other checks have a second layer
+# behind them, so skipping one is not visible here (docs/testing.md).
+m log_no_hash_check_corrupt src/idb_log.c test_idb_corrupt \
+	's/idb_xxh64(buf + off, \*size - IDB_FRAME_TAIL_SIZE, 0))/idb_load_u64le(buf + off + *size - IDB_FRAME_TAIL_SIZE))/'
 # transactions
 m next_id_not_logged src/idb_txn.c test_idb_txn \
 	's/for (int i = 0; i < t->counters.n; i++) {/for (int i = 0; i < 0; i++) {/'
