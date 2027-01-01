@@ -142,6 +142,19 @@ int idb_seg_may_contain(const idb_seg *s, const uint8_t *key, size_t klen);
  *  idb_cache_release(s->cache, b). @return 0, IDB_ECORRUPT, IDB_EIO or IDB_ENOMEM */
 int idb_seg_block(idb_seg *s, uint32_t i, idb_cblock **out);
 
+/** Decode a segment's directory block p[0..n) into s (seq range, nrec, last key, block
+ *  directory, bloom), checking its hash and every rule of docs/format.md against the shard it
+ *  came from: shard_blocks blocks, and its dictionary (shard_has_dict, shard_sha; zeros if none).
+ *  On failure s may hold partly filled fields (the caller frees them). Also a fuzz target's entry
+ *  (tests/fuzz/fuzz_idb_seg.c). @return 0, IDB_ECORRUPT or IDB_ENOMEM */
+int idb_seg_parse_dir(idb_seg *s, const uint8_t *p, size_t n, uint32_t shard_blocks,
+                      int shard_has_dict, const uint8_t shard_sha[32]);
+/** Check decoded row block blk of s (p[0..n)): magic, nrec as the directory says, offsets, every
+ *  record whole and in order, the first key as the directory says, seqs in the segment's range,
+ *  the last key against the next block's first (or the segment's last). Also a fuzz target's
+ *  entry. @return 0 or IDB_ECORRUPT */
+int idb_seg_check_block(const idb_seg *s, uint32_t blk, const uint8_t *p, size_t n);
+
 /** The block that would hold (key, any seq): the last whose first key <= key; -1 if key is
  *  below the first block. */
 int idb_seg_find_block(const idb_seg *s, const uint8_t *key, size_t klen);

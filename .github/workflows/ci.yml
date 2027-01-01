@@ -10,7 +10,8 @@ name: ci
 # (the differential harness against the fetched SQLite oracle, docs/difftest.md).
 # The clang and macOS jobs also run make fts-oracle (unicode61 vs the same oracle) and make
 # fts-query-oracle (the text index: postings, MATCH, bm25 vs FTS5) and make fts-sql-oracle
-# (fts5 tables through SQL); the sanitizer job runs both and 60 s of the FTS fuzz driver.
+# (fts5 tables through SQL); the sanitizer job runs both, 60 s of the FTS fuzz driver and 20 s
+# of each store-parser fuzz driver (manifest, log, segment).
 
 on:
   push:
@@ -74,6 +75,8 @@ jobs:
         run: make -j2 CC=clang SAN=1 fts-sql-oracle FTS_SQL_ROUNDS=20
       - name: make fuzz-fts-driver (ASan + UBSan, 60 s)
         run: make -j2 CC=clang fuzz-fts-driver FUZZ_SECONDS=60
+      - name: make fuzz-idb-driver (ASan + UBSan, 20 s per parser)
+        run: make -j2 CC=clang fuzz-idb-driver FUZZ_SECONDS=20
 
   macos:
     runs-on: macos-latest

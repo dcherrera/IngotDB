@@ -108,9 +108,7 @@ typedef struct {
     uint32_t blk;
 } load_arg;
 
-/* A decoded row block's structure: magic, nrec as the directory says, offsets, every record
- * whole and in order, the first key as the directory says, seqs in the segment's range. */
-static int check_block(const idb_seg *s, uint32_t blk, const uint8_t *p, size_t n)
+int idb_seg_check_block(const idb_seg *s, uint32_t blk, const uint8_t *p, size_t n)
 {
     const idb_seg_blockdir *d = &s->dir[blk];
     uint32_t nrec;
@@ -154,7 +152,7 @@ static int load_block(void *arg, idb_its_dctx *d, uint8_t **data, size_t *len)
         return n ? IDB_ENOMEM : IDB_ECORRUPT;
     rc = idb_its_decode(a->s->its, d, a->blk, p, n);
     if (rc == 0)
-        rc = check_block(a->s, a->blk, p, n);
+        rc = idb_seg_check_block(a->s, a->blk, p, n);
     if (rc) {
         free(p);
         return rc == IDB_EARG ? IDB_ECORRUPT : rc;
@@ -175,7 +173,8 @@ int idb_seg_block(idb_seg *s, uint32_t i, idb_cblock **out)
 
 /* ---- the directory ---- */
 
-static int parse_dir(idb_seg *s, const uint8_t *p, size_t n)
+int idb_seg_parse_dir(idb_seg *s, const uint8_t *p, size_t n, uint32_t shard_blocks,
+                      int shard_has_dict, const uint8_t shard_sha[32])
 {
     idb_rd r = idb_rd_init(p, n);
     const uint8_t *k;
@@ -195,7 +194,7 @@ static int parse_dir(idb_seg *s, const uint8_t *p, size_t n)
     k = idb_rd_str(&r, &kl);
     s->nblocks = idb_rd_u32le(&r);
     if (r.bad || kl == 0 || s->seq_lo > s->seq_hi || s->nblocks == 0 ||
-        s->nblocks != idb_its_nblocks(s->its) - 1 || s->nblocks > idb_rd_left(&r) / 6)
+        s->nblocks != shard_blocks - 1 || s->nblocks > idb_rd_left(&r) / 6)
         return IDB_ECORRUPT;
     s->key_hi = malloc(kl);
     s->dir = calloc(s->nblocks, sizeof(*s->dir));
@@ -234,11 +233,10 @@ static int parse_dir(idb_seg *s, const uint8_t *p, size_t n)
     if (idb_rd_u32le(&r) != 0) /* no column stats yet */
         return IDB_ECORRUPT;
     {
-        uint8_t has = idb_rd_u8(&r), sha[32] = {0};
-        int shard_has = idb_its_dict_of(s->its, sha);
+        uint8_t has = idb_rd_u8(&r);
 
         k = idb_rd_bytes(&r, 32);
-        if (r.bad || !k || has > 1 || has != shard_has || memcmp(k, sha, 32) != 0)
+        if (r.bad || !k || has > 1 || has != (shard_has_dict != 0) || memcmp(k, shard_sha, 32) != 0)
             return IDB_ECORRUPT; /* the directory names the dictionary the shard was made with */
     }
     return r.bad || idb_rd_left(&r) ? IDB_ECORRUPT : 0;
@@ -254,8 +252,12 @@ static int read_dir(idb_seg *s)
 
     if (rc == 0)
         rc = idb_its_decode(s->its, d, last, p, n);
-    if (rc == 0)
-        rc = parse_dir(s, p, n);
+    if (rc == 0) {
+        uint8_t sha[32] = {0};
+        int has = idb_its_dict_of(s->its, sha);
+
+        rc = idb_seg_parse_dir(s, p, n, idb_its_nblocks(s->its), has, sha);
+    }
     free(p);
     idb_its_dctx_free(d);
     return rc == IDB_EARG ? IDB_ECORRUPT : rc;
