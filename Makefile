@@ -9,6 +9,7 @@
 #   make CC=gcc-15 test        any C11 compiler (clang and gcc 15 are both checked in CI)
 #   make MARCH=x86-64-v2 test  the target-board baseline: SSE4.2/POPCNT, no AVX
 #   make SAN=1 test            AddressSanitizer + UndefinedBehaviorSanitizer
+#   make crash                 10,000 kill -9 iterations (long: a scheduled job)
 #   make redproof              break the library one line at a time; each break must fail a test
 #   make RUN="qemu-x86_64 -cpu Nehalem" test   run each test under a launcher (CI: no-AVX CPU)
 #   make clean                 remove build/
@@ -92,7 +93,7 @@ FUZZ_SQL_SRC := $(filter-out src/sql/table.c src/sql/keyenc.c,$(SQL_SRC))
 IDB_OBJ := $(addprefix $(B)/,$(IDB_SRC:.c=.o))
 
 TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_idb_row test_idb_log test_idb_mem test_idb_txn test_idb_recover test_idb_diff test_idb_threads test_fts_unicode61 test_fts_index \
-         test_idb_lock test_idb_manifest test_idb_refresh test_idb_multiproc \
+         test_idb_lock test_idb_manifest test_idb_refresh test_idb_multiproc test_idb_kill \
          test_idb_cache test_idb_seg test_idb_seal test_idb_iter test_idb_index test_idb_undo \
          test_idb_blob test_idb_compact test_idb_its_io test_cli \
          test_sql_tok test_sql_parse test_sql_features test_sql_golden test_sql_expr test_sql_value \
@@ -107,7 +108,7 @@ TEST_TMP := build/test-tmp
 LIB_IDB := $(B)/libingotdb.a
 LIB_ITS := $(B)/libingotts.a
 
-.PHONY: all lib test bench redproof clean submodule-check fts-tables fts-tables-check fts-oracle fts-query-oracle fts-query-redproof fts-sql-oracle fts-sql-redproof \
+.PHONY: all lib test bench crash redproof clean submodule-check fts-tables fts-tables-check fts-oracle fts-query-oracle fts-query-redproof fts-sql-oracle fts-sql-redproof \
         sql-oracle sql-golden sql-golden-ast sql-diff sql-redproof fuzz-sql fuzz-sql-driver \
         expr-oracle expr-diff expr-golden expr-fuzz expr-real expr-date expr-printf expr-redproof \
         json-diff json-redproof fuzz-sql-json fuzz-sql-json-driver fuzz-fts fuzz-fts-driver
@@ -150,13 +151,19 @@ $(B)/tests/%: $(B)/tests/%.o $(LIB_IDB) $(LIB_ITS)
 test: all
 	@mkdir -p $(TEST_TMP)
 	@set -e; for t in $(TEST_BINS); do case $$t in \
-	    *multiproc) tests/run_capped.sh $(RUN) $$t ;; *) $(RUN) $$t ;; esac; done
+	    *multiproc|*kill) tests/run_capped.sh $(RUN) $$t ;; *) $(RUN) $$t ;; esac; done
 	@echo "make test: $(words $(TESTS)) suites passed ($(CONFIG))"
 
 # The spec §17 targets (tests/bench_idb.c): one run, not part of make test.
 bench: $(B)/tests/bench_idb
 	@mkdir -p $(TEST_TMP)
 	$(RUN) $(B)/tests/bench_idb
+
+# The long crash run (spec §14.2 suite 2): 10,000 kill -9 iterations. A scheduled job, not make test.
+CRASH_ITERATIONS ?= 10000
+crash: $(B)/tests/test_idb_kill
+	@mkdir -p $(TEST_TMP)
+	tests/run_capped.sh $(RUN) $(B)/tests/test_idb_kill --iterations $(CRASH_ITERATIONS)
 
 # Every mutant in tests/idb_redproof.sh must make its test fail (slow: one rebuild per mutant).
 redproof:

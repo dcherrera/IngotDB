@@ -5,7 +5,7 @@ and one writer at a time per store, across processes. Work in progress: tables, 
 the manifest, multi-process locking, sealed segments with a decoded-block cache, scans, secondary indexes, blob extents,
 compaction with table dictionaries, `idb_check`, snapshots and the `ingotdb` tool are built (`include/ingotdb.h` says which
 calls). Formats are in `docs/format.md`, locking, refresh and sealing in `docs/concurrency.md`, compaction in
-`docs/compaction.md`, the tool in `docs/cli.md`.
+`docs/compaction.md`, the tool in `docs/cli.md`, the crash suites in `docs/testing.md`.
 
 ## Build
 
@@ -16,6 +16,7 @@ make CC=gcc-15 test              # any C11 compiler; CI checks clang and gcc 15
 make MARCH=x86-64-v2 test        # the baseline target: SSE4.2/POPCNT, no AVX
 make SAN=1 test                  # AddressSanitizer + UndefinedBehaviorSanitizer
 make redproof                    # break the library one line at a time: every break must fail a test
+make crash                       # 10,000 kill -9 iterations (long; docs/testing.md)
 make bench                       # the spec's speed targets (gets, scans, commits, open, blob restore) on synthetic data
 make cli-sqlite                  # the ingotdb tool with import-sqlite / verify-against-sqlite (links the fetched SQLite)
 ```

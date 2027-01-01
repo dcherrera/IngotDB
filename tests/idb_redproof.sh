@@ -58,7 +58,7 @@ m() {
 	fi
 	mkdir -p "$dir/build/test-tmp"
 	launch=""
-	case $test in *multiproc) launch=tests/run_capped.sh ;; esac
+	case $test in *multiproc|*kill) launch=tests/run_capped.sh ;; esac
 	if (cd "$dir" && $launch "$bin" >test.log 2>&1); then
 		echo "MISSED  $name: $test passed with the mutant"
 		missed=$((missed + 1))
@@ -97,6 +97,18 @@ m log_no_sync src/idb_txn.c test_idb_txn \
 	's/        return io->fdatasync(io->ctx, log_fd);/        return 0;/'
 m commit_no_clock src/idb_txn.c test_idb_txn \
 	's/    uint64_t seq = t->snap + 1, off, now = idb_wall_us();/    uint64_t seq = t->snap + 1, off, now = 0;/'
+# kill -9 (spec §14.2 suite 2): partial transactions, reused ids and files gone after a kill.
+# Not here: the torn-tail truncate and the frame hash (commits pwrite at the valid end, so a torn
+# tail is overwritten and a cut frame fails on its length; test_idb_recover and test_idb_log
+# catch those), and every fsync (a kill keeps the page cache; suite 3 covers them).
+m log_keeps_uncommitted_kill src/idb_log.c test_idb_kill \
+	's/rc = pending_add(&pend, &f);/rc = pending_add(\&pend, \&f); res->valid_end = off;/'
+m next_id_not_logged_kill src/idb_txn.c test_idb_kill \
+	's/for (int i = 0; i < t->counters.n; i++) {/for (int i = 0; i < 0; i++) {/'
+m compact_unlink_before_install_kill src/idb_compact.c test_idb_kill \
+	's/        rc = next_manifest(x, &m, &drop, &ndrop);/        { rc = next_manifest(x, \&m, \&drop, \&ndrop); if (rc == 0) unlink_old(x, \&m); }/'
+m seal_unlink_log_before_install_kill src/idb_seal.c test_idb_kill \
+	's/        rc = install(db, &f, &sb, have ? &info : NULL, &installed);/        { if (idb_log_path(path, sizeof path, db->dir, number) == 0) db->io->unlink(db->io->ctx, path); rc = install(db, \&f, \&sb, have ? \&info : NULL, \&installed); }/'
 # transactions
 m next_id_not_logged src/idb_txn.c test_idb_txn \
 	's/for (int i = 0; i < t->counters.n; i++) {/for (int i = 0; i < 0; i++) {/'
