@@ -114,6 +114,8 @@ static void conn_free(ib_conn *c)
         }
         c->f->refs--;
     }
+    if (c->c)
+        ctx_of(&c->base)->spills += idb_sql_conn_spills(c->c);
     idb_sql_conn_close(c->c);
     idb_close(c->db);
     if (c->f && c->f->refs == 0 && (!c->f->path[0] || strcmp(c->f->path, ":memory:") == 0))
@@ -620,6 +622,9 @@ static void ib_destroy(diff_backend *be)
                     "writes whose outcome differed, %ld state differences\n",
             be->name, x->engine, x->shadow_unsupported, x->shadow_object, x->shadow_txn, x->shadow_stale, x->resyncs,
             x->rebuilds, x->diverged, x->state_diffs);
+    if (x->spill)
+        fprintf(stderr, "%s: spill budget %zu bytes, %llu statements spilled\n", be->name, x->spill,
+                (unsigned long long)x->spills);
     while (x->files) {
         ib_file *f = x->files;
         x->files = f->next;
@@ -646,6 +651,8 @@ diff_backend *diff_be_ingotdb_new(const char *name, const diff_env *env, unsigne
     x->now_ms = env->now_ms;
     const char *seal = getenv("IDB_DIFF_SEAL");
     x->seal = seal && strcmp(seal, "sync") == 0 ? IB_SEAL_SYNC : seal && strcmp(seal, "off") == 0 ? IB_SEAL_OFF : IB_SEAL_AUTO;
+    const char *spill = getenv("IDB_DIFF_SPILL");
+    x->spill = spill ? (size_t)strtoull(spill, NULL, 10) : 0;
     snprintf(x->workdir, sizeof x->workdir, "%s", env->work && env->work[0] ? env->work : "build/difftest");
     *be = (diff_backend){
         .name = name, .ctx = x, .open = ib_open, .close = ib_close, .prepare = ib_prepare,

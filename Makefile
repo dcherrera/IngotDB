@@ -628,6 +628,7 @@ difftest: $(DIFF_BIN) $(TABLE_ORACLE) $(VM_ORACLE) $(QUERY_ORACLE) $(CONS_ORACLE
 	$(RUN) $(DIFF_BIN) --work $(DIFF_WORK) --expect green tests/diff/corpus/*.sqlrec
 	$(RUN) $(DIFF_BIN) -b ingotdb --work $(DIFF_WORK)/ingotdb --expect green tests/diff/corpus/*.sqlrec
 	$(RUN) $(DIFF_BIN) -b ingotdb-planoff --work $(DIFF_WORK)/planoff --expect green tests/diff/corpus/*.sqlrec
+	IDB_DIFF_SPILL=1 $(RUN) $(DIFF_BIN) -b ingotdb --work $(DIFF_WORK)/spill --expect green tests/diff/corpus/*.sqlrec
 	sh tests/diff/redproof.sh $(DIFF_BIN) $(DIFF_WORK) "$(RUN)"
 	$(RUN) $(TABLE_ORACLE)
 	$(RUN) $(VM_ORACLE)
