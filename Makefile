@@ -112,7 +112,7 @@ LIB_IDB := $(B)/libingotdb.a
 LIB_ITS := $(B)/libingotts.a
 
 .PHONY: all lib test bench crash redproof clean submodule-check fts-tables fts-tables-check fts-oracle fts-query-oracle fts-query-redproof fts-sql-oracle fts-sql-redproof \
-        sql-oracle sql-golden sql-golden-ast sql-diff sql-redproof fuzz-sql fuzz-sql-driver \
+        sql-oracle sql-golden sql-golden-ast sql-diff sql-catalogue sql-redproof fuzz-sql fuzz-sql-driver \
         expr-oracle expr-diff expr-golden expr-fuzz expr-real expr-date expr-printf expr-redproof \
         cons-redproof json-diff json-redproof fuzz-sql-json fuzz-sql-json-driver fuzz-fts fuzz-fts-driver \
         fuzz-idb fuzz-idb-driver
@@ -223,6 +223,12 @@ sql-redproof:
 
 sql-diff: $(ORACLE_BIN)
 	$(ORACLE_BIN) diff tests/sql/fixture.sql $(SQL_CORPUS)
+
+# Phase 11: every catalogued store template parses as SQLite parses it and round-trips.
+#   make sql-catalogue SQL_CATALOGUE=path/to/sql_catalogue.tsv   (store SQL, kept outside this repo)
+sql-catalogue: $(ORACLE_BIN)
+	@test -n "$(SQL_CATALOGUE)" || { echo "make sql-catalogue SQL_CATALOGUE=path/to/sql_catalogue.tsv" >&2; exit 2; }
+	$(ORACLE_BIN) catalogue tests/sql/fixture.sql $(SQL_CATALOGUE)
 
 # Expression bench (Phase 12a): IngotDB's binder + evaluator against SQLite 3.54.0, value by
 # value. test_sql_expr checks the committed golden results and stream digests without SQLite;

@@ -83,8 +83,13 @@ prepare fails with `unsupported: <what>`. Function names are checked by the bind
   sha256-pinned, test-only) beside the parser: token-level mutants and random expressions are compared on verdict,
   message, offset and tail; every accepted SELECT is run in SQLite both as written and as printed (fully parenthesised)
   and the rows must match, which checks operator precedence against SQLite's own tables.
+- `make sql-catalogue` (`sql_oracle catalogue`): every template in the store catalogue (`SQL_CATALOGUE=`, a TSV
+  kept outside this repo, template last; store SQL is never copied here) gets SQLite's verdict and tail, and prints
+  and re-parses to the same tree. printf holes (`%s`, `%d`, `%Q`) are filled first; a string SQLite rejects even
+  then (a prefix the code concatenates onto) must get SQLite's exact error.
 - `make fuzz-sql` (libFuzzer, ASan + UBSan + LSan) and `make fuzz-sql-driver` (the same target without libFuzzer, for
   gcc boxes): no crash, no leak, no UB, round trip holds.
+  `tests/fuzz/parse_fuzz_job.sh SEED SECONDS CC` is the scheduled 30-minute run (gcc, a workset of the tree).
 - `make sql-redproof` breaks the code twelve ways and requires the matching test to fail.
 
 ## Types, affinity and expressions

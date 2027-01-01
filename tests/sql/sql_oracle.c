@@ -13,6 +13,7 @@
  *   sql_oracle golden FIXTURE CORPUS.sql          > golden/CORPUS.expect
  *   sql_oracle diff   FIXTURE CORPUS.sql ...      mismatches between SQLite and IngotDB
  *   sql_oracle fuzz   FIXTURE SEED N CORPUS.sql ... N mutated statements, mismatches listed
+ *   sql_oracle catalogue FIXTURE CATALOGUE.tsv    every store template parses and round-trips
  *
  * Verdicts. SQLite's sqlite3_prepare_v2 runs name resolution too, so its message is sorted:
  * "error" = a message SQLite's parser (or a parser action) raises, which IngotDB's parser must
@@ -540,15 +541,125 @@ static int cmd_fuzz(sqlite3 *db, const corpus *c, uint64_t seed, long iterations
     return bad != 0 || round_bad != 0 || value_bad != 0;
 }
 
+/* ---- catalogue: every store template parses, as SQLite parses it, and round-trips ---- */
+
+/* A printf-built template ("UPDATE %s SET ...", "PRAGMA user_version=%d") with its holes filled:
+ * %s / %q -> x, %Q -> NULL, integer conversions -> 1. Returns 0 if there was no hole. */
+static int fill_holes(const char *sql, char *out, size_t cap)
+{
+    size_t n = 0;
+    int holes = 0;
+
+    for (const char *p = sql; *p && n + 8 < cap; p++) {
+        if (*p != '%' || !p[1] || strchr("-0123456789.lhzjsqQdiu", p[1]) == NULL) {
+            out[n++] = *p;
+            continue;
+        }
+        const char *q = p + 1;
+        while (*q && strchr("-0123456789.lhzj", *q))
+            q++;
+        const char *fill = *q == 's' || *q == 'q' ? "x" : *q == 'Q' ? "NULL"
+                         : *q && strchr("diu", *q) ? "1" : NULL;
+        if (!fill) {
+            out[n++] = *p;
+            continue;
+        }
+        memcpy(out + n, fill, strlen(fill));
+        n += strlen(fill);
+        holes++;
+        p = q;
+    }
+    out[n] = '\0';
+    return holes;
+}
+
+/* One template (possibly several statements, as an exec string): each statement's verdict must
+ * agree with SQLite's and each must print and re-parse to the same tree. A template SQLite calls
+ * a syntax error even with its printf holes filled is a fragment (a string the code concatenates
+ * onto, a test's non-SQL input): IngotDB must give SQLite's exact error. Returns 0 parsed,
+ * 1 fragment, -1 failure. */
+static int catalogue_one(sqlite3 *db, const char *store, const char *sql, int *filled)
+{
+    static char holes[1 << 16];
+    const char *z = sql;
+    int bad = 0, fragment = 0;
+
+    while (*z) {
+        verdict o, g;
+        oracle_verdict(db, z, 0, &o);
+        if (o.kind == 'e' && z == sql && fill_holes(sql, holes, sizeof holes)) {
+            verdict f;
+            oracle_verdict(db, holes, 0, &f);
+            if (f.kind != 'e') {
+                (*filled)++;
+                z = sql = holes;
+                continue;
+            }
+        }
+        ingot_verdict(z, &g);
+        if (compare(&o, &g) != 0) {
+            printf("MISMATCH [%s]\n", store);
+            report(z, &o, &g, 1);
+            return -1;
+        }
+        if (o.kind == 'e') {
+            fragment = 1;
+            break;
+        }
+        if (round_trip_fails(z))
+            bad = 1;
+        if (o.kind != 'o')
+            break;  /* semantic: SQLite gives no tail; the statement parsed, the rest is not checked */
+        if (o.tail == 0 || z[o.tail] == '\0')
+            break;
+        z += o.tail;
+    }
+    return bad ? -1 : fragment;
+}
+
+/* The catalogue TSV (store, counts, sites, features, template): the template is the last column,
+ * one per line, verbatim. The file is read from outside this repo; nothing of it is copied in. */
+static int cmd_catalogue(sqlite3 *db, const char *path)
+{
+    char *text = read_file(path);
+    int n = 0, bad = 0, fragments = 0, filled = 0;
+
+    if (!text) {
+        fprintf(stderr, "cannot read %s\n", path);
+        return 2;
+    }
+    for (char *line = strtok(text, "\n"); line; line = strtok(NULL, "\n")) {
+        char *tab = strchr(line, '\t'), *sql = strrchr(line, '\t');
+        if (!tab || !sql || strncmp(line, "store\t", 6) == 0)
+            continue;
+        *tab = '\0';
+        n++;
+        int r = catalogue_one(db, line, sql + 1, &filled);
+        bad += r < 0;
+        fragments += r > 0;
+    }
+    free(text);
+    printf("catalogue: %d templates: %d parse and round-trip (%d with printf holes filled), "
+           "%d fragments with SQLite's exact error, %d failing\n", n, n - bad - fragments, filled,
+           fragments, bad);
+    return n == 0 || bad != 0;
+}
+
 int main(int argc, char **argv)
 {
     corpus c = {0};
 
     if (argc < 4) {
-        fprintf(stderr, "usage: sql_oracle golden|diff FIXTURE CORPUS... | fuzz FIXTURE SEED N CORPUS...\n");
+        fprintf(stderr, "usage: sql_oracle golden|diff FIXTURE CORPUS... | fuzz FIXTURE SEED N CORPUS...\n"
+                        "       sql_oracle catalogue FIXTURE CATALOGUE.tsv\n");
         return 2;
     }
     sqlite3 *db = open_fixture(argv[2]);
+    if (strcmp(argv[1], "catalogue") == 0) {
+        int rc = cmd_catalogue(db, argv[3]);
+        sqlite3_close(db);
+        return rc;
+    }
     int first = strcmp(argv[1], "fuzz") == 0 ? 5 : 3;
     for (int i = first; i < argc; i++)
         corpus_load(&c, argv[i]);
