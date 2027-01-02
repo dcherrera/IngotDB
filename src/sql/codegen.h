@@ -234,7 +234,8 @@ const char *idb_cg_str(idb_cg *g, const char *s, size_t n);
 void *idb_cg_alloc(idb_cg *g, size_t n);
 /** A constant value op (copied into the program). */
 void idb_cg_value(idb_cg *g, const idb_sql_value *v, int target);
-/** r[reg..reg+n) take affinities aff[0..n) (p5 1: as a comparison applies them). */
+/** r[reg..reg+n) take affinities aff[0..n) (compare 0: as a store, 1: as a comparison applies them, 2: as
+ * an IN set's key: IDB_OP_Affinity). */
 void idb_cg_affinity(idb_cg *g, int reg, int n, const uint8_t *aff, int compare);
 
 /** The resolver (idb_sql_resolve_fn) over g's scopes. */

@@ -22,3 +22,14 @@ INSERT INTO t VALUES (5, 1);
 INSERT INTO t VALUES (5, 2) ON CONFLICT(id) DO UPDATE SET v = 'eq' WHERE excluded.id = '5';
 SELECT * FROM t;
 SELECT * FROM log;
+-- No affinity is none, not BLOB: a TEXT side makes them text (CAST(0 AS TEXT) > new.c compares '0' with '2').
+-- From fuzz job j-20270102-12622 (context.sql, seed 102, case 6005).
+CREATE TABLE n(id INTEGER PRIMARY KEY, c INTEGER NOT NULL);
+CREATE TRIGGER n_ai AFTER INSERT ON n WHEN CAST(0 AS TEXT) > new.c BEGIN INSERT INTO log VALUES ('text-new'); END;
+CREATE TRIGGER n_au AFTER UPDATE ON n WHEN CAST(0 AS TEXT) > old.id BEGIN INSERT INTO log VALUES ('text-old'); END;
+INSERT INTO n VALUES (1, 2);
+INSERT INTO n VALUES (1, 3), (7, 4) ON CONFLICT(id) DO UPDATE SET c = 9 WHERE CAST(0 AS TEXT) > excluded.c;
+INSERT INTO n VALUES (7, 5) ON CONFLICT(id) DO UPDATE SET c = 8 WHERE CAST(0 AS TEXT) > excluded.id;
+UPDATE n SET c = c + 1;
+SELECT * FROM n;
+SELECT * FROM log;

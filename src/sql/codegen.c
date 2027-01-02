@@ -382,9 +382,9 @@ int idb_cg_resolve(void *user, const idb_sql_expr *id, int *slot, int *aff, int 
                 mj = IDB_CG_ROWID_SLOT; /* the INTEGER PRIMARY KEY is the rowid */
             *slot = mj;
             if (mj == IDB_CG_ROWID_SLOT)
-                *aff = m->noaff == 2 ? IDB_SQL_AFF_BLOB : IDB_SQL_AFF_INTEGER;
+                *aff = m->noaff == 2 ? 0 : IDB_SQL_AFF_INTEGER; /* 0: none, as SQLite's TK_REGISTER / TK_TRIGGER */
             else
-                *aff = m->kind == IDB_CG_SRC_ROWS ? m->colaff[mj] : m->noaff ? IDB_SQL_AFF_BLOB : m->ti->cols[mj].aff;
+                *aff = m->kind == IDB_CG_SRC_ROWS ? m->colaff[mj] : m->noaff ? 0 : m->ti->cols[mj].aff;
             if (s != g->sc)
                 add_param(g, s, m->cur, mj);
             return 1;
@@ -776,7 +776,7 @@ void idb_cg_affinity(idb_cg *g, int reg, int n, const uint8_t *aff, int compare)
         a[i] = (char)(aff[i] ? aff[i] : IDB_SQL_AFF_BLOB);
     idb_vop *o = idb_cg_at(g, idb_cg_op(g, IDB_OP_Affinity, reg, n, 0));
     o->p4.z = a;
-    o->p5 = (uint16_t)(compare != 0);
+    o->p5 = (uint16_t)compare;
 }
 
 int idb_cg_keep(idb_vprog *p, idb_sql_parsed *x)

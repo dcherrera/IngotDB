@@ -375,7 +375,7 @@ void idb_cg_dest_put(idb_cg *g, const idb_cg_dest *d, int R, int n)
         if (d->affstr) { /* the rightmost arm decides it: patched once that is bound */
             idb_vop *a = idb_cg_at(g, idb_cg_op(g, IDB_OP_Affinity, t, 1, 0));
             a->p4.z = d->affstr;
-            a->p5 = 1;
+            a->p5 = 2; /* an IN set's key */
         }
         idb_cg_op(g, IDB_OP_Integer, 1, d->reg + 1, 0);
         idb_cg_op(g, IDB_OP_NotNull, t, ins, 0);

@@ -340,9 +340,20 @@ static int compare(const char *sql, const side *q, const side *e, char names[][6
     int v = same_error ? DIFF_SAME : diff_rows_compare(&q->rows, &e->rows, &o, &rw);
     if (v == DIFF_MISMATCH) {
         int tie = ties_only(sql, &q->rows, &e->rows);
-        dbuf_printf(why, "%s: %s%s", who, tie ? "tie: " : "", rw.p ? rw.p : "rows differ");
+        /* sum() / avg() / total() of REALs (or past i64) round by the order the rows come in, which is
+         * the plan's (a join's loop order is not an optimization SQLITE_TESTCTRL_OPTIMIZATIONS turns off) */
+        int summed = 0;
+        if (!tie && !o.max_ulps &&
+            (diff_sql_mentions(sql, "sum(") || diff_sql_mentions(sql, "avg(") || diff_sql_mentions(sql, "total("))) {
+            dbuf r4 = {0};
+            o.max_ulps = 4;
+            summed = diff_rows_compare(&q->rows, &e->rows, &o, &r4) != DIFF_MISMATCH;
+            dbuf_free(&r4);
+        }
+        dbuf_printf(why, "%s: %s%s%s", who, tie ? "tie: " : "", rw.p ? rw.p : "rows differ",
+                    summed ? " (within 4 ulps in a sum: the plan's row order)" : "");
         dbuf_free(&rw);
-        return tie ? FZ_TIE : FZ_DIFF;
+        return tie ? FZ_TIE : summed ? FZ_PLAN : FZ_DIFF;
     }
     dbuf_free(&rw);
     if (q->rc != e->rc || (q->rc != SQLITE_DONE && (q->ext != e->ext || strcmp(q->msg, e->msg) != 0))) {

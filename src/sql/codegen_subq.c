@@ -160,7 +160,7 @@ void idb_cg_subquery_code(idb_cg *g, const idb_sql_bx *x, int target)
     null = idb_cg_label(g);
     idb_cg_expr(g, x->a, rx);
     aff = (uint8_t)q->aff;
-    idb_cg_affinity(g, rx, 1, &aff, 1);
+    idb_cg_affinity(g, rx, 1, &aff, 2); /* as the set's keys took it */
     idb_cg_op(g, IDB_OP_NotNull, rx, found, 0);
     /* x is NULL: NULL, or FALSE when the set is empty */
     idb_cg_op(g, IDB_OP_If, q->result + 1, null, 0);

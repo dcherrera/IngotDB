@@ -585,8 +585,9 @@ op for op where it shows: `codegen_cons.c`, `codegen_upsert.c`, `codegen_fk.c`, 
   `changes()` after a DML statement, and every table's rows, agree. No store reads `total_changes()`.
 - Where SQLite's plan differs (it may scan a covering index, or stream an `ORDER BY` from an index), the order of rows
   without `ORDER BY`, `group_concat()`'s order, which of equal values `DISTINCT` / `min()` / `max()` keep (1 or 1.0), first-row
-  bare columns, `sum()` integer overflow, and which row fails first can differ: the order is the plan's (§22.7). The
-  harness reports these as order-dependent; the store's code adds `ORDER BY` where it matters.
+  bare columns, `sum()` integer overflow, the last bits of a REAL `sum()` / `avg()` / `total()` (a join's loop order), and which
+  row fails first can differ: the order is the plan's (§22.7). The harness reports these as order-dependent; the store's
+  code adds `ORDER BY` where it matters.
 - Phase 20 (`idb_sqlfuzz` counts each, docs/testing.md):
   - A value that raises an error (malformed JSON, an integer overflow, an fts5 query that does not parse) raises it only
     where the plan evaluates it. SQLite folds some expressions at parse time (`x > NULL`, `NULL % x`), drives an `IN`
