@@ -715,3 +715,31 @@ int fz_run_case(const char *work, const fz_case *c, fz_stats *st, dbuf *why)
     fz_run_close(r);
     return at;
 }
+
+int fz_run_prepare(fz_run *r, const char *sql, dbuf *why)
+{
+    sqlite3_stmt *st = NULL;
+    idb_sql_prep *en = NULL;
+    int qr = sqlite3_prepare_v2(r->sq, sql, -1, &st, NULL), er;
+    char qm[600];
+
+    snprintf(qm, sizeof qm, "%s", qr == SQLITE_OK ? "" : sqlite3_errmsg(r->sq));
+    sqlite3_finalize(st);
+    er = idb_sql_prepare(r->c, sql, -1, &en, NULL);
+    const char *em = er == IDB_VM_OK ? "" : idb_sql_conn_errmsg(r->c);
+    why->n = 0;
+    if (why->p)
+        why->p[0] = 0;
+    if (er != IDB_VM_OK && strncmp(em, "unsupported:", 12) == 0) {
+        dbuf_printf(why, "%s", em);
+        idb_sql_prep_finalize(en);
+        return FZ_REFUSED;
+    }
+    int v = (qr == SQLITE_OK) == (er == IDB_VM_OK) && ((qr & 0xff) == (er & 0xff)) && strcmp(qm, em) == 0
+                ? FZ_SAME
+                : FZ_DIFF;
+    if (v == FZ_DIFF)
+        dbuf_printf(why, "prepare %d \"%s\" vs %d \"%s\"", qr, qm, er, em);
+    idb_sql_prep_finalize(en);
+    return v;
+}

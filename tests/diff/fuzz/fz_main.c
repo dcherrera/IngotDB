@@ -11,6 +11,7 @@
  *   idb_sqlfuzz (--schema FILE.sql | --corpora NAME CORPUS... [--write-schema OUT.sql])
  *               [--seed N] [--cases N] [--seconds S] [--stmts N] [--work DIR] [--out DIR]
  *               [--attempts N]
+ *   idb_sqlfuzz --schema FILE.sql --prepare TEMPLATES.txt
  *   idb_sqlfuzz --replay CASE.sql...
  *   idb_sqlfuzz --minimize CASE.sql OUT.sql [--work DIR] [--attempts N]
  *
@@ -19,6 +20,9 @@
  * also runs through TLP and NoREC. The first difference ends the case: it is written to
  * OUT/<schema>-s<seed>-c<case>.sql and minimized to ...-min.sql. Schema statements the engine
  * refuses are left out (and listed). Exit 0 when no case differed, 1 otherwise, 2 on usage.
+ *
+ * Prepare: each template (one per line) prepares on both sides with the same outcome and message;
+ * exit 0 or 1.
  *
  * Replay: every statement of each case file must match (the regression tests); exit 0 or 1.
  */
@@ -33,6 +37,7 @@ static int usage(void)
     fprintf(stderr, "usage: idb_sqlfuzz (--schema FILE.sql | --corpora NAME CORPUS... [--write-schema OUT.sql])\n"
                     "                   [--seed N] [--cases N] [--seconds S] [--stmts N] [--work DIR] [--out DIR]\n"
                     "                   [--attempts N]\n"
+                    "       idb_sqlfuzz --schema FILE.sql --prepare TEMPLATES.txt\n"
                     "       idb_sqlfuzz --replay CASE.sql...\n"
                     "       idb_sqlfuzz --minimize CASE.sql OUT.sql [--work DIR] [--attempts N]\n");
     return 2;
@@ -92,6 +97,54 @@ static int filter_schema(const fz_schema *in, fz_schema *out, const char *work)
     return rc;
 }
 
+/* Prepare every template of file (one per line) on both sides against the schema: the catalogue's
+ * templates, those the corpora never ran included. A template with a printf hole (%) is skipped. */
+static int prepare_templates(const fz_schema *s, const char *file, const char *work)
+{
+    FILE *f = fopen(file, "r");
+    char line[65536];
+    fz_stats st = {0};
+    dbuf why = {0};
+    long same = 0, diff = 0, refused = 0, holes = 0;
+
+    if (!f) {
+        perror(file);
+        return 2;
+    }
+    fz_run *r = fz_run_open(work, &st);
+    for (int i = 0; i < s->nddl; i++)
+        fz_run_stmt(r, s->ddl[i], &why);
+    while (fgets(line, sizeof line, f)) {
+        size_t n = strlen(line);
+        while (n && (line[n - 1] == '\n' || line[n - 1] == '\r'))
+            line[--n] = 0;
+        if (!n)
+            continue;
+        if (strchr(line, '%')) {
+            holes++;
+            continue;
+        }
+        int v = fz_run_prepare(r, line, &why);
+        if (v == FZ_SAME) {
+            same++;
+        } else if (v == FZ_REFUSED) {
+            refused++;
+            count_reason(why.p);
+        } else {
+            diff++;
+            printf("prepare differs: %s\n  %.300s\n", why.p, line);
+        }
+    }
+    fclose(f);
+    fz_run_close(r);
+    dbuf_free(&why);
+    printf("idb_sqlfuzz %s --prepare %s: %ld templates: %ld same, %ld refused, %ld differ, %ld with printf holes "
+           "skipped: %s\n", s->name, file, same + diff + refused + holes, same, refused, diff, holes, diff ? "FAILED" : "ok");
+    for (int i = 0; i < NREASONS; i++)
+        printf("  refused %ld: %s\n", REASONS[i].n, REASONS[i].why);
+    return diff ? 1 : 0;
+}
+
 static void save_finding(const char *out, const char *schema, uint64_t seed, long k, fz_case *c, const char *why,
                          const char *work, int attempts)
 {
@@ -133,6 +186,7 @@ static int replay(char **files, int n, const char *work)
 
 int main(int argc, char **argv)
 {
+    const char *prepare_file = NULL;
     const char *schema_file = NULL, *corpora_name = NULL, *write_schema = NULL, *work = "build/sqlfuzz/work",
                *out = "build/sqlfuzz/out";
     char **corpora = NULL;
@@ -173,6 +227,7 @@ int main(int argc, char **argv)
                 ncorpora++;
             }
         } else if (strcmp(a, "--write-schema") == 0 && more) write_schema = argv[++i];
+        else if (strcmp(a, "--prepare") == 0 && more) prepare_file = argv[++i];
         else if (strcmp(a, "--seed") == 0 && more) seed = strtoull(argv[++i], NULL, 10);
         else if (strcmp(a, "--cases") == 0 && more) cases = atol(argv[++i]);
         else if (strcmp(a, "--seconds") == 0 && more) seconds = atol(argv[++i]);
@@ -203,6 +258,12 @@ int main(int argc, char **argv)
     }
     if (filter_schema(&raw, &s, work) != 0)
         return 2;
+    if (prepare_file) {
+        int rc = prepare_templates(&s, prepare_file, work);
+        fz_schema_free(&s);
+        fz_schema_free(&raw);
+        return rc;
+    }
 
     fz_stats st = {0};
     time_t start = time(NULL);

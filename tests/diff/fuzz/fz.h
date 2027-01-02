@@ -133,6 +133,9 @@ void fz_run_close(fz_run *r);
 int fz_run_stmt(fz_run *r, const char *sql, dbuf *why);
 /* SQLite ran the last fz_run_stmt statement without an error. */
 int fz_run_last_ok(const fz_run *r);
+/* Prepare sql on both sides (no step): FZ_SAME (both prepare, or both fail with one message),
+ * FZ_DIFF, or FZ_REFUSED. */
+int fz_run_prepare(fz_run *r, const char *sql, dbuf *why);
 /* The logic oracles for a plain SELECT: FZ_SAME, or FZ_DIFF with the statement that shows the
  * difference against SQLite in repro (the TLP / NoREC part that differs). */
 int fz_run_tlp(fz_run *r, const fz_parts *p, const char *pred, dbuf *repro, dbuf *why);
