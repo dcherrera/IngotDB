@@ -1,4 +1,4 @@
-# IngotDB crash testing
+# IngotDB testing
 
 The crash and fault suites of spec §14.2, and how each one fails on purpose. A suite that cannot fail proves nothing, so
 every one has mutants in `make redproof` (`tests/idb_redproof.sh`): each breaks one line of the library in a copy of the
@@ -155,3 +155,69 @@ every one fails a test:
 every flip and cut with `idb_check` on each, and the three fuzz drivers for `CRASH_FUZZ_SECONDS` (600) each. It runs as
 a scheduled job from a copy of the tree: `sh tests/crash_job.sh [CC]` builds, runs it, and leaves `crash.log` and
 `crash-summary.txt`. Gate G-H passes when `make test`, `make crash` and `tests/idb_mutants.sh` all pass.
+
+## SQL: grammar fuzzer, engine mutants, gate G-Q (spec v2 §26.4-§26.6)
+
+`make difftest` replays the corpora (docs/difftest.md) and runs the statement oracles. Three more
+pieces guard the SQL engine.
+
+**`idb_sqlfuzz`** (`tests/diff/fuzz/`, `make sqlfuzz`): random statements over one schema, run on
+the SQLite oracle and on IngotDB and compared by spec §26.3.
+
+- **Schemas:** the public synthetic ones in `tests/diff/fuzz/schemas/` (mixed affinities and
+  indexes, constraints with foreign keys and triggers, text indexes with external content), or a
+  store's, written from its private corpora: `idb_sqlfuzz --corpora NAME CORPUS... --write-schema
+  store.sql` (its CREATE statements only). Schema statements the engine refuses are left out and
+  listed (Superconnector's partial indexes today).
+- **A case:** the schema, random rows (edge values: i64 min/max, +-0.0, 1e308, subnormals, empty
+  text, text with NUL, invalid UTF-8, long text, every class in any column), then `--stmts` (40)
+  random statements: SELECT (joins of up to 4 items, LEFT, subqueries to depth 2, GROUP BY /
+  HAVING, DISTINCT, compounds, CTEs, ORDER BY / LIMIT / OFFSET), INSERT (VALUES, SELECT, OR ...,
+  UPSERT), UPDATE, DELETE, transactions and savepoints, MATCH queries; expressions to depth 4 with
+  the catalogued functions. Case k of seed s comes from (s, k) alone.
+- **Per statement:** prepare outcome and message, rows, step code, extended code and message,
+  `changes()` after DML, `last_insert_rowid()`, autocommit; every table after every write; every
+  read again on a planner-off connection. On IngotDB alone: TLP (Q = Q WHERE p + Q WHERE NOT p +
+  Q WHERE p IS NULL) and NoREC for each plain SELECT; a broken rule is turned into a differential
+  repro (the part that differs from SQLite).
+- **Not differences** (counted in the last line): **ties** (DISTINCT / GROUP BY / min / max / a
+  compound keeping one of two equal numbers, 1 or 1.0); **plan-dependent** (SQLite with every
+  optimization off gives the engine's answer, for a write replayed from the case's start on a new
+  SQLite; a value error, malformed JSON, integer overflow or
+  an fts5 query that does not parse, that one side's evaluation order reaches and the other's does
+  not; a rowid at i64 max, where SQLite picks a random one; a REAL `sum()` / `avg()` / `total()`
+  within 4 ulps, rounded in a join's loop order); **refused** (`unsupported: ...`).
+  `last_insert_rowid()` after a failed statement is not compared, nor after it until a statement
+  that succeeds leaves both sides alike (SQLite's plan decides whether a row went in first).
+- **A difference** ends the case: it is written to `OUT/<schema>-s<seed>-c<case>.sql` and
+  minimized (`fz_min.c`: drop statements, then shrink the last one) to `...-min.sql`. A fixed one
+  goes to `tests/diff/fuzz/regress/` with a comment saying what was wrong.
+
+```
+make sqlfuzz-regress                      # replay tests/diff/fuzz/regress/ (in make difftest)
+make sqlfuzz-smoke                        # 40 cases per public schema (in make difftest)
+make difffuzz [DIFFFUZZ_SECONDS=1800] [FUZZ_SEED=1] [FUZZ_SCHEMAS="store.sql ..."]
+idb_sqlfuzz --schema S.sql --seed N --cases K | --seconds T [--work DIR] [--out DIR]
+idb_sqlfuzz --schema S.sql --prepare T.txt # every template (one per line) prepares alike on both sides
+idb_sqlfuzz --replay CASE.sql...          # every statement must match
+idb_sqlfuzz --minimize CASE.sql OUT.sql
+IDB_SQLFUZZ_TRACE=1 idb_sqlfuzz ...       # print each statement first (a crash names its statement)
+```
+
+The 30-minute runs go through the scheduler, synthetic data only (the store schemas in a workset):
+`argus schedule submit --label cpu --ops --cpu 1 --ram R --workset W --collect fuzz-TAG.log --collect
+fuzz-TAG.txt --collect 'fuzz-out-TAG/*' -- sh tests/diff/fuzz_job.sh gcc 1800 SEED TAG.sql` (one job per schema).
+
+**`tests/diff/mutants.sh`**: spec §26.5.2's engine mutants, each a one-line break of the engine in a
+copy of the tree (`build/mutants/<name>/`, with the built objects, so only the broken file
+rebuilds). The fast suite must fail (`sqlfuzz-regress`, `sqlfuzz-smoke`, `difftest`, the fts
+oracles, `expr-diff`, `json-diff`, in that order); the script prints the step that caught each and
+a table for `results/diff_gate_<store>.md`. SQLite 3.54.0 renders REAL with 17 digits, so the
+rendering mutant is 15.
+
+**Gate G-Q** per store (`results/diff_gate_<store>.md` in the project notes): every template of the
+store prepares and matches on its corpora (`ingotdb`, `ingotdb-planoff`) and every catalogued template prepares
+alike (`--prepare`, the ones the corpora never run included), no unresolved
+order-dependent template (`-b pert-reorder --orderdep-log` lists the candidates; each caller is
+checked), 30 minutes of `idb_sqlfuzz` on the store's schema with no difference, every mutant
+caught, and the crash suites with a SQL workload green.

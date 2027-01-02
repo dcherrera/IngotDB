@@ -40,6 +40,7 @@ typedef struct {
     diff_stmt *s[2];
     rconn *conn;
     char *sql;
+    char *site;     /* the prepare call's file:line in the recorded program */
     int active;     /* an execution is under way (stepped since the last reset) */
     int done;       /* that execution reached its end */
     diff_rows rows[2];
@@ -218,6 +219,8 @@ static void finish_exec(replay *rp, rstmt *s)
         if (!diff_map_get(&rp->orderdep, s->sql)) {
             diff_map_put(&rp->orderdep, s->sql, rp);
             say(rp, "order-dependent", "%s [%s]", why.p, s->sql);
+            if (rp->o->orderdep_log)
+                fprintf(rp->o->orderdep_log, "%s\t%s\t%s\n", rp->path, s->site, s->sql);
         }
     }
 out:
@@ -391,6 +394,11 @@ static void ev_prep(replay *rp)
         exit(2);
     s->conn = c;
     s->sql = strdup(sql);
+    {
+        size_t ln;
+        char *site = diff_corpus_field(&rp->cp, 3, &ln);
+        s->site = strdup(site ? site : "-");
+    }
     for (int i = 0; i < 2; i++)
         rc[i] = c->c[i] ? rp->be[i]->prepare(c->c[i], sql, sn, &s->s[i], &used[i]) : DRC_MISUSE;
     cmp_rc(rp, "prepare", rc[0], rc[1], c);
@@ -527,6 +535,7 @@ static void ev_simple(replay *rp, const char *what)
     fid_rc(rp, 2, rc[0], what);
     if (fin) {
         free(s->sql);
+        free(s->site);
         free(s);
         diff_map_put(&rp->stmts, id, NULL);
     }
@@ -675,6 +684,7 @@ static void replay_end(replay *rp)
             if (s->s[k])
                 rp->be[k]->finalize(s->s[k]);
         free(s->sql);
+        free(s->site);
         free(s);
         rp->stmts.val[i] = NULL;
     }

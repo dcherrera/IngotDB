@@ -382,9 +382,9 @@ int idb_cg_resolve(void *user, const idb_sql_expr *id, int *slot, int *aff, int 
                 mj = IDB_CG_ROWID_SLOT; /* the INTEGER PRIMARY KEY is the rowid */
             *slot = mj;
             if (mj == IDB_CG_ROWID_SLOT)
-                *aff = IDB_SQL_AFF_INTEGER;
+                *aff = m->noaff == 2 ? IDB_SQL_AFF_BLOB : IDB_SQL_AFF_INTEGER;
             else
-                *aff = m->kind == IDB_CG_SRC_ROWS ? m->colaff[mj] : m->ti->cols[mj].aff;
+                *aff = m->kind == IDB_CG_SRC_ROWS ? m->colaff[mj] : m->noaff ? IDB_SQL_AFF_BLOB : m->ti->cols[mj].aff;
             if (s != g->sc)
                 add_param(g, s, m->cur, mj);
             return 1;

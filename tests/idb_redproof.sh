@@ -109,6 +109,18 @@ m compact_unlink_before_install_kill src/idb_compact.c test_idb_kill \
 	's/        rc = next_manifest(x, &m, &drop, &ndrop);/        { rc = next_manifest(x, \&m, \&drop, \&ndrop); if (rc == 0) unlink_old(x, \&m); }/'
 m seal_unlink_log_before_install_kill src/idb_seal.c test_idb_kill \
 	's/        rc = install(db, &f, &sb, have ? &info : NULL, &installed);/        { if (idb_log_path(path, sizeof path, db->dir, number) == 0) db->io->unlink(db->io->ctx, path); rc = install(db, \&f, \&sb, have ? \&info : NULL, \&installed); }/'
+# The same with a SQL workload (tests/oracle/test_sql_kill.c, gate G-Q; needs make oracle), and a
+# statement rollback that keeps the statement's earlier rows (the workload's conflicts).
+m log_keeps_uncommitted_sql_kill src/idb_log.c oracle/test_sql_kill \
+	's/rc = pending_add(&pend, &f);/rc = pending_add(\&pend, \&f); res->valid_end = off;/'
+m next_id_not_logged_sql_kill src/idb_txn.c oracle/test_sql_kill \
+	's/for (int i = 0; i < t->counters.n; i++) {/for (int i = 0; i < 0; i++) {/'
+m compact_unlink_before_install_sql_kill src/idb_compact.c oracle/test_sql_kill \
+	's/        rc = next_manifest(x, &m, &drop, &ndrop);/        { rc = next_manifest(x, \&m, \&drop, \&ndrop); if (rc == 0) unlink_old(x, \&m); }/'
+m seal_unlink_log_before_install_sql_kill src/idb_seal.c oracle/test_sql_kill \
+	's/        rc = install(db, &f, &sb, have ? &info : NULL, &installed);/        { if (idb_log_path(path, sizeof path, db->dir, number) == 0) db->io->unlink(db->io->ctx, path); rc = install(db, \&f, \&sb, have ? \&info : NULL, \&installed); }/'
+m stmt_rollback_keeps_rows_sql_kill src/sql/stmt.c oracle/test_sql_kill \
+	's/            idb_savepoint_rollback(s->txn, s->sp);/            ;/'
 # power loss and I/O faults (spec §14.2 suite 3): each skipped fsync loses an acked commit or
 # names a file that is not there in some power-cut image. (No mutant for IngotTS's data-only
 # sync: IngotDB never asks for it; shards are sealed with a full fsync.)
