@@ -48,6 +48,15 @@ static void table_affinity(idb_cg *g, const idb_sql_tabinfo *ti, int reg)
 
 /* ---- INSERT ---- */
 
+int idb_cg_any_subquery(idb_sql_bx *const *v, int n)
+{
+    for (int i = 0; i < n; i++) {
+        if (idb_cg_has_subquery(v[i]))
+            return 1;
+    }
+    return 0;
+}
+
 int idb_cg_insert(idb_cg *g, const idb_sql_insert *ins)
 {
     const idb_sql_select *src = ins->select;
@@ -81,7 +90,8 @@ int idb_cg_insert(idb_cg *g, const idb_sql_insert *ins)
     if (idb_cg_triggers(g, ti->name, &trigs, &ntrigs))
         return g->rc;
     tmask = idb_cg_trig_mask(trigs, ntrigs, IDB_SQL_TRIG_INSERT, NULL);
-    if (tmask && nrows > 1)
+    if ((tmask || ins->upsert) && nrows > 1) /* one loop body, as SQLite's co-routine: an uncorrelated
+                                             * subquery in a trigger or DO UPDATE runs once */
         from_select = 1, nrows = 0; /* every VALUES row is made before the first insert */
     g->multi_write |= from_select || nrows > 1 || tmask;
     map = idb_cg_alloc(g, sizeof *map * (size_t)(ti->ncols + 1));
@@ -127,6 +137,23 @@ int idb_cg_insert(idb_cg *g, const idb_sql_insert *ins)
         for (int r = 0; vals && r < nrows && !g->rc; r++) {
             for (int i = 0; i < ncol && !g->rc; i++)
                 idb_cg_bind(g, src->rows[r]->items[i].expr, 0, &vals[r * ncol + i]);
+        }
+        if (vals && nrows > 1 && !g->rc && idb_cg_any_subquery(vals, nrows * ncol)) {
+            /* A row reads a table (SQLite's readsTable: a temp table first), so every row is made
+             * before the first insert: a subquery on the target never sees this statement's
+             * rows. The rows go into the sorter INSERT ... SELECT reads, in VALUES order. */
+            int R = idb_cg_reg(g, ncol ? ncol : 1);
+            d.kind = IDB_CG_DEST_ROWS;
+            d.cur = idb_cg_cursor(g, IDB_VC_SORTER);
+            idb_cg_at(g, idb_cg_op(g, IDB_OP_SorterOpen, d.cur, 0, 0))->p4.z = "";
+            for (int r = 0; r < nrows; r++) {
+                for (int i = 0; i < ncol; i++)
+                    idb_cg_expr(g, vals[r * ncol + i], R + i);
+                idb_cg_at(g, idb_cg_op(g, IDB_OP_SorterInsert, d.cur, R, R))->p4.i = ncol;
+            }
+            g->p->curs[d.cur].npay = ncol;
+            g->p->curs[d.cur].desc = "";
+            from_select = 1, nrows = 0, vals = NULL;
         }
     }
     g->sc->nsrc = 1;
@@ -242,16 +269,17 @@ int idb_cg_insert(idb_cg *g, const idb_sql_insert *ins)
 
 /* ---- UPDATE and DELETE ---- */
 
-static int has_subquery(const idb_sql_bx *e)
+int idb_cg_has_subquery(const idb_sql_bx *e)
 {
     if (!e)
         return 0;
     if (e->kind == IDB_SQL_BX_SUBQUERY)
         return 1;
-    if (has_subquery(e->a) || has_subquery(e->b) || (e->c != e && has_subquery(e->c))) /* AND / OR: c may be itself */
+    /* AND / OR: c may be itself */
+    if (idb_cg_has_subquery(e->a) || idb_cg_has_subquery(e->b) || (e->c != e && idb_cg_has_subquery(e->c)))
         return 1;
     for (int i = 0; i < e->nargs; i++) {
-        if (has_subquery(e->args[i]))
+        if (idb_cg_has_subquery(e->args[i]))
             return 1;
     }
     return 0;
@@ -452,7 +480,7 @@ int idb_cg_update(idb_cg *g, const idb_sql_update *up)
     replace = u.oe == IDB_SQL_CONFLICT_REPLACE;
     for (int x = 0; !u.oe && x < ti->nidx; x++)
         replace |= ti->idx[x].onerror == IDB_SQL_CONFLICT_REPLACE;
-    rs.sorted = tmask || u.has_fk || u.chng_rowid || replace || has_subquery(where);
+    rs.sorted = tmask || u.has_fk || u.chng_rowid || replace || idb_cg_has_subquery(where);
     end = idb_cg_label(g);
     idb_cg_op(g, IDB_OP_OpenWrite, g->cur, 0, 0);
     collect(g, where, &rs, end);
@@ -496,7 +524,7 @@ int idb_cg_delete(idb_cg *g, const idb_sql_delete *del)
         return g->rc;
     g->p->counts_changes = 1;
     rs.sorted = idb_cg_trig_mask(trigs, ntrigs, IDB_SQL_TRIG_DELETE, NULL) ||
-                idb_cg_fk_required(g, &g->ti, NULL, 0) || has_subquery(where);
+                idb_cg_fk_required(g, &g->ti, NULL, 0) || idb_cg_has_subquery(where);
     g->multi_write |= rs.sorted;
     end = idb_cg_label(g);
     idb_cg_op(g, IDB_OP_OpenWrite, g->cur, 0, 0);

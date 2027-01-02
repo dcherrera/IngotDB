@@ -149,7 +149,10 @@ int idb_cg_where_begin(idb_cg *g, idb_cg_where *w, const idb_sql_bx *where, cons
         uint64_t d = idb_cg_deps(g, w->terms[t], &ok), have = 0;
         int lvl = n - 1;
         if (ok && d == 0) {
-            lvl = -1;
+            /* with a FROM, a term that holds a subquery is tested in the outermost loop, not before
+             * it (SQLite's exprIsDeterministic fails on a subquery): a loop that never runs never
+             * evaluates it (an uncorrelated one still runs at most once, OP_Once) */
+            lvl = n > 0 && idb_cg_any_subquery((idb_sql_bx *const *)&w->terms[t], 1) ? 0 : -1;
         } else if (ok) {
             for (int k = 0; k < n; k++) {
                 have |= (uint64_t)1 << w->order[k];

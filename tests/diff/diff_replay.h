@@ -24,6 +24,7 @@ typedef struct {
     int fidelity_strict;      /* backend a must reproduce every recorded result */
     int errmsg_all;           /* compare every error message, not only constraint errors */
     int max_report;           /* mismatch lines printed per corpus */
+    FILE *orderdep_log;       /* each order-dependent template once per corpus: corpus, site, SQL */
 } diff_opts;
 
 typedef struct {

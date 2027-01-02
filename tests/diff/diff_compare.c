@@ -338,11 +338,24 @@ static void describe(dbuf *why, const diff_rows *a, const diff_rows *b, size_t r
     }
 }
 
+/* Two ORDER BY key values tie the way SQLite sorts them: equal, or numbers of equal value (1 and
+ * 1.0, 0 and -0.0), whose rows SQLite may give in either order. */
+static int key_tie(const diff_value *x, const diff_value *y, int max_ulps)
+{
+    if (diff_value_eq(x, y, max_ulps) || (x->cls == DV_REAL && y->cls == DV_REAL && x->r == y->r))
+        return 1;
+    if ((x->cls != DV_INT && x->cls != DV_REAL) || (y->cls != DV_INT && y->cls != DV_REAL) || x->cls == y->cls)
+        return 0;
+    const diff_value *i = x->cls == DV_INT ? x : y, *r = x->cls == DV_INT ? y : x;
+    return r->r == (double)i->i && r->r >= -9223372036854775808.0 && r->r < 9223372036854775808.0 &&
+           (int64_t)r->r == i->i;
+}
+
 static int keys_eq(const diff_rows *a, size_t i, const diff_rows *b, size_t j, const int *keys, int nk,
                    const diff_cmp_opts *o)
 {
     for (int k = 0; k < nk; k++)
-        if (!diff_value_eq(cell(a, i, keys[k]), cell(b, j, keys[k]), o->max_ulps))
+        if (!key_tie(cell(a, i, keys[k]), cell(b, j, keys[k]), o->max_ulps))
             return 0;
     return 1;
 }

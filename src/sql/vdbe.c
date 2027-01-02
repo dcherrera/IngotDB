@@ -663,12 +663,18 @@ int idb_vm_step(idb_vm *vm)
             rc = idb_vc_new_rowid(vm, o->p1, &t);
             put(&m[o->p2], &t);
             break;
-        case IDB_OP_Affinity: /* p5 1: a comparison's (a seek key: an INTEGER stays exact) */
+        case IDB_OP_Affinity: /* p5 1: a comparison's (a seek key: an INTEGER stays exact), 2: an IN set's key */
             for (int i = 0; i < o->p2; i++) {
                 int aff = (unsigned char)o->p4.z[i];
+                idb_sql_value *v = &m[o->p1 + i];
                 if (aff > IDB_SQL_AFF_BLOB && o->p5)
-                    idb_sql_apply_affinity(&m[o->p1 + i], aff);
-                else if (aff > IDB_SQL_AFF_BLOB)
+                    idb_sql_apply_affinity(v, aff);
+                /* SQLite's OP_Affinity and OP_MakeRecord under REAL: an INTEGER past +-2^47 becomes REAL
+                 * (its set is an ephemeral index), so 2^63 - 1 IN (SELECT 2^63 as REAL) is true */
+                if (aff == IDB_SQL_AFF_REAL && o->p5 == 2 && v->type == IDB_SQL_INTEGER &&
+                    (v->i > 140737488355327LL || v->i < -140737488355328LL))
+                    idb_sql_value_set_real(v, (double)v->i);
+                else if (aff > IDB_SQL_AFF_BLOB && !o->p5)
                     idb_sql_store_affinity(&m[o->p1 + i], aff);
             }
             break;

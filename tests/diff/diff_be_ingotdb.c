@@ -225,6 +225,10 @@ static int ib_prepare(diff_conn *dc, const char *sql, size_t n, diff_stmt **out,
         return DRC_OK; /* nothing but spaces and comments */
     if (!c->c) {
         sqlite3_finalize(sh);
+        if (rs != SQLITE_OK) { /* an open that failed: SQLite's own answer (SQLITE_MISUSE) */
+            shadow_error(c);
+            return rs;
+        }
         snprintf(c->errmsg, sizeof c->errmsg, "ingotdb: the store is not open");
         c->errcode = DRC_ERROR;
         return DRC_ERROR;
@@ -590,11 +594,26 @@ static int ib_exec(diff_conn *dc, const char *sql)
     return DRC_OK;
 }
 
-static int64_t ib_changes(diff_conn *dc) { return idb_sql_conn_changes(((ib_conn *)dc)->c); }
-static int64_t ib_last_rowid(diff_conn *dc) { return idb_sql_conn_last_insert_rowid(((ib_conn *)dc)->c); }
+/* A connection whose store never opened (a file only the shadow made) has no engine side. */
+static int64_t ib_changes(diff_conn *dc)
+{
+    ib_conn *c = (ib_conn *)dc;
+    return c->c ? idb_sql_conn_changes(c->c) : 0;
+}
+
+static int64_t ib_last_rowid(diff_conn *dc)
+{
+    ib_conn *c = (ib_conn *)dc;
+    return c->c ? idb_sql_conn_last_insert_rowid(c->c) : 0;
+}
+
 static int ib_errcode(diff_conn *dc) { return ((ib_conn *)dc)->errcode; }
 static const char *ib_errmsg(diff_conn *dc) { return ((ib_conn *)dc)->errmsg; }
-static int ib_autocommit(diff_conn *dc) { return idb_sql_conn_autocommit(((ib_conn *)dc)->c); }
+static int ib_autocommit(diff_conn *dc)
+{
+    ib_conn *c = (ib_conn *)dc;
+    return c->c ? idb_sql_conn_autocommit(c->c) : sqlite3_get_autocommit(c->sq); /* no store: the shadow's */
+}
 
 /* The shadow's canonical dump, and a line naming the first place IngotDB's committed state
  * differs from it (so the runner's dump comparison fails there). */
@@ -602,7 +621,7 @@ static int ib_dump(diff_conn *dc, char **out, size_t *len)
 {
     ib_conn *c = (ib_conn *)dc;
     char *diff = ib_state_diff(ctx_of(dc), c);
-    int rc = diff_be_sqlite_dump_db(c->sq, c->f->path, out, len);
+    int rc = diff_be_sqlite_dump_db(c->sq, c->f ? c->f->path : "", out, len);
 
     if (rc == 0 && diff && diff[0]) {
         size_t n = strlen(diff);

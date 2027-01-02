@@ -13,7 +13,9 @@
  * SQLite over the 12a differential): the same operands in the same order, the same laziness
  * (CASE, coalesce, the jump forms of AND / OR / BETWEEN), the same eager IN lists. The
  * evaluator stays the reference: tests/test_sql_vdbe.c runs every 12a case and the fuzz stream
- * both ways.
+ * both ways. Subqueries (which the evaluator has not) go last: an operator with one on one side
+ * evaluates the other side first and skips the subquery when that side decides (SQLite's
+ * exprEvalRhsFirst, exprComputeOperands, exprCodeTargetAndOr).
  */
 #include <string.h>
 
@@ -111,6 +113,90 @@ static void code_column(idb_cg *g, const idb_sql_bx *e, int target)
         return;
     }
     idb_cg_column(g, e->cur, slot, target, e->off);
+}
+
+/* SQLite's sqlite3ExprCanBeNull, for operand order: a literal other than NULL (under a unary minus)
+ * cannot be. It also excepts NOT NULL columns; reading a column first or second is the same. */
+static int can_be_null(const idb_sql_bx *e)
+{
+    while (e->kind == IDB_SQL_BX_NEG)
+        e = e->a;
+    return e->kind != IDB_SQL_BX_LITERAL || e->lit.type == IDB_SQL_NULL;
+}
+
+/* The left side of a binary operator into r, the right into r + 1, as SQLite's exprComputeOperands:
+ * with a subquery on the left only, the right side first; a NULL on the side without the subquery
+ * jumps to null before the subquery runs. Returns 1 when that jump exists. */
+static int operands(idb_cg *g, const idb_sql_bx *e, int r, int null)
+{
+    int lsub = idb_cg_has_subquery(e->a), rsub = idb_cg_has_subquery(e->b), skip = 0;
+
+    if (lsub && !rsub && can_be_null(e->b)) {
+        idb_cg_expr(g, e->b, r + 1);
+        idb_cg_op(g, IDB_OP_IsNull, r + 1, null, 0);
+        idb_cg_expr(g, e->a, r);
+        return 1;
+    }
+    idb_cg_expr(g, e->a, r);
+    if (rsub && can_be_null(e->a)) {
+        idb_cg_op(g, IDB_OP_IsNull, r, null, 0);
+        skip = 1;
+    }
+    idb_cg_expr(g, e->b, r + 1);
+    return skip;
+}
+
+/* The end of a value whose operands() may have jumped to null: target is NULL there. */
+static void null_skip(idb_cg *g, int skipped, int null, int target)
+{
+    if (skipped) {
+        int end = idb_cg_label(g);
+        idb_cg_op(g, IDB_OP_Goto, 0, end, 0);
+        idb_cg_here(g, null);
+        idb_cg_op(g, IDB_OP_Null, 0, target, target);
+        idb_cg_here(g, end);
+    }
+}
+
+/* The side of AND / OR that goes first is the right one when only the left holds a subquery
+ * (SQLite's exprEvalRhsFirst), so the subquery is skipped when the other side decides. */
+static int rhs_first(const idb_sql_bx *e)
+{
+    return idb_cg_has_subquery(e->a) && !idb_cg_has_subquery(e->b);
+}
+
+/* a AND b / a OR b as a value into target (r, r + 1 the operands), as SQLite's
+ * exprCodeTargetAndOr: both sides, unless one holds a subquery. Then the other side goes first
+ * (the right one when only the left holds one), and when it decides the result (false for AND,
+ * true for OR) the subquery's side is not evaluated. */
+static void code_andor(idb_cg *g, const idb_sql_bx *e, int r, int target)
+{
+    int skipop = e->kind == IDB_SQL_BX_AND ? IDB_OP_IfNot : IDB_OP_If;
+    int skip = 0, decided = 0;
+
+    if (rhs_first(e)) {
+        idb_cg_expr(g, e->b, r + 1);
+        skip = idb_cg_label(g);
+        decided = r + 1;
+        idb_cg_op(g, skipop, r + 1, skip, 0);
+        idb_cg_expr(g, e->a, r);
+    } else {
+        idb_cg_expr(g, e->a, r);
+        if (idb_cg_has_subquery(e->b)) {
+            skip = idb_cg_label(g);
+            decided = r;
+            idb_cg_op(g, skipop, r, skip, 0);
+        }
+        idb_cg_expr(g, e->b, r + 1);
+    }
+    idb_cg_op(g, e->kind == IDB_SQL_BX_AND ? IDB_OP_And : IDB_OP_Or, r, r + 1, target);
+    if (skip) {
+        int end = idb_cg_label(g);
+        idb_cg_op(g, IDB_OP_Goto, 0, end, 0);
+        idb_cg_here(g, skip);
+        idb_cg_op(g, IDB_OP_Truth, decided, target, 0);
+        idb_cg_here(g, end);
+    }
 }
 
 /* x BETWEEN y AND z (value form: z always evaluated once y is). */
@@ -253,18 +339,26 @@ void idb_cg_expr(idb_cg *g, const idb_sql_bx *e, int target)
     case IDB_SQL_BX_BIT:
     case IDB_SQL_BX_CONCAT: {
         int op = e->kind == IDB_SQL_BX_ARITH ? IDB_OP_Arith : e->kind == IDB_SQL_BX_BIT ? IDB_OP_Bit : IDB_OP_Concat;
+        int null = idb_cg_label(g), skipped;
         r = idb_cg_reg(g, 2);
-        idb_cg_expr(g, e->a, r);
-        idb_cg_expr(g, e->b, r + 1);
+        skipped = operands(g, e, r, null);
         idb_cg_at(g, idb_cg_op(g, op, r, r + 1, target))->p5 = e->sub;
+        null_skip(g, skipped, null, target);
         return;
     }
-    case IDB_SQL_BX_COMPARE:
+    case IDB_SQL_BX_COMPARE: {
+        int null = idb_cg_label(g), skipped = 0;
         r = idb_cg_reg(g, 2);
-        idb_cg_expr(g, e->a, r);
-        idb_cg_expr(g, e->b, r + 1);
+        if (e->nulleq) { /* IS / IS NOT: both sides, in order */
+            idb_cg_expr(g, e->a, r);
+            idb_cg_expr(g, e->b, r + 1);
+        } else {
+            skipped = operands(g, e, r, null);
+        }
         compare_store(g, e->sub, r, r + 1, target, e->cmp_aff, e->coll, e->nulleq);
+        null_skip(g, skipped, null, target);
         return;
+    }
     case IDB_SQL_BX_BETWEEN:
         code_between(g, e, target, 0, 0);
         return;
@@ -279,9 +373,7 @@ void idb_cg_expr(idb_cg *g, const idb_sql_bx *e, int target)
             idb_cg_op(g, IDB_OP_Truth, r, target, 0);
             return;
         }
-        idb_cg_expr(g, e->a, r);
-        idb_cg_expr(g, e->b, r + 1);
-        idb_cg_op(g, e->kind == IDB_SQL_BX_AND ? IDB_OP_And : IDB_OP_Or, r, r + 1, target);
+        code_andor(g, e, r, target);
         return;
     case IDB_SQL_BX_CASE:
         code_case(g, e, target);
@@ -343,16 +435,21 @@ static void jump_default(idb_cg *g, const idb_sql_bx *e, int label, int jnull, i
 
 static void cond_compare(idb_cg *g, const idb_sql_bx *e, int label, int on_true, int jnull)
 {
-    int r = idb_cg_reg(g, 2), a;
+    int r = idb_cg_reg(g, 2), a, after = idb_cg_label(g);
 
-    idb_cg_expr(g, e->a, r);
-    idb_cg_expr(g, e->b, r + 1);
+    if (e->nulleq) {
+        idb_cg_expr(g, e->a, r);
+        idb_cg_expr(g, e->b, r + 1);
+    } else {
+        operands(g, e, r, jnull ? label : after); /* a NULL side: the comparison's NULL outcome */
+    }
     a = idb_cg_op(g, cmp_op(e->sub), r, r + 1, label);
     idb_vop *o = idb_cg_at(g, a);
     o->p5 = (uint16_t)((on_true ? IDB_CMP_ONTRUE : 0) | (jnull ? IDB_CMP_JNULL : 0) |
                        (e->nulleq ? IDB_CMP_NULLEQ : 0));
     o->aff = e->cmp_aff;
     o->coll = e->coll;
+    idb_cg_here(g, after);
 }
 
 static void cond_null(idb_cg *g, const idb_sql_bx *e, int label, int on_null)
@@ -361,6 +458,16 @@ static void cond_null(idb_cg *g, const idb_sql_bx *e, int label, int on_null)
 
     idb_cg_expr(g, e->a, r);
     idb_cg_op(g, on_null ? IDB_OP_IsNull : IDB_OP_NotNull, r, label, 0);
+}
+
+static const idb_sql_bx *first(const idb_sql_bx *e)
+{
+    return rhs_first(e) ? e->b : e->a;
+}
+
+static const idb_sql_bx *second(const idb_sql_bx *e)
+{
+    return rhs_first(e) ? e->a : e->b;
 }
 
 void idb_cg_if_true(idb_cg *g, const idb_sql_bx *e, int label, int jnull)
@@ -380,12 +487,12 @@ void idb_cg_if_true(idb_cg *g, const idb_sql_bx *e, int label, int jnull)
             idb_cg_if_true(g, e->c, label, jnull);
         } else if (e->kind == IDB_SQL_BX_AND) {
             int skip = idb_cg_label(g);
-            idb_cg_if_false(g, e->a, skip, !jnull);
-            idb_cg_if_true(g, e->b, label, jnull);
+            idb_cg_if_false(g, first(e), skip, !jnull);
+            idb_cg_if_true(g, second(e), label, jnull);
             idb_cg_here(g, skip);
         } else {
-            idb_cg_if_true(g, e->a, label, jnull);
-            idb_cg_if_true(g, e->b, label, jnull);
+            idb_cg_if_true(g, first(e), label, jnull);
+            idb_cg_if_true(g, second(e), label, jnull);
         }
         return;
     case IDB_SQL_BX_NOT:
@@ -436,12 +543,12 @@ void idb_cg_if_false(idb_cg *g, const idb_sql_bx *e, int label, int jnull)
         if (e->c && e->c != e) {
             idb_cg_if_false(g, e->c, label, jnull);
         } else if (e->kind == IDB_SQL_BX_AND) {
-            idb_cg_if_false(g, e->a, label, jnull);
-            idb_cg_if_false(g, e->b, label, jnull);
+            idb_cg_if_false(g, first(e), label, jnull);
+            idb_cg_if_false(g, second(e), label, jnull);
         } else {
             int skip = idb_cg_label(g);
-            idb_cg_if_true(g, e->a, skip, !jnull);
-            idb_cg_if_false(g, e->b, label, jnull);
+            idb_cg_if_true(g, first(e), skip, !jnull);
+            idb_cg_if_false(g, second(e), label, jnull);
             idb_cg_here(g, skip);
         }
         return;

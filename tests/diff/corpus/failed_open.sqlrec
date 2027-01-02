@@ -1,0 +1,18 @@
+sqlrec	1
+# An open that fails (read-only, the file absent): prepare and exec on it are SQLite's SQLITE_MISUSE, its
+# autocommit is the shadow's, and a dump passes it by (the ingotdb backend crashed on its missing store).
+meta	store	synthetic-failed-open
+meta	platform	darwin
+meta	now	1767225600000
+open	w	f1	6	0
+exec	w	-	0	CREATE TABLE t(a); INSERT INTO t VALUES (1)
+open	r	f2	1	14	new
+err	r	14	unable to open database file
+prep	r	s1	-	21	SELECT 1
+exec	r	-	21	SELECT 2
+exec	w	-	0	BEGIN; INSERT INTO t VALUES (2); COMMIT
+prep	w	s2	-	0	SELECT count(*) FROM t
+step	s2	100	i2
+final	s2	0
+close	r	0
+close	w	0

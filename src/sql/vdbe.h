@@ -251,6 +251,9 @@ struct idb_vprog {
     int fk_on;           /* compiled with foreign keys enforced (recompiled when that changes) */
     int trig_off;        /* compiled with triggers off (idb_sql_conn_set_triggers) */
     int destroys;        /* DROP TABLE / INDEX: refused while another statement runs (LOCKED) */
+    int may_abort;       /* SQLite's mayAbort: it can stop midway (a function call, an ABORT constraint, ...) */
+    int stmt_journal;    /* SQLite's usesStmtJournal (isMultiWrite && mayAbort, its trigger programs'
+                          * included): SQLITE_FULL / NOMEM roll back only the statement, else the transaction */
     char *plan;          /* idb_sql_prep_explain's plan lines (NUL-terminated, malloc'ed) */
     idb_sql_parsed **keep;     /* parsed texts the program's constants point into */
     int nkeep;

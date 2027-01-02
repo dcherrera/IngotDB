@@ -344,6 +344,8 @@ int idb_sql_prepare(idb_sql_conn *c, const char *sql, long long nbytes, idb_sql_
         free(s);
         return set_error(c, IDB_VM_NOMEM, 0, -1, "out of memory");
     }
+    for (int i = 0; i < s->nparams; i++) /* an unbound parameter is NULL */
+        idb_sql_value_init(&s->params[i]);
     s->next = c->stmts;
     if (c->stmts)
         c->stmts->prev = s;
@@ -594,6 +596,10 @@ int idb_sql_prep_step(idb_sql_prep *s)
         action = IDB_SQL_CONFLICT_ABORT;
     }
     set_error(c, s->vm.rc, s->vm.ext, -1, s->vm.errmsg);
+    /* sqlite3VdbeHalt: SQLITE_FULL / NOMEM roll back the statement when it has a statement journal,
+     * else the whole transaction (db->autoCommit = 1) */
+    if (rc == IDB_VM_FULL || rc == IDB_VM_NOMEM)
+        action = s->prog.stmt_journal ? IDB_SQL_CONFLICT_ABORT : IDB_SQL_CONFLICT_ROLLBACK;
     if (action == IDB_SQL_CONFLICT_FAIL) { /* FAIL keeps the rows changed before the failure */
         int64_t n = s->vm.nchange;
         idb_vm_autoinc_end(&s->vm, 0);

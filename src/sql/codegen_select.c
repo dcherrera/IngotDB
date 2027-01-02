@@ -44,16 +44,20 @@ static const char *ordinal(int n, char *buf, size_t cap)
 }
 
 /* The integer an ORDER BY / GROUP BY term is (sqlite3ExprIsInteger: an integer literal, + / -
- * of one, fitting 32 bits); 0 = not one. */
+ * of one, fitting 32 bits, or what the parser made 0 / 1: a literal IS [NOT] NULL, x AND 0); 0 = not one. */
 static int term_integer(const idb_sql_expr *e, int *v)
 {
-    int sign = 1;
+    int sign = 1, f;
     long long x = 0;
 
     while (e && e->kind == IDB_SQL_E_UNARY && (e->op == IDB_SQL_OP_POS || e->op == IDB_SQL_OP_NEG)) {
         if (e->op == IDB_SQL_OP_NEG)
             sign = -sign;
         e = e->left;
+    }
+    if ((f = idb_sql_fold_isnull(e)) >= 0 || (f = idb_sql_fold_and(e)) >= 0) {
+        *v = sign * f;
+        return 1;
     }
     if (!e || e->kind != IDB_SQL_E_INTEGER || !e->text)
         return 0;
@@ -79,6 +83,18 @@ static int term_integer(const idb_sql_expr *e, int *v)
     return 1;
 }
 
+/* SQLite's sqlite3ExprIsInteger for a LIMIT: an integer literal that fits in 32 bits, under unary
+ * minus, or a parameter (SQLite reprepares once an integer is bound to it). */
+static int limit_is_int(const idb_sql_bx *e)
+{
+    while (e->kind == IDB_SQL_BX_NEG)
+        e = e->a;
+    if (e->kind == IDB_SQL_BX_VARIABLE)
+        return 1;
+    return e->kind == IDB_SQL_BX_LITERAL && e->lit.type == IDB_SQL_INTEGER && e->lit.i >= -2147483647 &&
+           e->lit.i <= 2147483647;
+}
+
 int idb_cg_limit(idb_cg *g, const idb_sql_select *s, int end)
 {
     idb_sql_bx *lim = NULL, *off = NULL;
@@ -96,6 +112,8 @@ int idb_cg_limit(idb_cg *g, const idb_sql_select *s, int end)
     idb_cg_pop(g, &tmp);
     if (g->rc)
         return 0;
+    if (off || !limit_is_int(lim))
+        g->may_abort = 1; /* computeLimitRegisters: OP_MustBeInt, sqlite3MayAbort */
     rL = idb_cg_reg(g, 2);
     idb_cg_expr(g, lim, rL);
     idb_cg_op(g, IDB_OP_LimitPrep, rL, 0, 0);
@@ -371,7 +389,7 @@ void idb_cg_dest_put(idb_cg *g, const idb_cg_dest *d, int R, int n)
         if (d->affstr) { /* the rightmost arm decides it: patched once that is bound */
             idb_vop *a = idb_cg_at(g, idb_cg_op(g, IDB_OP_Affinity, t, 1, 0));
             a->p4.z = d->affstr;
-            a->p5 = 1;
+            a->p5 = 2; /* an IN set's key */
         }
         idb_cg_op(g, IDB_OP_Integer, 1, d->reg + 1, 0);
         idb_cg_op(g, IDB_OP_NotNull, t, ins, 0);
@@ -615,7 +633,10 @@ int idb_cg_select_arm(idb_cg *g, const idb_sql_select *s, idb_cg_dest *d, int ar
             return idb_cg_pop(g, &sc);
         if (ordered)
             o.sorter = -1;
-        for (int i = 0; i < o.n; i++)
+        /* EXISTS needs no values (selectInnerLoop's SRT_Exists): an error in the select list
+         * is never raised */
+        int values = d->kind != IDB_CG_DEST_EXISTS || o.distinct >= 0 || o.sorter >= 0;
+        for (int i = 0; values && i < o.n; i++)
             idb_cg_expr(g, sc.res[i], o.R + i);
         idb_cg_emit_row(g, &o, w.skip);
         idb_cg_where_end(g, &w);

@@ -76,6 +76,11 @@ typedef struct {
     int nusing;
     uint64_t dep;               /* LEFT: the FROM items its ON may reference (it and before) */
     int qualified;              /* REG: only a qualified name (new.x) reads it */
+    int noaff;                  /* REG: its columns have no affinity, SQLite's new.k = 0 being false for
+                                 * the text '0' in a TEXT column: 1 NEW / OLD (TK_TRIGGER; the rowid
+                                 * stays INTEGER), 2 excluded (the rowid too) */
+    int mat_body, mat_ret, mat_flag; /* ROWS: the subroutine that materializes it, its return register
+                                 * and its done flag (mat_body 0: made where the FROM is) */
 } idb_cg_src;
 
 /** (cursor, slot) -> register: a subquery's outer references, a GROUP BY's saved columns. */
@@ -139,6 +144,7 @@ typedef struct {
     const idb_sql_tabinfo *trig_ti; /* the table its trigger is on, NULL = the statement itself */
     int orconf;                 /* the firing statement's OR conflict (0 = each step's own) */
     int multi_write;            /* SQLite's isMultiWrite (a single-row INSERT leaves it 0) */
+    int may_abort;              /* SQLite's mayAbort where no op shows it (idb_cg_finish scans the rest) */
     /* labels: -1 - k is label k */
     int *labels;
     int nlabels, caplabels;
@@ -229,7 +235,8 @@ const char *idb_cg_str(idb_cg *g, const char *s, size_t n);
 void *idb_cg_alloc(idb_cg *g, size_t n);
 /** A constant value op (copied into the program). */
 void idb_cg_value(idb_cg *g, const idb_sql_value *v, int target);
-/** r[reg..reg+n) take affinities aff[0..n) (p5 1: as a comparison applies them). */
+/** r[reg..reg+n) take affinities aff[0..n) (compare 0: as a store, 1: as a comparison applies them, 2: as
+ * an IN set's key: IDB_OP_Affinity). */
 void idb_cg_affinity(idb_cg *g, int reg, int n, const uint8_t *aff, int compare);
 
 /** The resolver (idb_sql_resolve_fn) over g's scopes. */
@@ -310,6 +317,10 @@ int idb_cg_select(idb_cg *g, const idb_sql_select *s);
 int idb_cg_select_arm(idb_cg *g, const idb_sql_select *s, idb_cg_dest *d, int arm);
 /** One row in R[0..n) to d (the end of a select's row code). */
 void idb_cg_dest_put(idb_cg *g, const idb_cg_dest *d, int R, int n);
+/** One of v[0..n) holds a subquery (a multi-row VALUES that reads a table is made in full first). */
+int idb_cg_any_subquery(idb_sql_bx *const *v, int n);
+/** e holds a subquery (SQLite's EP_Subquery: operand order and the subquery's skip). */
+int idb_cg_has_subquery(const idb_sql_bx *e);
 /** LIMIT / OFFSET into r[rL], r[rL + 1] (0 = none); jumps to end when LIMIT is 0. */
 int idb_cg_limit(idb_cg *g, const idb_sql_select *s, int end);
 /** Bind the result list of s (expanding * and t.*) into the current scope's res / resnames. */

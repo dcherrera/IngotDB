@@ -11,6 +11,8 @@
 #   make SAN=1 test            AddressSanitizer + UndefinedBehaviorSanitizer
 #   make crash                 the long crash suites + 30 min of fuzzing (a scheduled job)
 #   make redproof              break the library one line at a time; each break must fail a test
+#   make difftest              the SQL engine against SQLite: corpora, oracles, fuzz smoke
+#   make difffuzz              DIFFFUZZ_SECONDS (30 min) of idb_sqlfuzz per schema (a scheduled job)
 #   make RUN="qemu-x86_64 -cpu Nehalem" test   run each test under a launcher (CI: no-AVX CPU)
 #   make clean                 remove build/
 #
@@ -680,9 +682,55 @@ difftest: $(DIFF_BIN) $(TABLE_ORACLE) $(VM_ORACLE) $(QUERY_ORACLE) $(CONS_ORACLE
 	$(MAKE) --no-print-directory cli-sqlite-test
 	$(MAKE) --no-print-directory compattest
 	$(MAKE) --no-print-directory cli-import-corpora
+	$(MAKE) --no-print-directory sqlfuzz-regress sqlfuzz-smoke
 
 -include $(DIFF_OBJ:.o=.d) $(B)/oracle/test_sql_table_oracle.d $(B)/oracle/test_sql_vm_oracle.d \
     $(B)/oracle/test_sql_query_oracle.d $(B)/oracle/test_sql_ddl_oracle.d $(B)/oracle/test_sql_view_oracle.d
+
+# ---- the SQL grammar fuzzer (spec v2 §26.4, docs/testing.md) ----
+# idb_sqlfuzz: random statements over a schema on the oracle and the engine (planner on and
+# off), TLP and NoREC on the engine, a minimizer for every difference. sqlfuzz-regress replays
+# the minimized findings (tests/diff/fuzz/regress/); sqlfuzz-smoke runs a few seconds per public
+# schema; difffuzz runs DIFFFUZZ_SECONDS (30 min) per schema: the public ones and FUZZ_SCHEMAS
+# (store schemas written by --write-schema from their private corpora).
+SQLFUZZ_SRC := fz_main.c fz_util.c fz_schema.c fz_gen.c fz_gen_stmt.c fz_run.c fz_min.c
+SQLFUZZ_OBJ := $(addprefix $(B)/sqlfuzz/,$(SQLFUZZ_SRC:.c=.o))
+SQLFUZZ_BIN := $(B)/idb_sqlfuzz
+SQLFUZZ_WORK := build/sqlfuzz/$(CONFIG)
+SQLFUZZ_SCHEMAS := $(sort $(wildcard tests/diff/fuzz/schemas/*.sql))
+FUZZ_SCHEMAS ?=
+# FUZZ_SEED (above) is shared with the parser fuzz
+DIFFFUZZ_SECONDS ?= 1800
+SQLFUZZ_SMOKE_CASES ?= 40
+
+.PHONY: sqlfuzz sqlfuzz-regress sqlfuzz-smoke difffuzz
+sqlfuzz: $(SQLFUZZ_BIN)
+
+$(B)/sqlfuzz/%.o: tests/diff/fuzz/%.c $(ORACLE_DIR)/sqlite3.c | submodule-check
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) $(IDB_WARN) $(CPPFLAGS_ALL) -Itests/diff -Itests/diff/fuzz -isystem $(ORACLE_DIR) -c -o $@ $<
+
+$(SQLFUZZ_BIN): $(SQLFUZZ_OBJ) $(B)/difftest/diff_util.o $(B)/difftest/diff_compare.o $(B)/difftest/diff_corpus.o \
+                $(B)/oracle/sqlite3.o $(LIB_IDB) $(LIB_ITS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+sqlfuzz-regress: $(SQLFUZZ_BIN)
+	@mkdir -p $(SQLFUZZ_WORK)
+	$(RUN) $(SQLFUZZ_BIN) --replay tests/diff/fuzz/regress/*.sql
+
+sqlfuzz-smoke: $(SQLFUZZ_BIN)
+	@mkdir -p $(SQLFUZZ_WORK)
+	@for s in $(SQLFUZZ_SCHEMAS); do \
+	    $(RUN) $(SQLFUZZ_BIN) --schema $$s --seed $(FUZZ_SEED) --cases $(SQLFUZZ_SMOKE_CASES) \
+	        --work $(SQLFUZZ_WORK)/work --out $(SQLFUZZ_WORK)/out || exit 1; done
+
+difffuzz: $(SQLFUZZ_BIN)
+	@mkdir -p $(SQLFUZZ_WORK)
+	@bad=0; for s in $(SQLFUZZ_SCHEMAS) $(FUZZ_SCHEMAS); do \
+	    $(RUN) $(SQLFUZZ_BIN) --schema $$s --seed $(FUZZ_SEED) --seconds $(DIFFFUZZ_SECONDS) \
+	        --work $(SQLFUZZ_WORK)/work --out $(SQLFUZZ_WORK)/out || bad=1; done; exit $$bad
+
+-include $(SQLFUZZ_OBJ:.o=.d)
 
 # ---- the ingotdb tool (docs/cli.md) ----
 # Plain build (in `all`): check, dump, stats, compact, snapshot. `make cli-sqlite` links the
