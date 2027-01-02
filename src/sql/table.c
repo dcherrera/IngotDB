@@ -652,13 +652,13 @@ int idb_sql_schema_rows(const idb_txn *t, idb_sql_schema_cb cb, void *arg)
                     best = tab->idx[x].id, best_t = tab, best_x = &tab->idx[x];
             }
         }
-        for (int i = 0; i < s->nobjs; i++) { /* triggers */
+        for (int i = 0; i < s->nobjs; i++) { /* triggers and views */
             if (s->objs[i].id > last && s->objs[i].id < best)
                 best = s->objs[i].id, best_o = &s->objs[i];
         }
         if (best_o && best == best_o->id) {
             last = best;
-            rc = cb(arg, "trigger", best_o->name, best_o->tbl, best_o->sql);
+            rc = cb(arg, best_o->type == IDB_SOBJ_VIEW ? "view" : "trigger", best_o->name, best_o->tbl, best_o->sql);
             if (rc)
                 return rc;
             continue;

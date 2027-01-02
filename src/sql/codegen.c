@@ -20,6 +20,7 @@
 #include "sql/affinity.h"
 #include "sql/features.h"
 #include "sql/table.h"
+#include "sql/view.h"
 
 #define BUILT_PHASE 17
 
@@ -405,6 +406,42 @@ int idb_cg_resolve(void *user, const idb_sql_expr *id, int *slot, int *aff, int 
     return 0;
 }
 
+typedef struct {
+    const idb_cg *g;
+    int local, outer;
+} agg_refs;
+
+static void agg_col(void *user, int cur, int slot)
+{
+    agg_refs *r = user;
+
+    (void)slot;
+    if (idb_cg_src_index(r->g, cur) >= 0)
+        r->local = 1;
+    else
+        r->outer = 1;
+}
+
+/* 1 when e holds an aggregate that reads only outer queries' columns: SQLite gives it to the
+ * outer query (resolve.c, sqlite3ReferencesSrcList), which is not built. */
+static int outer_agg(const idb_cg *g, const idb_sql_bx *e)
+{
+    if (!e || e->kind == IDB_SQL_BX_COLUMN)
+        return 0;
+    if (e->kind == IDB_SQL_BX_AGG) {
+        agg_refs r = {g, 0, 0};
+        idb_cg_walk_columns(e, 1, agg_col, &r);
+        return r.outer && !r.local;
+    }
+    if (outer_agg(g, e->a) || outer_agg(g, e->b) || (e->c != e && outer_agg(g, e->c)))
+        return 1;
+    for (int i = 0; i < e->nargs; i++) {
+        if (outer_agg(g, e->args[i]))
+            return 1;
+    }
+    return 0;
+}
+
 int idb_cg_bind(idb_cg *g, const idb_sql_expr *e, int allow_agg, idb_sql_bx **out)
 {
     idb_sql_binder *b = &g->sc->b;
@@ -419,6 +456,8 @@ int idb_cg_bind(idb_cg *g, const idb_sql_expr *e, int allow_agg, idb_sql_bx **ou
         return g->rc;
     if (rc)
         return idb_cg_error(g, rc, b->err.offset, "%s", b->msg[0] ? b->msg : b->err.msg ? b->err.msg : "error");
+    if (allow_agg && g->sc->outer && outer_agg(g, *out))
+        return idb_cg_error(g, IDB_SQL_ERROR, -1, "unsupported: an aggregate of an outer query's columns");
     return 0;
 }
 
@@ -437,10 +476,13 @@ int idb_cg_load_table(idb_cg *g, const idb_sql_name *schema, const idb_sql_name 
     if (idb_sql_ieq(name->z, "sqlite_schema") || idb_sql_ieq(name->z, "sqlite_master") ||
         idb_sql_ieq(name->z, "sqlite_sequence"))
         return idb_cg_error(g, IDB_SQL_ERROR, -1, "unsupported: %s", name->z);
+    if (writing && idb_cg_view_write(g, schema, name))
+        return g->rc;
     rc = idb_sql_tabinfo_load(g->txn, &g->p->arena, name->z, ti);
     if (rc == IDB_ENOTFOUND || rc == IDB_EARG) {
-        if (schema && schema->z)
-            return idb_cg_error(g, IDB_SQL_ERROR, -1, "no such table: %s.%s", schema->z, name->z);
+        if ((schema && schema->z) || g->in_view) /* a view's tables are fixed to main (sqlite3FixSrcList) */
+            return idb_cg_error(g, IDB_SQL_ERROR, -1, "no such table: %s.%s", schema && schema->z ? schema->z : "main",
+                                name->z);
         return idb_cg_error(g, IDB_SQL_ERROR, -1, "no such table: %s", name->z);
     }
     if (rc == IDB_ENOMEM)
@@ -498,7 +540,7 @@ int idb_cg_table(idb_cg *g, const idb_sql_name *schema, const idb_sql_name *name
 
 typedef struct {
     const char *name;
-    int kind; /* 1 table, 2 index */
+    int kind; /* 1 table, 2 index, 3 view */
 } obj_find;
 
 static int find_obj(void *arg, const char *type, const char *name, const char *tbl, const char *sql)
@@ -509,12 +551,13 @@ static int find_obj(void *arg, const char *type, const char *name, const char *t
     (void)sql;
     if (strcmp(type, "trigger") == 0 || !idb_sql_ieq(name, f->name))
         return 0; /* triggers have names of their own */
-    f->kind = strcmp(type, "table") == 0 ? 1 : 2;
+    f->kind = strcmp(type, "table") == 0 ? 1 : strcmp(type, "view") == 0 ? 3 : 2;
     return 1;
 }
 
 /* SQLite settles a CREATE of a name already taken while it parses: IF NOT EXISTS compiles to
- * nothing (no write lock taken), else prepare fails. */
+ * nothing (no write lock taken), else prepare fails. A CREATE INDEX named as a table or view
+ * fails either way (sqlite3CreateIndex looks for a table of the name first). */
 static int ddl_exists(idb_cg *g, const idb_sql_stmt *s)
 {
     int vtab = s->kind == IDB_SQL_STMT_CREATE_VTAB, table = vtab || s->kind == IDB_SQL_STMT_CREATE_TABLE;
@@ -531,13 +574,14 @@ static int ddl_exists(idb_cg *g, const idb_sql_stmt *s)
     idb_sql_schema_rows(g->txn, find_obj, &f);
     if (!f.kind)
         return 0;
-    if (ine) {
+    if (ine && (table ? f.kind != 2 : f.kind == 2)) {
         idb_cg_op(g, IDB_OP_Halt, 0, 0, 0);
         return 1;
     }
-    if (table)
-        idb_cg_error(g, IDB_SQL_ERROR, -1, f.kind == 1 ? "table %s already exists" : "there is already an index named %s",
-                     name);
+    if (table && f.kind == 2)
+        idb_cg_error(g, IDB_SQL_ERROR, -1, "there is already an index named %s", name);
+    else if (table)
+        idb_cg_error(g, IDB_SQL_ERROR, -1, "%s %s already exists", f.kind == 3 ? "view" : "table", name);
     else
         idb_cg_error(g, IDB_SQL_ERROR, -1, f.kind == 2 ? "index %s already exists" : "there is already a table named %s",
                      name);
@@ -551,7 +595,10 @@ static int compile_ddl(idb_cg *g, const idb_sql_parsed *parsed)
 
     if (s->kind == IDB_SQL_STMT_CREATE_INDEX) { /* sqlite3CreateIndex: the table first, IF NOT EXISTS or not */
         const idb_sql_create_index *ci = &s->u.create_index;
-        if ((!ci->schema.z || idb_sql_ieq(ci->schema.z, "main")) && !idb_sql_table_name(g->txn, ci->table.z))
+        int main_db = !ci->schema.z || idb_sql_ieq(ci->schema.z, "main");
+        if (main_db && idb_sql_view_name(g->txn, ci->table.z))
+            return idb_cg_error(g, IDB_SQL_ERROR, -1, "views may not be indexed");
+        if (main_db && !idb_sql_table_name(g->txn, ci->table.z))
             return idb_cg_error(g, IDB_SQL_ERROR, -1, "no such table: main.%s", ci->table.z);
     }
     if (ddl_exists(g, s))
@@ -577,13 +624,15 @@ static int compile_savepoint(idb_cg *g, const idb_sql_stmt *s)
     return g->rc;
 }
 
-/* INSTEAD OF: with no views, its target is a table or nothing, which SQLite refuses with its own
- * messages (trigger.c gives them). */
-static void built_parts(const idb_sql_stmt *s, idb_sql_features *used)
+/* INSTEAD OF on a table or nothing: SQLite refuses it with its own messages (trigger.c gives
+ * them); on a view it stays unsupported (not catalogued). */
+static void built_parts(const idb_txn *t, const idb_sql_stmt *s, idb_sql_features *used)
 {
     int f = -1;
 
-    if (s->kind == IDB_SQL_STMT_CREATE_TRIGGER && s->u.create_trigger.time == IDB_SQL_TRIG_INSTEAD_OF)
+    if (s->kind == IDB_SQL_STMT_CREATE_TRIGGER && s->u.create_trigger.time == IDB_SQL_TRIG_INSTEAD_OF &&
+        !((!s->u.create_trigger.table_schema.z || idb_sql_ieq(s->u.create_trigger.table_schema.z, "main")) &&
+          idb_sql_view_name(t, s->u.create_trigger.table.z)))
         f = IDB_SQL_FEAT_DDL_TRIGGER_INSTEAD_OF;
     if (f >= 0)
         used->bits[f / 64] &= ~((uint64_t)1 << (f % 64));
@@ -628,7 +677,7 @@ int idb_sql_compile(idb_txn *t, const idb_sql_parsed *parsed, unsigned flags, id
         if (s->kind == IDB_SQL_STMT_INSERT && idb_sql_features_has(&used, IDB_SQL_FEAT_DML_OR_CONFLICT) &&
             idb_cg_fts_target(&g, &s->u.insert.target.schema, &s->u.insert.target.table))
             used.bits[IDB_SQL_FEAT_DML_OR_CONFLICT / 64] &= ~((uint64_t)1 << (IDB_SQL_FEAT_DML_OR_CONFLICT % 64));
-        built_parts(s, &used);
+        built_parts(t, s, &used);
         f = first_unsupported(&used);
         if (f >= 0) {
             char m[200];
@@ -672,7 +721,7 @@ int idb_sql_compile(idb_txn *t, const idb_sql_parsed *parsed, unsigned flags, id
                 idb_cg_pragma(&g, s);
                 break;
             case IDB_SQL_STMT_CREATE_VIEW:
-                idb_cg_error(&g, IDB_SQL_ERROR, -1, "unsupported: CREATE VIEW");
+                idb_cg_create_view(&g, parsed);
                 break;
             case IDB_SQL_STMT_ROLLBACK: /* ROLLBACK, or ROLLBACK TO a savepoint */
                 if (!s->u.txn.savepoint.z)

@@ -469,7 +469,7 @@ int idb_schema_add_obj(idb_schema *s, int type, const char *name, const char *tb
 {
     idb_sobj *n, o = {0};
 
-    if (type != IDB_SOBJ_TRIGGER || !name || !*name || !tbl || !*tbl || !sql || !*sql)
+    if ((type != IDB_SOBJ_TRIGGER && type != IDB_SOBJ_VIEW) || !name || !*name || !tbl || !*tbl || !sql || !*sql)
         return IDB_EARG;
     for (int i = 0; i < s->nobjs; i++) {
         if (s->objs[i].type == type && strcmp(s->objs[i].name, name) == 0)
@@ -766,7 +766,7 @@ static int check_ids(const idb_schema *s)
         const idb_sobj *o = &s->objs[i];
         const idb_sidx *ix = NULL;
 
-        if (o->id == 0 || o->id >= s->next_obj_id || o->type != IDB_SOBJ_TRIGGER ||
+        if (o->id == 0 || o->id >= s->next_obj_id || (o->type != IDB_SOBJ_TRIGGER && o->type != IDB_SOBJ_VIEW) ||
             idb_schema_owner(s, o->id, &ix))
             return IDB_ECORRUPT;
         for (int j = 0; j < i; j++) {

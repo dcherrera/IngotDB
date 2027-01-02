@@ -29,6 +29,7 @@
 #include "sql/table.h"
 #include "sql/trigger.h"
 #include "sql/value_ops.h"
+#include "sql/view.h"
 
 static const char *const opnames[] = {
 #define X(name, what) #name,
@@ -840,6 +841,8 @@ int idb_vm_step(idb_vm *vm)
                     : o->p1 == 5 ? idb_sql_trigger_drop(vm->txn, o->p4.z, o->p2, vm->errmsg, sizeof vm->errmsg)
                     : o->p1 == 6 ? idb_sql_table_drop(vm->txn, o->p4.z, vm->errmsg, sizeof vm->errmsg)
                     : o->p1 == 7 ? idb_sql_index_drop(vm->txn, o->p4.z, vm->errmsg, sizeof vm->errmsg)
+                    : o->p1 == 8 ? idb_sql_view_create(vm->txn, o->p4.z, vm->errmsg, sizeof vm->errmsg)
+                    : o->p1 == 9 ? idb_sql_view_drop(vm->txn, o->p4.z, vm->errmsg, sizeof vm->errmsg)
                                  : idb_sql_index_create(vm->txn, o->p4.z, vm->errmsg, sizeof vm->errmsg);
             if (r == IDB_EEXIST && strncmp(vm->errmsg, "UNIQUE", 6) == 0)
                 rc = vm->rc = IDB_VM_CONSTRAINT, vm->ext = 2067;

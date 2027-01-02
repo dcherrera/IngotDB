@@ -23,6 +23,7 @@
 #include "sql/affinity.h"
 #include "sql/codegen.h"
 #include "sql/table.h"
+#include "sql/view.h"
 
 /* ---- shared ---- */
 
@@ -94,7 +95,12 @@ static int drop_table(idb_cg *g, const idb_sql_drop *d)
     f = find_table(g, &d->schema, &d->name, &ti);
     if (f < 0)
         return g->rc;
-    if (f == 0) { /* there are no views: DROP VIEW finds nothing but tables */
+    if (f == 0) {
+        const char *v = d->schema.z && !idb_sql_ieq(d->schema.z, "main") ? NULL : idb_sql_view_name(g->txn, d->name.z);
+        if (v && !view)
+            return idb_cg_error(g, IDB_SQL_ERROR, -1, "use DROP VIEW to delete view %s", v);
+        if (v)
+            return idb_cg_drop_view(g, v);
         if (!d->if_exists)
             no_such(g, view ? "view" : "table", &d->schema, &d->name);
         idb_cg_op(g, IDB_OP_Halt, 0, 0, 0);
@@ -331,6 +337,8 @@ int idb_cg_alter(idb_cg *g, const idb_sql_parsed *parsed)
         return idb_cg_error(g, IDB_SQL_ERROR, -1, "table %s may not be altered", sys);
     if (a->schema.z && !idb_sql_ieq(a->schema.z, "main"))
         return no_such(g, "table", &a->schema, &a->table);
+    if (idb_sql_view_name(g->txn, a->table.z))
+        return idb_cg_error(g, IDB_SQL_ERROR, -1, "Cannot add a column to a view");
     if (idb_cg_table(g, &a->schema, &a->table, NULL, 0)) /* "no such table: x" */
         return g->rc;
     ti = &g->ti;

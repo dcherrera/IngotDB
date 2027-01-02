@@ -67,6 +67,7 @@ typedef struct {
     int ncols;                  /* declared columns (ROWS: result columns) */
     const char **colnames;      /* ROWS */
     uint8_t *colaff;            /* ROWS: each column's affinity */
+    const uint8_t *mixed;       /* ROWS: 1 where a pushed-down term would meet another affinity */
     int reg;                    /* ROWS: the current row (ncols registers) */
     uint32_t join;              /* IDB_SQL_JOIN_* joining it to the item before */
     const idb_sql_expr *on;
@@ -149,8 +150,15 @@ typedef struct {
         int nres;
     } *bound;
     int nbound, capbound;
-    const void *busy[64];       /* CTEs being compiled (a reference to one is circular) */
+    const void *busy[64];       /* CTEs and views being compiled (a reference to one is circular) */
     int nbusy;
+    int in_view;                /* compiling a view's body: its tables are "main.x" in errors */
+    /* ROWS items with columns a pushed-down term would read with another affinity (codegen_from.c) */
+    struct idb_cg_mixmap {
+        int cur, n;
+        const uint8_t *mixed;
+    } *mixmap;
+    int nmixmap, capmixmap;
     /* the first error */
     int rc;
     int off;
@@ -310,12 +318,21 @@ int idb_cg_bind_results(idb_cg *g, const idb_sql_list *list);
 /* codegen_from.c */
 /** The current scope's FROM items for from (tables, subqueries and CTEs materialized here). */
 int idb_cg_from(idb_cg *g, const idb_sql_src *from);
+/** SQLite copies a WHERE (on_item < 0) or ON term that reads one compound FROM item, and no outer
+ *  query, into each of its arms (pushDownWhereTerms), where the arms' own affinities apply: a term
+ *  reading a column whose arms differ in affinity is refused ("unsupported: ..."), not answered
+ *  with the compound's. Returns g->rc. */
+int idb_cg_pushdown_check(idb_cg *g, const idb_sql_bx *e, int on_item);
+/** SQLite expands a compound's FROM items before it compiles any arm, rightmost arm first: the
+ *  first missing table that walk meets is the error ("no such table: x"; in a view "main.x").
+ *  Returns g->rc (0 for a plain SELECT). */
+int idb_cg_compound_names(idb_cg *g, const idb_sql_select *s);
 /** Bind every ON / USING of the current scope's FROM items. */
 int idb_cg_bind_joins(idb_cg *g);
-/** Materialize a subquery or CTE into a new ROWS item named name (columns named by cols when
- *  given). */
+/** Materialize a subquery, CTE or view (view: its body sees no outer scope or CTE) into a new
+ *  ROWS item named name (columns named by cols when given). */
 idb_cg_src *idb_cg_rows_src(idb_cg *g, const idb_sql_select *sel, const char *name,
-                            const idb_sql_name *cols, int ncols);
+                            const idb_sql_name *cols, int ncols, int view);
 
 /* codegen_subq.c */
 /** The binder's subquery hook (idb_sql_subquery_fn). */
@@ -573,5 +590,17 @@ int idb_cg_pragma_built(const idb_sql_pragma *pr);
 int idb_cg_system_src(idb_cg *g, const idb_sql_src_item *it, const char *alias, idb_cg_src **out);
 /** DEFAULT-value helpers shared with CREATE: SQLite's sqlite3ValueFromExpr can make a value. */
 int idb_cg_value_expr(const idb_sql_expr *e);
+
+/* codegen_view.c */
+/** CREATE VIEW: SQLite's checks at prepare, then the schema change (IF NOT EXISTS on a taken name:
+ *  nothing). */
+int idb_cg_create_view(idb_cg *g, const idb_sql_parsed *parsed);
+/** DROP VIEW of the view stored as stored. */
+int idb_cg_drop_view(idb_cg *g, const char *stored);
+/** A view in FROM: a ROWS source made from its stored text (1, or 1 with g->rc set), or not a
+ *  view (0). */
+int idb_cg_view_src(idb_cg *g, const idb_sql_src_item *it, const char *alias, idb_cg_src **out);
+/** A write to name: "cannot modify x because it is a view" when it is a view (g->rc), else 0. */
+int idb_cg_view_write(idb_cg *g, const idb_sql_name *schema, const idb_sql_name *name);
 
 #endif /* IDB_SQL_CODEGEN_H */

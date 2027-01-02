@@ -141,13 +141,22 @@ static void test_refused(void)
 {
     char db2[800], st2[800];
 
-    snprintf(db2, sizeof db2, "%s/view.db", BASE);
-    snprintf(st2, sizeof st2, "%s/view.idb", BASE);
-    exec(db2, "CREATE TABLE t(a); INSERT INTO t VALUES (1); CREATE VIEW v AS SELECT a FROM t;");
+    snprintf(db2, sizeof db2, "%s/norowid.db", BASE);
+    snprintf(st2, sizeof st2, "%s/norowid.idb", BASE);
+    exec(db2, "CREATE TABLE t(a); INSERT INTO t VALUES (1); CREATE TABLE w(a PRIMARY KEY) WITHOUT ROWID;");
     CHECK_EQ_INT(import(db2, st2), 1);
-    CHECK(strstr(OUT, "view v: unsupported: CREATE VIEW") != NULL);
+    CHECK(strstr(OUT, "table w: unsupported: WITHOUT ROWID") != NULL);
     CHECK_EQ_INT(run(5, (const char *[]){"ingotdb", "sql", st2, "--tsv", "SELECT count(*) FROM t"}), 1);
     CHECK(strstr(OUT, "no such table: t") != NULL); /* nothing was imported */
+
+    /* A view comes over as its text (a trailing comment kept, as SQLite keeps it) and reads. */
+    snprintf(db2, sizeof db2, "%s/view.db", BASE);
+    snprintf(st2, sizeof st2, "%s/view.idb", BASE);
+    exec(db2, "CREATE TABLE t(a); INSERT INTO t VALUES (1), (2); CREATE VIEW v AS SELECT a * 2 AS d FROM t -- x\n;");
+    CHECK_EQ_INT(import(db2, st2), 0);
+    CHECK_EQ_INT(run(5, (const char *[]){"ingotdb", "sql", st2, "--tsv", "SELECT * FROM v ORDER BY d"}), 0);
+    CHECK(strcmp(OUT, "d\n2\n4\n") == 0);
+    CHECK_EQ_INT(run(5, (const char *[]){"ingotdb", "verify-against-sqlite", "--schema", db2, st2}), 0);
 
     snprintf(db2, sizeof db2, "%s/fts.db", BASE);
     snprintf(st2, sizeof st2, "%s/fts.idb", BASE);

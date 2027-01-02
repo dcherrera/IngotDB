@@ -368,9 +368,9 @@ Statements run on a register VM (spec v2 §23.4, Phase 14b; multi-table queries 
   `BEGIN [DEFERRED | IMMEDIATE | EXCLUSIVE]`, `COMMIT` / `END`, `ROLLBACK`, `SAVEPOINT` / `RELEASE` / `ROLLBACK TO`, and the
   pragmas `journal_mode`, `synchronous`, `foreign_keys`, `user_version`, `busy_timeout`, `table_info` (Phase 17, below).
 - Refused (`unsupported: ...`, their phases in `src/sql/features.def`): `RIGHT` / `FULL` / `NATURAL` joins, `INTERSECT` /
-  `EXCEPT`, recursive CTEs, other table-valued functions, views (`CREATE VIEW`; a stored view object is still to come),
-  `RETURNING`, `ALTER TABLE RENAME` / `DROP COLUMN` (Phase 28), the other pragmas SQLite knows (`unsupported: PRAGMA x`; a
-  name SQLite does not know does nothing, as there), `sqlite_sequence`, `DEFERRABLE` foreign keys, TEMP triggers.
+  `EXCEPT`, recursive CTEs, other table-valued functions, TEMP views, INSTEAD OF triggers, `RETURNING`, `ALTER TABLE
+  RENAME` / `DROP COLUMN` (Phase 28), the other pragmas SQLite knows (`unsupported: PRAGMA x`; a name SQLite does not
+  know does nothing, as there), `sqlite_sequence`, `DEFERRABLE` foreign keys, TEMP triggers.
 
 ### Programs
 
@@ -427,7 +427,9 @@ op for op where it shows: `codegen_cons.c`, `codegen_upsert.c`, `codegen_fk.c`, 
   gets the frame's rows. `RAISE()` outside a trigger: `RAISE() may only be used within a trigger-program`.
   `CREATE TRIGGER` checks and messages follow SQLite's BeginTrigger (`trigger t already exists`, `no such table: main.x`,
   `cannot create trigger on system table`, `object name reserved for internal use: ...`); the text is stored as SQLite
-  stores it (`CREATE TRIGGER ` + the statement from the name to `END`). INSTEAD OF needs a view (none yet).
+  stores it (`CREATE TRIGGER ` + the statement from the name to `END`). INSTEAD OF is refused (not catalogued); on a
+  table it is SQLite's `cannot create INSTEAD OF trigger on table: x`; BEFORE / AFTER on a view is `cannot create AFTER
+  trigger on view: v`.
 - `idb_sql_conn_set_triggers(c, 0)` turns triggers off (SQLITE_DBCONFIG_ENABLE_TRIGGER; foreign key actions still run).
 - **CREATE TABLE** refuses what SQLite refuses while it parses: a CHECK naming a missing column, aggregates, subqueries
   (`subqueries prohibited in CHECK constraints`) or parameters in a CHECK, foreign key column count errors.
@@ -467,12 +469,24 @@ op for op where it shows: `codegen_cons.c`, `codegen_upsert.c`, `codegen_fk.c`, 
   back through registers for every outer row. Their columns are named as SQLite names them (AS name, column name, the
   expression's text; repeats get `:N`; a CTE's column list wins) and take sqlite3SubqueryColumnTypes' affinities. Each
   reference to a CTE materializes it again; a CTE that reaches itself is `circular reference: x`.
+- **Views** (`src/sql/view.c`, `codegen_view.c`) are schema objects (format 2, type 2) holding SQLite's stored text
+  (`CREATE VIEW ` + the statement from the name to its `;` or end, comments kept, trailing space dropped). The SELECT is
+  not checked at CREATE (only parameters: `parameters are not allowed in views`); a view over a missing table or column
+  fails where it is read. In FROM a view is its text parsed again and materialized like a FROM subquery, named by the
+  view and its column list (`expected N columns for 'v' but got M`), its body seeing nothing of the statement that reads
+  it (no outer columns, no CTEs); its tables are `main.x` in errors; `view v is circularly defined`. Writes (`cannot
+  modify v because it is a view`, after the body's own errors), indexes, BEFORE / AFTER triggers, ADD COLUMN and the
+  DROP TABLE / DROP VIEW cross cases give SQLite's messages. A name is one table, view or index: `IF NOT EXISTS` skips
+  only a clash of its own kind (a CREATE INDEX named as a table or view fails either way).
 - **GROUP BY** sorts the rows by the group terms (stable: a group's rows keep the loop order), then steps each group's
   aggregates; group keys compare as `IS` with no affinity (NULLs group together, 1 and 1.0 are one group). `GROUP BY 2` is
   result column 2; aliases are visible in `GROUP BY` / `HAVING`. Bare columns: SQLite's updateAccumulator rule per group.
+  A GROUP BY term holding an aggregate, or exactly an aggregate's alias, is `aggregate functions are not allowed in the
+  GROUP BY clause`; an aggregate's alias inside a larger term is `misuse of aggregate: f()` (SQLite copies it in).
 - **UNION** collects its left side and its arm in a sorter keyed by every column and reads it back in key order, one row per
   run of equal rows (the last put, as an index insert of an equal key replaces it); `UNION ALL` concatenates. A compound's
-  `ORDER BY` names a column number, an AS name of any arm, or the leftmost arm's column name.
+  `ORDER BY` names a column number, an AS name of any arm, or the leftmost arm's column name. Before any arm is compiled, the
+  arms' FROM items are checked rightmost arm first (SQLite's expansion order), so a missing table is the one SQLite names.
 - **INSERT ... SELECT** runs the SELECT into a sorter first, then inserts the rows in order (SQLite uses a temp table when
   the SELECT reads the target; the rows are the same).
 - `idb_sql_explain` prints one plan line per loop (`SCAN t`, `SEARCH t USING INDEX i (a=?)`, `... REVERSE`) and the
@@ -489,9 +503,10 @@ op for op where it shows: `codegen_cons.c`, `codegen_upsert.c`, `codegen_fk.c`, 
 
 - `DROP TABLE` takes the table's indexes and triggers with it (an fts5 table its shadow tables); with `foreign_keys` on and
   the table a parent, an implicit `DELETE FROM` runs first (its triggers off, foreign key actions on), as SQLite's
-  sqlite3FkDropTable. `DROP INDEX` refuses a constraint's index. `DROP VIEW` finds only tables (there are no views): `use
-  DROP TABLE to delete table x`. `sqlite_schema` / `sqlite_master` / `sqlite_sequence` may not be dropped or altered; a DROP
-  while another statement of the connection runs is `database table is locked` (SQLITE_LOCKED, OP_Destroy's rule).
+  sqlite3FkDropTable. `DROP INDEX` refuses a constraint's index. `DROP VIEW` on a table
+  is `use DROP TABLE to delete table x`, `DROP TABLE` on a view `use DROP VIEW to delete view v`. `sqlite_schema` /
+  `sqlite_master` / `sqlite_sequence` may not be dropped or altered; a DROP while another statement of the connection runs
+  is `database table is locked` (SQLITE_LOCKED, OP_Destroy's rule).
 - Storage: a dropped table's or index's rows stay under an id no object owns (ids are never reused). The dropping commit
   leaves out the frames it wrote for them, a seal writes them as tombstones and leaves their counters out of the manifest,
   compaction drops them (`idb_schema_dropped`).
@@ -539,6 +554,16 @@ op for op where it shows: `codegen_cons.c`, `codegen_upsert.c`, `codegen_fk.c`, 
 
 ### Known differences (documented, spec v2 §22.6-§22.7)
 
+- Refused (`unsupported: ...`) where SQLite answers, since SQLite's answer there depends on its plan or is not built (Phase
+  15, `test_sql_view_oracle` checks each message):
+  - a WHERE or inner `ON` term that SQLite would copy into the arms of a compound FROM item (a subquery, CTE or view
+    over `UNION [ALL]`, no LIMIT; not the right side of a LEFT JOIN for WHERE) and that compares a column whose arms
+    differ in affinity, directly or through a plain view over it: SQLite's push-down applies each arm's affinity there,
+    the compound's blended one elsewhere. `IS NULL` and function arguments are not refused.
+  - an aggregate inside a subquery that reads only outer queries' columns (SQLite makes it the outer query's).
+  - `INSTEAD OF` triggers, `table_info` of a view, TEMP views.
+- A statement with missing tables or columns in several places: for compounds the rightmost arm's missing table is named,
+  as SQLite; a column error in two arms, or a FROM subquery's error before a later outer table's, can name another one.
 - At rowid `INT64_MAX` IngotDB returns `SQLITE_FULL` where SQLite tries random rowids.
 - Phase 17 (each one proven by `test_sql_ddl_oracle`'s known-differences step):
   - `sqlite_schema` has no `sqlite_sequence` row and `rootpage` is 0.
@@ -593,6 +618,12 @@ op for op where it shows: `codegen_cons.c`, `codegen_upsert.c`, `codegen_fk.c`, 
   rows, codes, messages, `changes()`, `last_insert_rowid()`, autocommit and the transaction state (none / read / write)
   after every statement, and every committed table, `sqlite_schema` and `user_version` after each. `make ddl-redproof`
   holds 36 mutants; each fails it or `test_sql_schema`.
+- `test_sql_view_oracle` (`make difftest`): scripted view cases (every CREATE / DROP and error above, reads, column names,
+  nesting, writes / indexes / triggers / ALTER, transactions, other connections, held statements, reopen; compared
+  strictly until a second connection is used), the refusals with their messages, and 40 rounds of random views (filters,
+  UNION ALL, joins, GROUP BY, DISTINCT, column lists, a view over a view, correlated subqueries, LIMIT) read 100 ways
+  per round with writes and views made again between: rows, messages, column names, `changes()`; every SELECT again
+  planner-off. `make view-redproof` holds 27 mutants; each fails it or `test_cli_schema`.
 - `test_sql_query_oracle` (`make difftest`): three random tables, random multi-table queries (joins, subqueries, FROM
   subqueries, CTEs, GROUP BY / HAVING, UNION, INSERT ... SELECT, UPDATE / DELETE with subqueries) on SQLite and IngotDB:
   rows, codes, messages, `changes()`, table states; every SELECT again with the planner off.

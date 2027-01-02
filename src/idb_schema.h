@@ -6,7 +6,7 @@
  *        schema record the log (and later the manifest) carries.
  *
  * @status Complete: tables, idb_column_add, secondary index definitions (created by
- *         idb_index_create, maintained by idb_index.c), objects (triggers; record format 2).
+ *         idb_index_create, maintained by idb_index.c), objects (triggers, views; record format 2).
  * @issues None
  * @todo None
  *
@@ -64,14 +64,15 @@ typedef struct {
     char *sql;         /* IDB_TABLE_SQL: the CREATE TABLE text, else NULL */
 } idb_stable;
 
-enum { IDB_SOBJ_TRIGGER = 1 };
+enum { IDB_SOBJ_TRIGGER = 1, IDB_SOBJ_VIEW = 2 };
 
-/** A SQL schema object that owns no rows (a trigger): its CREATE text as SQLite stores it. */
+/** A SQL schema object that owns no rows (a trigger or a view): its CREATE text as SQLite stores
+ *  it. A view's tbl is its own name, as SQLite's tbl_name. */
 typedef struct {
     uint64_t id;       /* from the shared id space (creation order among tables and indexes) */
     int type;          /* IDB_SOBJ_* */
     char *name;
-    char *tbl;         /* the table it belongs to, as its CREATE text names it */
+    char *tbl;         /* the table it belongs to, as its CREATE text names it (a view: itself) */
     char *sql;
 } idb_sobj;
 
@@ -82,7 +83,7 @@ typedef struct idb_schema {
     uint64_t next_obj_id;  /* the id the next table or index gets */
     int ntables;
     idb_stable *tables;
-    int nobjs;             /* triggers, in creation order */
+    int nobjs;             /* triggers and views, in creation order */
     idb_sobj *objs;
     int32_t user_version;  /* PRAGMA user_version (0 = none: the record stays format 1 or 2) */
     struct idb_schema *older; /* the schema this one replaced (freed together at close) */

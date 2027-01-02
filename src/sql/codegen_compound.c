@@ -175,6 +175,8 @@ int idb_cg_compound(idb_cg *g, const idb_sql_select *s, idb_cg_dest *d)
         hd.ncols = d->ncols;
         to = &hd;
     }
+    if (idb_cg_compound_names(g, s)) /* a missing table of the rightmost arm is the one named */
+        return idb_cg_pop(g, &sc);
     if (run(g, &c, s, to))
         return idb_cg_pop(g, &sc);
     if (to != d)

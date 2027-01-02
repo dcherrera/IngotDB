@@ -131,7 +131,7 @@ index  = uvarint id ‖ str name ‖ u8 unique ‖ uvarint ncols ‖ uvarint col
 sql    = str table_text ‖ str index_text*     only when flags has IDB_TABLE_SQL; one index_text per index, "" = none
 objects = uvarint nobjs ‖ object*             format 2 (nobjs >= 1) and 3 (nobjs may be 0)
 user_version = u32 (not 0)                   only in format 3
-object = uvarint id ‖ u8 type (1 = trigger) ‖ str name ‖ str table ‖ str sql
+object = uvarint id ‖ u8 type (1 = trigger, 2 = view) ‖ str name ‖ str table ‖ str sql
 str    = uvarint length ‖ bytes (names: 1-255 bytes, no NUL)
 ```
 
@@ -141,7 +141,8 @@ the current one. A write transaction writes at most one schema record, whatever 
 snapshot's + 1).
 
 Objects (Phase 16) are the schema's non-table entries, kept in creation order: a trigger's `sql` is its CREATE TRIGGER text as
-SQLite stores it, `table` the table it is on (its name as written). A record is format 2 only when it has objects, so a store
+SQLite stores it, `table` the table it is on (its name as written). A view (Phase 15) is type 2: `sql` its CREATE VIEW text as
+SQLite stores it, `table` its own name. A record is format 2 only when it has objects, so a store
 without triggers writes format 1, byte for byte as before; a reader takes both. Decode fails (`IDB_ECORRUPT`) on an unknown
 type, an id of 0, at or above `next_obj_id` or already used, two triggers of one name, format 2 with no objects, or bytes left
 over.
