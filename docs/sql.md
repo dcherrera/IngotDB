@@ -587,6 +587,16 @@ op for op where it shows: `codegen_cons.c`, `codegen_upsert.c`, `codegen_fk.c`, 
   without `ORDER BY`, `group_concat()`'s order, which of equal values `DISTINCT` / `min()` / `max()` keep (1 or 1.0), first-row
   bare columns, `sum()` integer overflow, and which row fails first can differ: the order is the plan's (§22.7). The
   harness reports these as order-dependent; the store's code adds `ORDER BY` where it matters.
+- Phase 20 (`idb_sqlfuzz` counts each, docs/testing.md):
+  - A value that raises an error (malformed JSON, an integer overflow, an fts5 query that does not parse) raises it only
+    where the plan evaluates it. SQLite folds some expressions at parse time (`x > NULL`, `NULL % x`), drives an `IN`
+    from its subquery, and orders rows by its plan; which row fails first is the plan's too. IngotDB now skips what
+    SQLite never evaluates: an EXISTS's values, a FROM subquery its loops never reach, a WHERE term with a subquery in a
+    loop that never runs, the other side of `x AND 0`.
+  - `last_insert_rowid()` after a statement that failed: SQLite may have inserted a row before the error (a streamed
+    INSERT ... SELECT, its multi-write rule for foreign keys); IngotDB makes an INSERT ... SELECT's rows first.
+  - A multi-row VALUES with a subquery, a trigger or an UPSERT is made in full before the first insert (SQLite does so
+    when it reads the target table): only `changes()` or `last_insert_rowid()` inside a later row can tell.
 
 ### Tests
 
