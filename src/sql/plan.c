@@ -275,6 +275,13 @@ void idb_plan_begin(idb_cg *g, const idb_cg_src *s, const idb_plan *pl, int done
     *next = idb_cg_label(g);
     *body = idb_cg_label(g);
     if (pl->kind == IDB_PLAN_ROWS) {
+        if (s->mat_body) { /* materialize it now, once per run of its query (codegen_from.c) */
+            int made = idb_cg_label(g);
+            idb_cg_op(g, IDB_OP_If, s->mat_flag, made, 0);
+            idb_cg_op(g, IDB_OP_Integer, 1, s->mat_flag, 0);
+            idb_cg_op(g, IDB_OP_Gosub, s->mat_ret, s->mat_body, 0);
+            idb_cg_here(g, made);
+        }
         idb_cg_op(g, IDB_OP_SorterSort, s->cur, done, 0);
         idb_cg_here(g, *body);
         idb_cg_op(g, IDB_OP_SorterData, s->cur, s->reg, 0);

@@ -226,6 +226,7 @@ static void row_src(idb_cg *g, const char *name, int reg, const idb_sql_tabinfo 
     x->ncols = ti->ncols;
     x->reg = reg;
     x->qualified = 1;
+    x->noaff = 1;
 }
 
 static int compile_one(idb_cg_root *r, idb_cg_pending *q, const char *sql, char *msg, size_t cap, int *off)

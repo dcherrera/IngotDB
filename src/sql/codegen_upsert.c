@@ -136,6 +136,7 @@ void idb_cg_upsert_do_update(idb_cg *g, idb_cg_cons *c, int cl, int x)
     s = idb_cg_add_src(g, IDB_CG_SRC_REG);
     if (s) {
         s->name = "excluded";
+        s->noaff = 2;
         s->ti = (idb_sql_tabinfo *)ti;
         s->ncols = ti->ncols;
         s->reg = c->base;
@@ -177,6 +178,7 @@ void idb_cg_upsert_do_update(idb_cg *g, idb_cg_cons *c, int cl, int x)
         r.xref = xref;
         r.oe = IDB_SQL_CONFLICT_ABORT;
         r.has_fk = idb_cg_fk_required(g, ti, xref, r.chng_rowid);
+        g->multi_write |= r.has_fk != 0; /* as UPDATE: a parent key it changes is checked (codegen_fk.c) */
         r.old = idb_cg_reg(g, 2 * n);
         r.cont = idb_cg_label(g);
         idb_cg_op(g, IDB_OP_Rowid, c->cur, r.old, 0); /* the conflicting row's rowid */

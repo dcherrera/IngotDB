@@ -590,11 +590,26 @@ static int ib_exec(diff_conn *dc, const char *sql)
     return DRC_OK;
 }
 
-static int64_t ib_changes(diff_conn *dc) { return idb_sql_conn_changes(((ib_conn *)dc)->c); }
-static int64_t ib_last_rowid(diff_conn *dc) { return idb_sql_conn_last_insert_rowid(((ib_conn *)dc)->c); }
+/* A connection whose store never opened (a file only the shadow made) has no engine side. */
+static int64_t ib_changes(diff_conn *dc)
+{
+    ib_conn *c = (ib_conn *)dc;
+    return c->c ? idb_sql_conn_changes(c->c) : 0;
+}
+
+static int64_t ib_last_rowid(diff_conn *dc)
+{
+    ib_conn *c = (ib_conn *)dc;
+    return c->c ? idb_sql_conn_last_insert_rowid(c->c) : 0;
+}
+
 static int ib_errcode(diff_conn *dc) { return ((ib_conn *)dc)->errcode; }
 static const char *ib_errmsg(diff_conn *dc) { return ((ib_conn *)dc)->errmsg; }
-static int ib_autocommit(diff_conn *dc) { return idb_sql_conn_autocommit(((ib_conn *)dc)->c); }
+static int ib_autocommit(diff_conn *dc)
+{
+    ib_conn *c = (ib_conn *)dc;
+    return c->c ? idb_sql_conn_autocommit(c->c) : 1;
+}
 
 /* The shadow's canonical dump, and a line naming the first place IngotDB's committed state
  * differs from it (so the runner's dump comparison fails there). */

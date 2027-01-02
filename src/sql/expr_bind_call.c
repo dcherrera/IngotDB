@@ -384,9 +384,9 @@ idb_sql_bx *idb_sql_bind_in(bind_state *s, const idb_sql_expr *e)
                       negated);
     }
     idb_sql_bx **args = new_args(s, n);
-    for (int i = 0; args && i < n && !s->abort; i++)
+    for (int i = 0; args && i < n && !s->abort && !s->fatal; i++)
         args[i] = idb_sql_bind_node(s, e->list->items[i].expr);
-    if (s->abort || !args)
+    if (s->abort || s->fatal || !args) /* an argument failed: args holds NULLs */
         return NULL;
     idb_sql_bx *x = idb_sql_bind_new(s, IDB_SQL_BX_IN, e->off);
     if (!x)
@@ -412,11 +412,11 @@ idb_sql_bx *idb_sql_bind_case(bind_state *s, const idb_sql_expr *e)
         return NULL;
     if (e->left)
         x->a = idb_sql_bind_node(s, e->left);
-    for (int i = 0; i < n && !s->abort; i++)
+    for (int i = 0; i < n && !s->abort && !s->fatal; i++)
         args[i] = idb_sql_bind_node(s, e->list->items[i].expr);
-    if (e->right && !s->abort)
+    if (e->right && !s->abort && !s->fatal)
         x->b = idb_sql_bind_node(s, e->right);
-    if (s->abort || s->oom)
+    if (s->abort || s->fatal || s->oom) /* an argument failed: args holds NULLs */
         return NULL;
     x->args = args;
     x->nargs = n;

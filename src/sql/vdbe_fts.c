@@ -564,8 +564,12 @@ int idb_vc_fts_write(idb_vm *vm, const idb_vop *o)
             rc = 0;
         }
         free(buf);
-        for (int i = 0; rc == 0 && i < n; i++)
-            idb_vc_to_val(&base[1 + i], &vals[i]);
+        for (int i = 0; rc == 0 && i < n; i++) { /* a zeroblob as its bytes, as build_row does */
+            if (idb_sql_value_expand(&base[1 + i]))
+                rc = IDB_ENOMEM;
+            else
+                idb_vc_to_val(&base[1 + i], &vals[i]);
+        }
         if (rc == 0)
             rc = idb_fts_content_put(s->f, rowid, vals);
     }

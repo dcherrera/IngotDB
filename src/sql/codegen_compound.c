@@ -128,6 +128,9 @@ static int order_column(idb_cg *g, const idb_sql_select *s, const chain *c, cons
             sign = -sign;
         x = x->left;
     }
+    int f = idb_sql_fold_isnull(x) >= 0 ? idb_sql_fold_isnull(x) : idb_sql_fold_and(x);
+    if (f >= 0) /* 0 or 1 to SQLite's parser (expr_bind.c) */
+        return sign * f == 1 && c->ncols >= 1 ? 0 : -2;
     if (x->kind == IDB_SQL_E_INTEGER && x->text) {
         long long v = 0;
         for (const char *t = x->text; *t >= '0' && *t <= '9' && v < 100000; t++)
