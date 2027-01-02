@@ -105,6 +105,7 @@ proves verify catches a changed value, an extra row on either side and a value o
 for byte, the prompt and dot commands, errors and usage, and `check --deep` on SQL tables with indexes.
 `test_cli_schema` (`make cli-sqlite-test`) imports a synthetic database with `--schema` (AUTOINCREMENT at and above the
 largest rowid, every storage class, 2,500 rows across batches, indexes), verifies it, and proves verify catches a
-changed value, a missing and an extra row, a moved counter and an index on one side only, and that a refused view or a
-virtual table leaves the store empty. `make cli-import-corpora` (in `make difftest`) imports and verifies every database
-the public corpora leave. `make compat-redproof` holds the mutants of these commands too.
+changed value, a missing and an extra row, a moved counter and an index on one side only, that a view comes over and
+reads, and that a refused table (WITHOUT ROWID) or a virtual table leaves the store empty. `make cli-import-corpora`
+(in `make difftest`) imports and verifies every database the public corpora leave. `make compat-redproof` holds the
+mutants of these commands too.

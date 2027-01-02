@@ -118,7 +118,7 @@
     X(NullRow, "cursor p1 stands on a row of NULLs (a LEFT JOIN with no match)") \
     X(AggReset, "aggregate slot p1 starts over (a new group, a subquery run again)") \
     X(ResultRow, "output r[p1..p1+p2)") \
-    X(Ddl, "run DDL statement p4 (p1 1 table, 2 index, 3 virtual table, 4 trigger, 5 DROP TRIGGER, 6 DROP TABLE p4, 7 DROP INDEX p4)") \
+    X(Ddl, "run DDL statement p4 (p1 1 table, 2 index, 3 virtual table, 4 trigger, 5 DROP TRIGGER, 6 DROP TABLE p4, 7 DROP INDEX p4, 8 view, 9 DROP VIEW p4)") \
     X(AddColumn, "ALTER TABLE ADD COLUMN: p4 = table NUL column NUL definition; old rows read r[p1] (p1 0: NULL)") \
     X(Txn, "BEGIN (p1 0, mode p2) / COMMIT (p1 1) / ROLLBACK (p1 2)") \
     X(Pragma, "PRAGMA p1: r[p2] = its value (p2 0: none); p3 non-0: set it to r[p3] first") \

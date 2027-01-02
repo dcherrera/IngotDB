@@ -233,6 +233,43 @@ int idb_cg_bind_results(idb_cg *g, const idb_sql_list *list)
 
 /* GROUP BY terms (resolveOrderGroupBy with "GROUP"): a column number is that result column; an
  * expression is bound with aliases visible. */
+/* The first aggregate call in e, or NULL. */
+static const idb_sql_bx *first_agg(const idb_sql_bx *e)
+{
+    const idb_sql_bx *r = NULL;
+
+    if (!e || e->kind == IDB_SQL_BX_COLUMN || e->kind == IDB_SQL_BX_AGG)
+        return e && e->kind == IDB_SQL_BX_AGG ? e : NULL;
+    if ((r = first_agg(e->a)) || (r = first_agg(e->b)) || (e->c != e && (r = first_agg(e->c))))
+        return r;
+    for (int i = 0; i < e->nargs && !r; i++)
+        r = first_agg(e->args[i]);
+    return r;
+}
+
+/* An aggregate in a GROUP BY term (SQLite's EP_Agg check), also a term that is exactly an
+ * aggregate's alias. An alias inside a larger term: SQLite copies the aggregate in and fails when
+ * it codes it ("misuse of aggregate: f()", set here); 0 when there is none. */
+static int group_agg(idb_cg *g, const idb_cg_scope *sc, const idb_sql_bx *e, int top)
+{
+    if (e && e->kind == IDB_SQL_BX_COLUMN && e->index >= IDB_CG_ALIAS_SLOT) {
+        const idb_sql_bx *a = first_agg(sc->res[e->index - IDB_CG_ALIAS_SLOT]);
+        if (a && !top)
+            idb_cg_error(g, IDB_SQL_ERROR, -1, "misuse of aggregate: %s()", a->name ? a->name : "");
+        return a != NULL;
+    }
+    if (!e || e->kind == IDB_SQL_BX_COLUMN)
+        return 0;
+    if (e->kind == IDB_SQL_BX_AGG || group_agg(g, sc, e->a, 0) || group_agg(g, sc, e->b, 0) ||
+        (e->c != e && group_agg(g, sc, e->c, 0)))
+        return 1;
+    for (int i = 0; i < e->nargs; i++) {
+        if (group_agg(g, sc, e->args[i], 0))
+            return 1;
+    }
+    return 0;
+}
+
 static int bind_group(idb_cg *g, const idb_sql_list *gb, const idb_sql_bx ***out)
 {
     idb_cg_scope *sc = g->sc;
@@ -253,12 +290,15 @@ static int bind_group(idb_cg *g, const idb_sql_list *gb, const idb_sql_bx ***out
             k[i] = sc->res[v - 1];
         } else {
             idb_sql_bx *x;
-            if (idb_cg_bind(g, e, 0, &x))
+            /* resolveOrderGroupBy runs with NC_AllowAgg: an aggregate (or an aliased one) binds, then
+             * the EP_Agg check below refuses it with its own message */
+            if (idb_cg_bind(g, e, 1, &x))
                 return g->rc;
             k[i] = x;
         }
-        if (idb_cg_has_agg(k[i]))
-            return idb_cg_error(g, IDB_SQL_ERROR, -1, "aggregate functions are not allowed in the GROUP BY clause");
+        if (group_agg(g, sc, k[i], 1))
+            return g->rc ? g->rc
+                         : idb_cg_error(g, IDB_SQL_ERROR, -1, "aggregate functions are not allowed in the GROUP BY clause");
     }
     return g->rc;
 }
@@ -531,6 +571,8 @@ int idb_cg_select_arm(idb_cg *g, const idb_sql_select *s, idb_cg_dest *d, int ar
         return idb_cg_pop(g, &sc);
     sc.alias_ok = 1;
     if (s->where && idb_cg_bind(g, s->where, 0, &where))
+        return idb_cg_pop(g, &sc);
+    if (where && idb_cg_pushdown_check(g, where, -1))
         return idb_cg_pop(g, &sc);
     if (idb_cg_bind_joins(g))
         return idb_cg_pop(g, &sc);

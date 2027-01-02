@@ -9,9 +9,10 @@
  * @todo None
  *
  * The checks, in sqlite3BeginTrigger's order: the table exists ("no such table: main.x"; the
- * system tables count as existing), is not virtual, the trigger's name is not reserved and not
- * taken (IF NOT EXISTS: nothing happens), the table is not a system table, INSTEAD OF needs a
- * view. Names compare ASCII case-insensitively; messages name them as written.
+ * system tables and views count as existing), is not virtual, the trigger's name is not reserved
+ * and not taken (IF NOT EXISTS: nothing happens), the table is not a system table, a view takes
+ * only INSTEAD OF, INSTEAD OF needs a view. Names compare ASCII case-insensitively; messages name
+ * them as written.
  */
 #include "sql/trigger.h"
 
@@ -25,6 +26,7 @@
 #include "sql/tabinfo.h"
 #include "sql/table.h"
 #include "sql/tok.h"
+#include "sql/view.h"
 
 __attribute__((format(printf, 4, 5))) static int fail(char *msg, size_t cap, int rc, const char *fmt, ...)
 {
@@ -82,7 +84,7 @@ int idb_sql_trigger_check(const idb_txn *t, const idb_sql_create_trigger *ct, ch
                           int *exists)
 {
     const char *tbl = ct->table.z;
-    int sys = system_table(tbl);
+    int sys = system_table(tbl), view = idb_sql_view_name(t, tbl) != NULL;
 
     *exists = 0;
     if (ct->temp)
@@ -92,7 +94,7 @@ int idb_sql_trigger_check(const idb_txn *t, const idb_sql_create_trigger *ct, ch
     if (ct->table_schema.z && !idb_sql_ieq(ct->table_schema.z, "main"))
         return fail(msg, cap, IDB_ESCHEMA, "trigger %s cannot reference objects in database %s", ct->name.z,
                     ct->table_schema.z);
-    if (!sys && !idb_sql_table_name(t, tbl))
+    if (!sys && !view && !idb_sql_table_name(t, tbl))
         return fail(msg, cap, IDB_ENOTFOUND, "no such table: main.%s", tbl);
     if (!sys && virtual_table(t, tbl))
         return fail(msg, cap, IDB_ESCHEMA, "cannot create triggers on virtual tables");
@@ -107,7 +109,10 @@ int idb_sql_trigger_check(const idb_txn *t, const idb_sql_create_trigger *ct, ch
     }
     if (prefixed(tbl))
         return fail(msg, cap, IDB_ESCHEMA, "cannot create trigger on system table");
-    if (ct->time == IDB_SQL_TRIG_INSTEAD_OF)
+    if (view && ct->time != IDB_SQL_TRIG_INSTEAD_OF)
+        return fail(msg, cap, IDB_ESCHEMA, "cannot create %s trigger on view: %s",
+                    ct->time == IDB_SQL_TRIG_AFTER ? "AFTER" : "BEFORE", tbl);
+    if (!view && ct->time == IDB_SQL_TRIG_INSTEAD_OF)
         return fail(msg, cap, IDB_ESCHEMA, "cannot create INSTEAD OF trigger on table: %s", tbl);
     return 0;
 }

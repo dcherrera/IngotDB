@@ -208,17 +208,17 @@ static void objs_add(objs *o, const char *name, const char *tbl, const char *sql
     o->kind[o->n++] = kind;
 }
 
-/* The shadow's tables, indexes (implicit ones too) and triggers the engine may hold, in creation
- * order: no sqlite_sequence / sqlite_stat tables, no shadow tables of fts5 tables, no views. */
+/* The shadow's tables, indexes (implicit ones too), triggers and views the engine may hold, in
+ * creation order: no sqlite_sequence / sqlite_stat tables, no shadow tables of fts5 tables. */
 static void shadow_objs(sqlite3 *db, objs *o)
 {
     sqlite3_stmt *st = NULL;
 
     if (sqlite3_prepare_v2(db,
-                           "SELECT type, name, tbl_name, sql FROM sqlite_schema s WHERE type IN ('table', 'index', 'trigger') "
+                           "SELECT type, name, tbl_name, sql FROM sqlite_schema s WHERE type IN ('table', 'index', 'trigger', 'view') "
                            "AND name <> 'sqlite_sequence' AND name NOT LIKE 'sqlite\\_stat%' ESCAPE '\\' "
                            "AND NOT EXISTS (SELECT 1 FROM sqlite_schema v WHERE v.type = 'table' AND v.sql LIKE "
-                           "'CREATE VIRTUAL TABLE%' AND s.type <> 'trigger' AND s.tbl_name LIKE v.name || '\\_%' "
+                           "'CREATE VIRTUAL TABLE%' AND s.type NOT IN ('trigger', 'view') AND s.tbl_name LIKE v.name || '\\_%' "
                            "ESCAPE '\\') ORDER BY rowid",
                            -1, &st, NULL) != SQLITE_OK) {
         sqlite3_finalize(st);
@@ -227,14 +227,16 @@ static void shadow_objs(sqlite3 *db, objs *o)
     while (sqlite3_step(st) == SQLITE_ROW) {
         const char *type = (const char *)sqlite3_column_text(st, 0);
         objs_add(o, (const char *)sqlite3_column_text(st, 1), (const char *)sqlite3_column_text(st, 2),
-                 (const char *)sqlite3_column_text(st, 3), strcmp(type, "index") == 0 ? 1 : strcmp(type, "trigger") == 0 ? 2 : 0);
+                 (const char *)sqlite3_column_text(st, 3),
+                 strcmp(type, "index") == 0 ? 1 : strcmp(type, "trigger") == 0 ? 2 : strcmp(type, "view") == 0 ? 3 : 0);
     }
     sqlite3_finalize(st);
 }
 
 static int collect_idb(void *arg, const char *type, const char *name, const char *tbl, const char *sql)
 {
-    objs_add(arg, name, tbl, sql, strcmp(type, "index") == 0 ? 1 : strcmp(type, "trigger") == 0 ? 2 : 0);
+    objs_add(arg, name, tbl, sql,
+             strcmp(type, "index") == 0 ? 1 : strcmp(type, "trigger") == 0 ? 2 : strcmp(type, "view") == 0 ? 3 : 0);
     return 0;
 }
 
@@ -528,6 +530,12 @@ int ib_rebuild(ib_ctx *x, ib_file *f, ib_conn *c)
         for (int i = 0; i < sh.n; i++) {
             if (sh.kind[i] == 1 && sh.sql[i][0] && find(&sh, sh.tbl[i]) >= 0 &&
                 idb_sql_conn_exec(c->c, sh.sql[i]) != IDB_VM_OK) {
+                ref->names = realloc(ref->names, sizeof *ref->names * (size_t)(ref->n + 1));
+                ref->names[ref->n++] = strdup(sh.name[i]);
+            }
+        }
+        for (int i = 0; i < sh.n; i++) { /* views: their text only */
+            if (sh.kind[i] == 3 && idb_sql_conn_exec(c->c, sh.sql[i]) != IDB_VM_OK) {
                 ref->names = realloc(ref->names, sizeof *ref->names * (size_t)(ref->n + 1));
                 ref->names[ref->n++] = strdup(sh.name[i]);
             }

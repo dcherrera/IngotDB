@@ -139,7 +139,7 @@ and runs it on `tests/sqlcorpus/<store>/`. Public corpora here use only public s
 
 `tests/diff/diff_be_ingotdb.c` answers every statement the SQL engine runs from IngotDB, and every
 statement it refuses (`unsupported: ...`; `BEGIN` / `COMMIT` / `ROLLBACK` and `PRAGMA` until Phase
-17; views, virtual and TEMP tables) from a private SQLite copy of the database, the shadow. The
+17; virtual and TEMP tables) from a private SQLite copy of the database, the shadow. The
 shadow runs every write too (an engine write runs there first, which also gives SQLite's locking:
 a BUSY there is returned as is), so it always holds SQLite's state. After a shadowed write, or an
 engine write whose outcome differed, the store is made the shadow's again: the rows of each table

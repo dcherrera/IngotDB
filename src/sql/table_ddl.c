@@ -100,7 +100,8 @@ static int drop_table(idb_schema *s, void *arg)
         return fail(d->msg, d->cap, IDB_ENOTFOUND, "no such table: %s", d->name);
     snprintf(name, sizeof name, "%s", tab->name);
     for (int i = s->nobjs - 1; i >= 0; i--) { /* its triggers */
-        if (ieq(s->objs[i].tbl, name) && (rc = idb_schema_drop_obj(s, s->objs[i].type, s->objs[i].name)) != 0)
+        if (s->objs[i].type == IDB_SOBJ_TRIGGER && ieq(s->objs[i].tbl, name) &&
+            (rc = idb_schema_drop_obj(s, s->objs[i].type, s->objs[i].name)) != 0)
             return rc;
     }
     if (tab->sql && strncmp(tab->sql, "CREATE VIRTUAL TABLE ", 21) == 0) { /* fts5: its shadow tables */

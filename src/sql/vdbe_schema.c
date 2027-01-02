@@ -21,6 +21,7 @@
 #include "sql/parse.h"
 #include "sql/table.h"
 #include "sql/tabinfo.h"
+#include "sql/view.h"
 
 /* ---- AddColumn ---- */
 
@@ -219,6 +220,8 @@ static int table_info(fill_t *f, const idb_sql_value *arg)
         if (trc)
             return idb_vm_error(vm, IDB_VM_NOMEM, 0, "out of memory");
     }
+    if (idb_sql_view_name(vm->txn, name)) /* SQLite lists a view's result columns: not built */
+        return idb_vm_error(vm, IDB_VM_ERROR, 0, "unsupported: table_info of a view");
     idb_sql_arena_init(&a);
     memset(&ti, 0, sizeof ti);
     rc = idb_sql_tabinfo_load(vm->txn, &a, name, &ti);

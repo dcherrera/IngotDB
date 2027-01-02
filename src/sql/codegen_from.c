@@ -26,6 +26,8 @@
 
 #include "sql/affinity.h"
 #include "sql/codegen.h"
+#include "sql/table.h"
+#include "sql/view.h"
 
 /* The CTE named name the current scope sees (and the WITH it is in), or NULL. */
 static const idb_sql_cte *find_cte(idb_cg *g, const char *name, const idb_sql_with **in)
@@ -132,6 +134,136 @@ void idb_cg_rows_affinity(idb_cg *g, const idb_sql_select *s, uint8_t *aff, int 
     }
 }
 
+/* 1 when e is a bare column of a FROM item already marked mixed (a view or subquery over a
+ * compound): SQLite pushes a term through it into the compound's arms too. */
+static int reads_mixed(const idb_cg *g, const idb_sql_bx *e)
+{
+    if (!e || e->kind != IDB_SQL_BX_COLUMN || e->index < 0)
+        return 0;
+    for (int i = 0; i < g->nmixmap; i++) {
+        if (g->mixmap[i].cur == e->cur)
+            return e->index < g->mixmap[i].n && g->mixmap[i].mixed[e->index];
+    }
+    return 0;
+}
+
+/* The columns of s (a compound, or a plain non-aggregate SELECT; no LIMIT: SQLite pushes WHERE
+ * terms into it) where a pushed term would meet another affinity: a compound's arms differ in
+ * affinity (compoundHasDifferentAffinities, per column), or the column reads such a column
+ * below. NULL when there are none. */
+static const uint8_t *mixed_columns(idb_cg *g, const idb_sql_select *s, int n)
+{
+    const struct idb_cg_bound *first = NULL;
+    uint8_t *m = NULL;
+    int any = 0;
+
+    if (s->limit || (!s->prior && (s->group_by || s->is_values)))
+        return NULL;
+    for (const idb_sql_select *a = s; a; a = a->prior)
+        first = bound_of(g, a); /* the leftmost arm */
+    if (!first)
+        return NULL;
+    m = idb_cg_alloc(g, (size_t)n + 1);
+    if (!m)
+        return NULL;
+    for (int j = 0; j < n; j++) {
+        for (const idb_sql_select *a = s; a && !m[j]; a = a->prior) {
+            const struct idb_cg_bound *b = bound_of(g, a);
+            if (b && j < b->nres && j < first->nres &&
+                (b->res[j]->aff != first->res[j]->aff || reads_mixed(g, b->res[j])))
+                m[j] = 1;
+        }
+        if (!s->prior && first && j < first->nres && idb_cg_has_agg(first->res[j]))
+            return NULL; /* an aggregate without GROUP BY: one row, not pushed */
+        any |= m[j];
+    }
+    if (!any)
+        return NULL;
+    if (g->nmixmap == g->capmixmap) {
+        int cap = g->capmixmap ? g->capmixmap * 2 : 8;
+        struct idb_cg_mixmap *x = idb_cg_alloc(g, sizeof *x * (size_t)cap);
+        if (!x)
+            return NULL;
+        if (g->nmixmap)
+            memcpy(x, g->mixmap, sizeof *x * (size_t)g->nmixmap);
+        g->mixmap = x;
+        g->capmixmap = cap;
+    }
+    return m;
+}
+
+typedef struct {
+    const idb_cg *g;
+    int outer;
+} push_outer;
+
+static void push_col(void *user, int cur, int slot)
+{
+    push_outer *p = user;
+
+    (void)slot;
+    if (idb_cg_src_index(p->g, cur) < 0)
+        p->outer = 1;
+}
+
+/* 1 when e is a column of s whose compound arms differ in affinity. */
+static int mixed_col(const idb_cg_src *s, const idb_sql_bx *e)
+{
+    return e && e->kind == IDB_SQL_BX_COLUMN && e->cur == s->cur && e->index >= 0 && e->index < s->ncols &&
+           s->mixed[e->index];
+}
+
+/* 1 when such a column is an operand whose affinity a comparison applies (=, <, IS, BETWEEN, IN,
+ * CASE x WHEN): there, each arm's own affinity would decide. */
+static int mixed_compare(const idb_cg_src *s, const idb_sql_bx *e)
+{
+    if (!e || e->kind == IDB_SQL_BX_COLUMN)
+        return 0;
+    if ((e->kind == IDB_SQL_BX_COMPARE || e->kind == IDB_SQL_BX_BETWEEN || e->kind == IDB_SQL_BX_IN ||
+         (e->kind == IDB_SQL_BX_SUBQUERY && e->sub == IDB_SQL_SUBQ_IN) || (e->kind == IDB_SQL_BX_CASE && e->a)) &&
+        (mixed_col(s, e->a) || (e->kind != IDB_SQL_BX_CASE && mixed_col(s, e->b)) ||
+         (e->kind == IDB_SQL_BX_BETWEEN && mixed_col(s, e->c))))
+        return 1;
+    for (int i = 0; i < e->nargs; i++) {
+        if ((e->kind == IDB_SQL_BX_IN || (e->kind == IDB_SQL_BX_CASE && e->a && i % 2 == 0 && i + 1 < e->nargs)) &&
+            mixed_col(s, e->args[i]))
+            return 1;
+        if (mixed_compare(s, e->args[i]))
+            return 1;
+    }
+    return mixed_compare(s, e->a) || mixed_compare(s, e->b) || (e->c != e && mixed_compare(s, e->c));
+}
+
+int idb_cg_pushdown_check(idb_cg *g, const idb_sql_bx *e, int on_item)
+{
+    const idb_cg_scope *sc = g->sc;
+    uint64_t m;
+    int ok = 1, i = 0;
+
+    if (!e || g->rc)
+        return g->rc;
+    if (e->kind == IDB_SQL_BX_AND && !e->opaque) {
+        if (idb_cg_pushdown_check(g, e->a, on_item))
+            return g->rc;
+        return idb_cg_pushdown_check(g, e->b, on_item);
+    }
+    m = idb_cg_deps(g, e, &ok);
+    if (!m || (m & (m - 1)) != 0)
+        return 0; /* no FROM item or more than one: not pushed */
+    while (!(m & ((uint64_t)1 << i)))
+        i++;
+    if (i >= sc->nsrc || !sc->src[i].mixed)
+        return 0;
+    if (on_item < 0 && (sc->src[i].join & IDB_SQL_JOIN_LEFT))
+        return 0; /* a WHERE term is not pushed into the right side of a LEFT JOIN */
+    push_outer p = {g, 0};
+    idb_cg_walk_columns(e, 1, push_col, &p);
+    if (!p.outer && mixed_compare(&sc->src[i], e))
+        return idb_cg_error(g, IDB_SQL_ERROR, -1,
+                            "unsupported: a filter on a compound column whose arms differ in affinity");
+    return 0;
+}
+
 /* A unique name: SQLite's sqlite3ColumnsFromExprList appends ":N" to a repeated one. */
 static const char *unique_name(idb_cg *g, const char **names, int n, const char *z)
 {
@@ -150,9 +282,10 @@ static const char *unique_name(idb_cg *g, const char **names, int n, const char 
 }
 
 idb_cg_src *idb_cg_rows_src(idb_cg *g, const idb_sql_select *sel, const char *name,
-                            const idb_sql_name *cols, int ncols)
+                            const idb_sql_name *cols, int ncols, int view)
 {
-    idb_cg_scope *sc = g->sc;
+    idb_cg_scope *sc = g->sc, *outer = sc->outer;
+    const idb_sql_with *with = sc->with;
     idb_cg_src *s = idb_cg_add_src(g, IDB_CG_SRC_ROWS);
     idb_cg_dest d;
     int idx, cur, n;
@@ -166,14 +299,23 @@ idb_cg_src *idb_cg_rows_src(idb_cg *g, const idb_sql_select *sel, const char *na
     d.cur = cur;
     idb_cg_at(g, idb_cg_op(g, IDB_OP_SorterOpen, cur, 0, 0))->p4.z = "";
     sc->nsrc = 0; /* the body sees the scopes outside, never the FROM items beside it */
+    if (view) { /* a view's body sees nothing of the statement: no columns, no CTEs */
+        sc->outer = NULL;
+        sc->with = NULL;
+    }
     idb_cg_select_to(g, sel, &d);
     sc->nsrc = idx + 1;
+    sc->outer = outer;
+    sc->with = with;
     s = &sc->src[idx];
     if (g->rc)
         return NULL;
     n = d.nres;
     if (cols && ncols != n) {
-        idb_cg_error(g, IDB_SQL_ERROR, -1, "table %s has %d values for %d columns", name, n, ncols);
+        if (view)
+            idb_cg_error(g, IDB_SQL_ERROR, -1, "expected %d columns for '%s' but got %d", ncols, name, n);
+        else
+            idb_cg_error(g, IDB_SQL_ERROR, -1, "table %s has %d values for %d columns", name, n, ncols);
         return NULL;
     }
     s->name = name;
@@ -185,11 +327,61 @@ idb_cg_src *idb_cg_rows_src(idb_cg *g, const idb_sql_select *sel, const char *na
     for (int j = 0; j < n; j++)
         s->colnames[j] = unique_name(g, s->colnames, j, cols ? cols[j].z : d.names[j]);
     idb_cg_rows_affinity(g, sel, s->colaff, n);
+    s->mixed = mixed_columns(g, sel, n);
+    if (s->mixed)
+        g->mixmap[g->nmixmap++] = (struct idb_cg_mixmap){s->cur, n, s->mixed};
     s->reg = idb_cg_reg(g, n ? n : 1);
     g->p->curs[cur].nkey = 0;
     g->p->curs[cur].npay = n;
     g->p->curs[cur].desc = "";
     return s;
+}
+
+/* The FROM names of s's arms, rightmost arm first, then the FROM subqueries of each, as
+ * SQLite's selectExpander walks them; in_view: inside a view's text (tables are "main.x"). */
+static int expand_names(idb_cg *g, const idb_sql_select *s, int in_view, int depth)
+{
+    if (depth > 64)
+        return 0;
+    for (const idb_sql_select *a = s; a && !g->rc; a = a->prior) {
+        for (int i = 0; a->from && i < a->from->n && !g->rc; i++) {
+            const idb_sql_src_item *it = &a->from->items[i];
+            const idb_sql_with *w;
+            const char *v;
+
+            if (it->subquery || it->nested || it->has_args || !it->table.z)
+                continue;
+            if (it->schema.z && !idb_sql_ieq(it->schema.z, "main"))
+                continue; /* the compile's own message */
+            if (!it->schema.z && !in_view && find_cte(g, it->table.z, &w))
+                continue;
+            v = idb_sql_view_name(g->txn, it->table.z);
+            if (v) {
+                idb_sql_parsed p = {0};
+                idb_sql_error e = {0};
+                if (idb_sql_parse(idb_sql_view_text(g->txn, v), -1, NULL, &p, &e) == IDB_SQL_OK && p.stmt &&
+                    p.stmt->kind == IDB_SQL_STMT_CREATE_VIEW)
+                    expand_names(g, p.stmt->u.create_view.select, 1, depth + 1);
+                idb_sql_parsed_free(&p);
+                continue;
+            }
+            if (!idb_sql_table_name(g->txn, it->table.z) && !idb_sql_ieq(it->table.z, "sqlite_schema") &&
+                !idb_sql_ieq(it->table.z, "sqlite_master") && !idb_sql_ieq(it->table.z, "sqlite_sequence"))
+                return it->schema.z || in_view
+                           ? idb_cg_error(g, IDB_SQL_ERROR, -1, "no such table: main.%s", it->table.z)
+                           : idb_cg_error(g, IDB_SQL_ERROR, -1, "no such table: %s", it->table.z);
+        }
+        for (int i = 0; a->from && i < a->from->n && !g->rc; i++) {
+            if (a->from->items[i].subquery)
+                expand_names(g, a->from->items[i].subquery, in_view, depth + 1);
+        }
+    }
+    return g->rc;
+}
+
+int idb_cg_compound_names(idb_cg *g, const idb_sql_select *s)
+{
+    return s->prior ? expand_names(g, s, g->in_view > 0, 0) : 0;
 }
 
 int idb_cg_from(idb_cg *g, const idb_sql_src *from)
@@ -212,7 +404,7 @@ int idb_cg_from(idb_cg *g, const idb_sql_src *from)
             return idb_cg_error(g, IDB_SQL_ERROR, -1, "a JOIN clause is required before %s", it->on ? "ON" : "USING");
         if (it->subquery) {
             snprintf(name, sizeof name, "(subquery-%d)", g->p->ncurs);
-            s = idb_cg_rows_src(g, it->subquery, alias ? alias : idb_cg_str(g, name, strlen(name)), NULL, 0);
+            s = idb_cg_rows_src(g, it->subquery, alias ? alias : idb_cg_str(g, name, strlen(name)), NULL, 0, 0);
         } else {
             const idb_sql_with *w = NULL;
             const idb_sql_cte *cte = it->schema.z ? NULL : find_cte(g, it->table.z, &w);
@@ -225,8 +417,11 @@ int idb_cg_from(idb_cg *g, const idb_sql_src *from)
                     return idb_cg_error(g, IDB_SQL_ERROR, -1, "unsupported: CTEs nested this deep");
                 g->busy[g->nbusy++] = cte;
                 s = idb_cg_rows_src(g, cte->select, alias ? alias : idb_cg_str(g, cte->name.z, strlen(cte->name.z)),
-                                    cte->has_columns ? cte->columns : NULL, cte->ncolumns);
+                                    cte->has_columns ? cte->columns : NULL, cte->ncolumns, 0);
                 g->nbusy--;
+            } else if (idb_cg_view_src(g, it, alias, &s) != 0) {
+                if (g->rc)
+                    return g->rc;
             } else if (idb_cg_system_src(g, it, alias, &s) != 0) {
                 if (g->rc)
                     return g->rc;
@@ -345,6 +540,8 @@ int idb_cg_bind_joins(idb_cg *g)
     for (int k = 0; k < sc->nsrc && !g->rc; k++) {
         idb_cg_src *s = &sc->src[k];
         if (s->on && idb_cg_bind(g, s->on, 0, &s->on_bx))
+            return g->rc;
+        if (s->on_bx && idb_cg_pushdown_check(g, s->on_bx, k))
             return g->rc;
         if (s->nusing)
             s->on_bx = using_terms(g, k);
