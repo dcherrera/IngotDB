@@ -348,8 +348,12 @@ void idb_cg_fk_check(idb_cg *g, const idb_sql_tabinfo *ti, int old, int new_row,
         }
         if (old) {
             idb_vop *o = idb_cg_at(g, idb_cg_op(g, IDB_OP_FkChildren, 1, 0, old));
+            int action = ch ? fk_of(f)->on_update : fk_of(f)->on_delete;
             o->p4.fk = f->vk;
             o->p5 = (uint16_t)f->vk->self;
+            /* sqlite3FkCheck: a CASCADE / SET NULL action mends what removing the key breaks */
+            if (action != IDB_SQL_FK_CASCADE && action != IDB_SQL_FK_SET_NULL)
+                g->may_abort = 1;
         }
     }
 }

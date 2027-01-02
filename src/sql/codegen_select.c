@@ -83,6 +83,18 @@ static int term_integer(const idb_sql_expr *e, int *v)
     return 1;
 }
 
+/* SQLite's sqlite3ExprIsInteger for a LIMIT: an integer literal that fits in 32 bits, under unary
+ * minus, or a parameter (SQLite reprepares once an integer is bound to it). */
+static int limit_is_int(const idb_sql_bx *e)
+{
+    while (e->kind == IDB_SQL_BX_NEG)
+        e = e->a;
+    if (e->kind == IDB_SQL_BX_VARIABLE)
+        return 1;
+    return e->kind == IDB_SQL_BX_LITERAL && e->lit.type == IDB_SQL_INTEGER && e->lit.i >= -2147483647 &&
+           e->lit.i <= 2147483647;
+}
+
 int idb_cg_limit(idb_cg *g, const idb_sql_select *s, int end)
 {
     idb_sql_bx *lim = NULL, *off = NULL;
@@ -100,6 +112,8 @@ int idb_cg_limit(idb_cg *g, const idb_sql_select *s, int end)
     idb_cg_pop(g, &tmp);
     if (g->rc)
         return 0;
+    if (off || !limit_is_int(lim))
+        g->may_abort = 1; /* computeLimitRegisters: OP_MustBeInt, sqlite3MayAbort */
     rL = idb_cg_reg(g, 2);
     idb_cg_expr(g, lim, rL);
     idb_cg_op(g, IDB_OP_LimitPrep, rL, 0, 0);

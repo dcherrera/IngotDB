@@ -186,12 +186,46 @@ static int fix(idb_cg *g, int v)
     return g->labels[k];
 }
 
+/* An op SQLite's code generator calls sqlite3MayAbort for: a function call
+ * (sqlite3VdbeAddFunctionCall), RAISE(ABORT), a constraint that ABORTs (sqlite3HaltConstraint, NOT
+ * NULL), an immediate foreign key's counter (fkLookupParent), OP_MustBeInt (an INSERT's given
+ * rowid, an UPDATE's new one) and a virtual table write (OP_VUpdate); LIMIT / OFFSET: idb_cg_limit. */
+static int may_abort(const idb_vop *o)
+{
+    switch (o->op) {
+    case IDB_OP_Function: case IDB_OP_MustBeInt: case IDB_OP_FtsWrite:
+        return 1;
+    case IDB_OP_Raise:
+        return o->p1 == IDB_SQL_RAISE_ABORT;
+    case IDB_OP_Halt:
+    case IDB_OP_HaltIfNull:
+        return (o->op == IDB_OP_HaltIfNull || o->p1 == IDB_VM_CONSTRAINT) &&
+               (o->p3 == 0 || o->p3 == IDB_SQL_CONFLICT_ABORT);
+    case IDB_OP_FkCounter:
+        return o->p2 > 0;
+    default:
+        return 0;
+    }
+}
+
+/* The statement or one of its trigger programs (all on the top program's list) may abort. */
+static int any_may_abort(const idb_vprog *p)
+{
+    int any = p->may_abort;
+
+    for (int i = 0; i < p->nsubs && !any; i++)
+        any = p->subs[i] && p->subs[i]->may_abort;
+    return any;
+}
+
 int idb_cg_finish(idb_cg *g)
 {
     idb_vprog *p = g->p;
 
+    p->may_abort |= g->may_abort;
     for (int i = 0; i < p->nops && !g->rc; i++) {
         idb_vop *o = &p->ops[i];
+        p->may_abort |= may_abort(o);
         if (is_jump(o))
             o->p2 = fix(g, o->p2);
         else if (o->op >= IDB_OP_Eq && o->op <= IDB_OP_Ge && !(o->p5 & IDB_CMP_STORE))
@@ -753,6 +787,8 @@ int idb_sql_compile(idb_txn *t, const idb_sql_parsed *parsed, unsigned flags, id
     } else if (root.nsubs) { /* the trigger programs it calls (and the ones they call) */
         rc = idb_cg_compile_subs(&root, msg, cap, off);
     }
+    if (!rc) /* SQLite's mayAbort is the top-level statement's: its trigger programs' count */
+        out->stmt_journal = g.multi_write && any_may_abort(out);
     idb_sql_tabinfo_free(&g.ti);
     free(g.labels);
     free(root.subs);

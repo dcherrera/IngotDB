@@ -40,6 +40,8 @@ struct fz_run {
     fz_stats *st;
     int last_ok; /* SQLite ran the last statement without an error */
     int rowid_apart; /* a statement failed since last_insert_rowid() was last alike */
+    char **hist;     /* the case's statements so far (write_plan_dependent replays them) */
+    int nhist, caphist;
 };
 
 typedef struct {
@@ -89,6 +91,9 @@ void fz_run_close(fz_run *r)
     idb_close(r->db);
     sqlite3_close(r->sq);
     fz_rmtree(r->root, r->dir);
+    for (int i = 0; i < r->nhist; i++)
+        free(r->hist[i]);
+    free(r->hist);
     free(r);
 }
 
@@ -496,6 +501,40 @@ static int rowid_at_max(fz_run *r)
     return hit;
 }
 
+/* A write that differs: the case so far again on a new SQLite with every optimization off, then
+ * this statement; plan-dependent when its outcome and every table then agree with the engine (a
+ * read's plan inside the write, such as the order an aggregate's rows come in). */
+static int write_plan_dependent(fz_run *r, const char *sql, const side *e, dbuf *why)
+{
+    sqlite3 *main_sq = r->sq;
+    char names[64][64];
+    int ncol, v = FZ_DIFF;
+    side q;
+    dbuf w = {0};
+
+    if (sqlite3_open(":memory:", &r->sq) != SQLITE_OK) {
+        sqlite3_close(r->sq);
+        r->sq = main_sq;
+        return 0;
+    }
+    sqlite3_test_control(SQLITE_TESTCTRL_OPTIMIZATIONS, r->sq, 0xffffffff);
+    for (int i = 0; i < r->nhist; i++) {
+        run_sq(r, r->hist[i], &q, names, &ncol);
+        side_free(&q);
+    }
+    run_sq(r, sql, &q, names, &ncol);
+    v = compare(sql, &q, e, names, ncol, "unoptimized", r->rowid_apart ? 2 : 1, &w);
+    if (v == FZ_SAME && dump_diff(r, &w))
+        v = FZ_DIFF;
+    side_free(&q);
+    dbuf_free(&w);
+    sqlite3_close(r->sq);
+    r->sq = main_sq;
+    if (v == FZ_SAME)
+        dbuf_puts(why, " (SQLite without optimizations, from the case's start, agrees with the engine)");
+    return v == FZ_SAME;
+}
+
 int fz_run_stmt(fz_run *r, const char *sql, dbuf *why)
 {
     side q, e;
@@ -527,6 +566,8 @@ int fz_run_stmt(fz_run *r, const char *sql, dbuf *why)
         if (dump_diff(r, why))
             v = FZ_DIFF;
     }
+    if (v == FZ_DIFF && q.prepared && !q.readonly && write_plan_dependent(r, sql, &e, why))
+        v = FZ_PLAN;
     /* a read again with every table a full scan (outside a transaction: the other connection
      * sees only what is committed) */
     if (v == FZ_SAME && q.prepared && q.readonly && q.autocommit && fz_is_query(sql)) {
@@ -556,6 +597,14 @@ int fz_run_stmt(fz_run *r, const char *sql, dbuf *why)
         r->st->diffs++;
     side_free(&q);
     side_free(&e);
+    if (r->nhist == r->caphist) {
+        r->caphist = r->caphist ? r->caphist * 2 : 64;
+        r->hist = realloc(r->hist, sizeof *r->hist * (size_t)r->caphist);
+        if (!r->hist)
+            exit(2);
+    }
+    if (!(r->hist[r->nhist++] = strdup(sql)))
+        exit(2);
     return v;
 }
 

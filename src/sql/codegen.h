@@ -144,6 +144,7 @@ typedef struct {
     const idb_sql_tabinfo *trig_ti; /* the table its trigger is on, NULL = the statement itself */
     int orconf;                 /* the firing statement's OR conflict (0 = each step's own) */
     int multi_write;            /* SQLite's isMultiWrite (a single-row INSERT leaves it 0) */
+    int may_abort;              /* SQLite's mayAbort where no op shows it (idb_cg_finish scans the rest) */
     /* labels: -1 - k is label k */
     int *labels;
     int nlabels, caplabels;
