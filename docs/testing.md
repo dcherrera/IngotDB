@@ -182,7 +182,8 @@ the SQLite oracle and on IngotDB and compared by spec §26.3.
   repro (the part that differs from SQLite).
 - **Not differences** (counted in the last line): **ties** (DISTINCT / GROUP BY / min / max / a
   compound keeping one of two equal numbers, 1 or 1.0); **plan-dependent** (SQLite with every
-  optimization off gives the engine's answer; a value error, malformed JSON, integer overflow or
+  optimization off gives the engine's answer, for a write replayed from the case's start on a new
+  SQLite; a value error, malformed JSON, integer overflow or
   an fts5 query that does not parse, that one side's evaluation order reaches and the other's does
   not; a rowid at i64 max, where SQLite picks a random one; a REAL `sum()` / `avg()` / `total()`
   within 4 ulps, rounded in a join's loop order); **refused** (`unsupported: ...`).
