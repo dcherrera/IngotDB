@@ -315,9 +315,11 @@ int idb_cg_select(idb_cg *g, const idb_sql_select *s);
 int idb_cg_select_arm(idb_cg *g, const idb_sql_select *s, idb_cg_dest *d, int arm);
 /** One row in R[0..n) to d (the end of a select's row code). */
 void idb_cg_dest_put(idb_cg *g, const idb_cg_dest *d, int R, int n);
-/** LIMIT / OFFSET into r[rL], r[rL + 1] (0 = none); jumps to end when LIMIT is 0. */
 /** One of v[0..n) holds a subquery (a multi-row VALUES that reads a table is made in full first). */
 int idb_cg_any_subquery(idb_sql_bx *const *v, int n);
+/** e holds a subquery (SQLite's EP_Subquery: operand order and the subquery's skip). */
+int idb_cg_has_subquery(const idb_sql_bx *e);
+/** LIMIT / OFFSET into r[rL], r[rL + 1] (0 = none); jumps to end when LIMIT is 0. */
 int idb_cg_limit(idb_cg *g, const idb_sql_select *s, int end);
 /** Bind the result list of s (expanding * and t.*) into the current scope's res / resnames. */
 int idb_cg_bind_results(idb_cg *g, const idb_sql_list *list);

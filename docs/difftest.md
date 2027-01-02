@@ -95,9 +95,10 @@ databases.
   finalize): same count, columns, storage classes and values; REAL bit-equal, except 4 ulps in a
   statement that calls `bm25(`; only storage classes in a statement that calls `random`.
 - With a top-level `ORDER BY`: the ORDER BY keys must be in the same order and rows that tie on
-  every key compare as a multiset. Keys tie as SQLite sorts them: numbers of equal value tie across
-  classes (`1` and `1.0`, `0` and `-0.0`), so their rows may come in either order. Keys are resolved to result columns (ordinal, alias, column
-  name or the expression's own text); a term that resolves to no result column makes the compare
+  every key compare as a multiset. Keys tie as SQLite sorts them: numbers of equal value tie, in
+  one class or across classes (`1` and `1.0`, `0.0` and `-0.0`), so their rows may come in either
+  order. Keys are resolved to result columns (ordinal, alias, column name or the expression's own
+  text); a term that resolves to no result column makes the compare
   strict order (it can over-report, never miss).
 - Without `ORDER BY`: a multiset compare. A result that differs only in order (or in which rows a
   `LIMIT` or an early reset kept) is **order-dependent**: reported once per template, not a

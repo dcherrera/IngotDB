@@ -592,9 +592,12 @@ op for op where it shows: `codegen_cons.c`, `codegen_upsert.c`, `codegen_fk.c`, 
     where the plan evaluates it. SQLite folds some expressions at parse time (`x > NULL`, `NULL % x`), drives an `IN`
     from its subquery, and orders rows by its plan; which row fails first is the plan's too. IngotDB now skips what
     SQLite never evaluates: an EXISTS's values, a FROM subquery its loops never reach, a WHERE term with a subquery in a
-    loop that never runs, the other side of `x AND 0`.
+    loop that never runs, the other side of `x AND 0`, and a subquery on one side of AND / OR, a comparison or arithmetic
+    when the other side decides (that side goes first, SQLite's exprEvalRhsFirst: an uncorrelated subquery in an UPDATE
+    first runs at the row that reaches it).
   - `last_insert_rowid()` after a statement that failed: SQLite may have inserted a row before the error (a streamed
-    INSERT ... SELECT, its multi-write rule for foreign keys); IngotDB makes an INSERT ... SELECT's rows first.
+    INSERT ... SELECT, a multi-row VALUES, its multi-write rule for foreign keys); IngotDB makes those rows first. The
+    value stays apart until the next statement that inserts.
   - A multi-row VALUES with a subquery, a trigger or an UPSERT is made in full before the first insert (SQLite does so
     when it reads the target table): only `changes()` or `last_insert_rowid()` inside a later row can tell.
 

@@ -19,7 +19,8 @@
  * argument" come after binding (code generation in SQLite). Offsets match sqlite3_error_offset.
  *
  * Evaluation follows SQLite's generated code: value context evaluates both sides of AND / OR
- * (unless an always-true/false literal simplifies it away); conditions (CASE WHEN, iif) jump and
+ * (unless an always-true/false literal simplifies it away, or one side holds a subquery:
+ * codegen_expr.c); conditions (CASE WHEN, iif) jump and
  * short-circuit; coalesce / ifnull / CASE branches are lazy; an IN list of 3 or more constants
  * is evaluated in full before the match (SQLite builds an ephemeral index).
  */

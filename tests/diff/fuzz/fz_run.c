@@ -39,6 +39,7 @@ struct fz_run {
     char root[1024], dir[1200];
     fz_stats *st;
     int last_ok; /* SQLite ran the last statement without an error */
+    int rowid_apart; /* a statement failed since last_insert_rowid() was last alike */
 };
 
 typedef struct {
@@ -307,7 +308,8 @@ static int row_cmp_num(const void *pa, const void *pb)
     return 0;
 }
 
-/* Compare the engine's side e with SQLite's q. */
+/* Compare the engine's side e with SQLite's q; conn_state 1: changes(), last_insert_rowid() and
+ * autocommit too, 2: all but last_insert_rowid(). */
 static int compare(const char *sql, const side *q, const side *e, char names[][64], int ncol, const char *who,
                    int conn_state, dbuf *why)
 {
@@ -352,8 +354,9 @@ static int compare(const char *sql, const side *q, const side *e, char names[][6
     int dml = has_word_at_start(sql, "INSERT") || has_word_at_start(sql, "UPDATE") || has_word_at_start(sql, "DELETE") ||
               has_word_at_start(sql, "REPLACE");
     /* last_insert_rowid() after a statement that failed: whether SQLite inserted a row before the error
-     * is its plan (a streamed INSERT ... SELECT, its multi-write rule for foreign keys): not compared */
-    int rowid_cmp = q->rc == SQLITE_DONE;
+     * is its plan (a streamed INSERT ... SELECT, its multi-write rule for foreign keys): not compared,
+     * there or after it, until a statement that succeeds leaves both alike (fz_run_stmt) */
+    int rowid_cmp = q->rc == SQLITE_DONE && conn_state == 1;
     if (conn_state && ((dml && q->changes != e->changes) || (rowid_cmp && q->rowid != e->rowid) ||
                        q->autocommit != e->autocommit)) {
         dbuf_printf(why, "%s: changes %lld/%lld rowid %lld/%lld autocommit %d/%d", who, (long long)q->changes,
@@ -497,7 +500,11 @@ int fz_run_stmt(fz_run *r, const char *sql, dbuf *why)
     run_sq(r, sql, &q, names, &ncol);
     r->last_ok = q.prepared && q.rc == SQLITE_DONE;
     run_en(r->c, sql, &e);
-    v = compare(sql, &q, &e, names, ncol, "planner on", 1, why);
+    v = compare(sql, &q, &e, names, ncol, "planner on", r->rowid_apart ? 2 : 1, why);
+    if (q.prepared && e.prepared && (q.rc != SQLITE_DONE || e.rc != SQLITE_DONE))
+        r->rowid_apart = 1;
+    else if (q.prepared && e.prepared && q.rowid == e.rowid)
+        r->rowid_apart = 0;
     if (v == FZ_DIFF && q.prepared && q.readonly && fz_is_query(sql) && plan_dependent(r, sql, &e, why))
         v = FZ_PLAN;
     if (q.prepared && q.rc != SQLITE_DONE)

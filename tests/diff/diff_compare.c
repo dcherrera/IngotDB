@@ -342,7 +342,7 @@ static void describe(dbuf *why, const diff_rows *a, const diff_rows *b, size_t r
  * 1.0, 0 and -0.0), whose rows SQLite may give in either order. */
 static int key_tie(const diff_value *x, const diff_value *y, int max_ulps)
 {
-    if (diff_value_eq(x, y, max_ulps))
+    if (diff_value_eq(x, y, max_ulps) || (x->cls == DV_REAL && y->cls == DV_REAL && x->r == y->r))
         return 1;
     if ((x->cls != DV_INT && x->cls != DV_REAL) || (y->cls != DV_INT && y->cls != DV_REAL) || x->cls == y->cls)
         return 0;
