@@ -11,7 +11,7 @@
 #   make SAN=1 test            AddressSanitizer + UndefinedBehaviorSanitizer
 #   make crash                 the long crash suites + 30 min of fuzzing (a scheduled job)
 #   make redproof              break the library one line at a time; each break must fail a test
-#   make difftest              the SQL engine against SQLite: corpora, oracles, fuzz smoke
+#   make difftest              the SQL engine against SQLite: corpora, oracles, fuzz smoke, SQL kill
 #   make difffuzz              DIFFFUZZ_SECONDS (30 min) of idb_sqlfuzz per schema (a scheduled job)
 #   make RUN="qemu-x86_64 -cpu Nehalem" test   run each test under a launcher (CI: no-AVX CPU)
 #   make clean                 remove build/
@@ -174,15 +174,19 @@ bench: $(B)/tests/bench_idb
 $(B)/tests/test_idb_powerloss: $(B)/tests/test_idb_powerloss.o $(B)/tests/idb_io_record.o $(LIB_IDB) $(LIB_ITS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-# The long crash run (spec §14.2, gate G-H): 10,000 kill -9 iterations, power cuts of a 60-transaction
+# The long crash run (spec §14.2, gates G-H and G-Q): 10,000 kill -9 iterations, 3,000 more with the
+# SQL workload (test_sql_kill, needs the oracle), power cuts of a 60-transaction
 # workload with every write failed once, every flip and cut with idb_check on each, and the
 # store-parser fuzz drivers (CRASH_FUZZ_SECONDS each, 30 minutes in all). A scheduled job
 # (tests/crash_job.sh), not make test.
 CRASH_ITERATIONS ?= 10000
+CRASH_SQL_ITERATIONS ?= 3000
+SQL_KILL := $(B)/oracle/test_sql_kill
 CRASH_FUZZ_SECONDS ?= 600
-crash: $(B)/tests/test_idb_kill $(B)/tests/test_idb_powerloss $(B)/tests/test_idb_corrupt
+crash: $(B)/tests/test_idb_kill $(B)/tests/test_idb_powerloss $(B)/tests/test_idb_corrupt $(SQL_KILL)
 	@mkdir -p $(TEST_TMP)
 	tests/run_capped.sh $(RUN) $(B)/tests/test_idb_kill --iterations $(CRASH_ITERATIONS)
+	tests/run_capped.sh $(RUN) $(SQL_KILL) --iterations $(CRASH_SQL_ITERATIONS)
 	$(RUN) $(B)/tests/test_idb_powerloss --txns 60 --write-step 1
 	$(RUN) $(B)/tests/test_idb_corrupt --check-every 1
 	$(MAKE) fuzz-idb-driver FUZZ_SECONDS=$(CRASH_FUZZ_SECONDS)
@@ -683,9 +687,29 @@ difftest: $(DIFF_BIN) $(TABLE_ORACLE) $(VM_ORACLE) $(QUERY_ORACLE) $(CONS_ORACLE
 	$(MAKE) --no-print-directory compattest
 	$(MAKE) --no-print-directory cli-import-corpora
 	$(MAKE) --no-print-directory sqlfuzz-regress sqlfuzz-smoke
+	$(MAKE) --no-print-directory sql-kill
+
+# Spec §14.2 suite 2 with a SQL workload (tests/oracle/test_sql_kill.c): kill -9 mid-statement,
+# mid-trigger, mid-text-index update; the store against SQLite after every kill. 150 kills here,
+# CRASH_SQL_ITERATIONS in make crash. It spawns children: under tests/run_capped.sh.
+SQL_KILL_ITERATIONS ?= 150
+
+$(B)/oracle/test_sql_kill.o: tests/oracle/test_sql_kill.c $(ORACLE_DIR)/sqlite3.c | submodule-check
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) $(IDB_WARN) $(CPPFLAGS_ALL) -Itests -Itests/oracle -isystem $(ORACLE_DIR) \
+	    -DIDB_TEST_TMPDIR='"$(TEST_TMP)"' -c -o $@ $<
+
+$(SQL_KILL): $(B)/oracle/test_sql_kill.o $(B)/oracle/sqlite3.o $(LIB_IDB) $(LIB_ITS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+.PHONY: sql-kill
+sql-kill: $(SQL_KILL)
+	@mkdir -p $(TEST_TMP)
+	tests/run_capped.sh $(RUN) $(SQL_KILL) --iterations $(SQL_KILL_ITERATIONS)
 
 -include $(DIFF_OBJ:.o=.d) $(B)/oracle/test_sql_table_oracle.d $(B)/oracle/test_sql_vm_oracle.d \
-    $(B)/oracle/test_sql_query_oracle.d $(B)/oracle/test_sql_ddl_oracle.d $(B)/oracle/test_sql_view_oracle.d
+    $(B)/oracle/test_sql_query_oracle.d $(B)/oracle/test_sql_ddl_oracle.d $(B)/oracle/test_sql_view_oracle.d \
+    $(B)/oracle/test_sql_kill.d
 
 # ---- the SQL grammar fuzzer (spec v2 §26.4, docs/testing.md) ----
 # idb_sqlfuzz: random statements over a schema on the oracle and the engine (planner on and
