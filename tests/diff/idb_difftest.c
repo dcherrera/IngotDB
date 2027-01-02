@@ -11,7 +11,7 @@
  *
  *   idb_difftest [-a BACKEND] [-b BACKEND] [--work DIR] [--dump none|end|txn] [--no-clock-pin]
  *                [--strict-fidelity] [--errmsg-all] [--max-report N]
- *                [--expect any|green|red|orderdep] corpus...
+ *                [--orderdep-log FILE] [--expect any|green|red|orderdep] corpus...
  *   idb_difftest --list
  *
  * Exit: 0 when the verdict matches --expect (default any: no mismatch; order-dependent results
@@ -28,7 +28,8 @@ static int usage(void)
 {
     fprintf(stderr, "usage: idb_difftest [-a BACKEND] [-b BACKEND] [--work DIR] [--dump none|end|txn]\n"
                     "                    [--no-clock-pin] [--strict-fidelity] [--errmsg-all]\n"
-                    "                    [--max-report N] [--expect any|green|red|orderdep] corpus...\n"
+                    "                    [--max-report N] [--orderdep-log FILE]\n"
+                    "                    [--expect any|green|red|orderdep] corpus...\n"
                     "       idb_difftest --list\n");
     return 2;
 }
@@ -74,6 +75,12 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--errmsg-all") == 0) o.errmsg_all = 1;
         else if (strcmp(a, "--max-report") == 0 && more) o.max_report = atoi(argv[++i]);
         else if (strcmp(a, "--expect") == 0 && more) expect = argv[++i];
+        else if (strcmp(a, "--orderdep-log") == 0 && more) {
+            if (!(o.orderdep_log = fopen(argv[++i], "a"))) {
+                perror(argv[i]);
+                return 2;
+            }
+        }
         else if (a[0] == '-') return usage();
         else {
             first = i;

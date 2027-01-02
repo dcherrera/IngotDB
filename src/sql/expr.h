@@ -134,6 +134,13 @@ void idb_sql_binder_init(idb_sql_binder *b, idb_sql_arena *arena, const char *sq
  *  idb_sql_bind_finish. */
 int idb_sql_bind_expr(idb_sql_binder *b, const idb_sql_expr *e, idb_sql_bx **out);
 
+/** What SQLite's parser makes an integer (the value, or -1 for anything else): <literal> IS [NOT]
+ *  NULL is 0 / 1 (sqlite3PExprIsNull); x AND y is 0 when either side is the literal 0 (or one of
+ *  these) and neither holds a function call outside a subquery (sqlite3ExprAnd). The other side
+ *  is then never resolved, and an ORDER BY / GROUP BY term of either form is a column number. */
+int idb_sql_fold_isnull(const idb_sql_expr *e);
+int idb_sql_fold_and(const idb_sql_expr *e);
+
 /** The errors SQLite raises after name resolution: a DISTINCT aggregate without exactly one
  *  argument, then "hex literal too big" (the last one). */
 int idb_sql_bind_finish(idb_sql_binder *b);

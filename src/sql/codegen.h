@@ -76,6 +76,11 @@ typedef struct {
     int nusing;
     uint64_t dep;               /* LEFT: the FROM items its ON may reference (it and before) */
     int qualified;              /* REG: only a qualified name (new.x) reads it */
+    int noaff;                  /* REG: its columns have no affinity, SQLite's new.k = 0 being false for
+                                 * the text '0' in a TEXT column: 1 NEW / OLD (TK_TRIGGER; the rowid
+                                 * stays INTEGER), 2 excluded (the rowid too) */
+    int mat_body, mat_ret, mat_flag; /* ROWS: the subroutine that materializes it, its return register
+                                 * and its done flag (mat_body 0: made where the FROM is) */
 } idb_cg_src;
 
 /** (cursor, slot) -> register: a subquery's outer references, a GROUP BY's saved columns. */
@@ -311,6 +316,8 @@ int idb_cg_select_arm(idb_cg *g, const idb_sql_select *s, idb_cg_dest *d, int ar
 /** One row in R[0..n) to d (the end of a select's row code). */
 void idb_cg_dest_put(idb_cg *g, const idb_cg_dest *d, int R, int n);
 /** LIMIT / OFFSET into r[rL], r[rL + 1] (0 = none); jumps to end when LIMIT is 0. */
+/** One of v[0..n) holds a subquery (a multi-row VALUES that reads a table is made in full first). */
+int idb_cg_any_subquery(idb_sql_bx *const *v, int n);
 int idb_cg_limit(idb_cg *g, const idb_sql_select *s, int end);
 /** Bind the result list of s (expanding * and t.*) into the current scope's res / resnames. */
 int idb_cg_bind_results(idb_cg *g, const idb_sql_list *list);

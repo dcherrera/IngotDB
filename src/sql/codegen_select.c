@@ -44,16 +44,20 @@ static const char *ordinal(int n, char *buf, size_t cap)
 }
 
 /* The integer an ORDER BY / GROUP BY term is (sqlite3ExprIsInteger: an integer literal, + / -
- * of one, fitting 32 bits); 0 = not one. */
+ * of one, fitting 32 bits, or what the parser made 0 / 1: a literal IS [NOT] NULL, x AND 0); 0 = not one. */
 static int term_integer(const idb_sql_expr *e, int *v)
 {
-    int sign = 1;
+    int sign = 1, f;
     long long x = 0;
 
     while (e && e->kind == IDB_SQL_E_UNARY && (e->op == IDB_SQL_OP_POS || e->op == IDB_SQL_OP_NEG)) {
         if (e->op == IDB_SQL_OP_NEG)
             sign = -sign;
         e = e->left;
+    }
+    if ((f = idb_sql_fold_isnull(e)) >= 0 || (f = idb_sql_fold_and(e)) >= 0) {
+        *v = sign * f;
+        return 1;
     }
     if (!e || e->kind != IDB_SQL_E_INTEGER || !e->text)
         return 0;
@@ -615,7 +619,10 @@ int idb_cg_select_arm(idb_cg *g, const idb_sql_select *s, idb_cg_dest *d, int ar
             return idb_cg_pop(g, &sc);
         if (ordered)
             o.sorter = -1;
-        for (int i = 0; i < o.n; i++)
+        /* EXISTS needs no values (selectInnerLoop's SRT_Exists): an error in the select list
+         * is never raised */
+        int values = d->kind != IDB_CG_DEST_EXISTS || o.distinct >= 0 || o.sorter >= 0;
+        for (int i = 0; values && i < o.n; i++)
             idb_cg_expr(g, sc.res[i], o.R + i);
         idb_cg_emit_row(g, &o, w.skip);
         idb_cg_where_end(g, &w);

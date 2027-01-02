@@ -2,7 +2,8 @@
 
 IngotDB's SQL engine must give the same answers as SQLite 3.54.0 on every statement the stores
 run. The harness replays a recorded **corpus** of SQLite API calls on two backends at once and
-compares them call by call. Until the engine exists, the oracle is compared with itself and with
+compares them call by call. Until the engine exists, the oracle is compa             [--strict-fidelity] [--errmsg-all] [--max-report N] [--orderdep-log FILE]
+             [--expect any|green|red|orderdep] corpus... with itself and with
 deliberately broken copies of itself, which proves the harness can fail.
 
 ```
@@ -30,7 +31,7 @@ Makefile, FTS5 included).
 
 ```
 idb_difftest [-a BACKEND] [-b BACKEND] [--work DIR] [--dump none|end|txn] [--no-clock-pin]
-             [--strict-fidelity] [--errmsg-all] [--max-report N]
+             [--strict-fidelity] [--errmsg-all] [--max-report N] [--orderdep-log FILE]
              [--expect any|green|red|orderdep] corpus...
 idb_difftest --list
 ```
@@ -44,6 +45,9 @@ idb_difftest --list
 - `--expect`: exit 0 when the verdict matches: `any` (no mismatch; order-dependent allowed),
   `green` (no mismatch, nothing order-dependent), `red` (a mismatch), `orderdep` (order-dependent,
   no mismatch). Exit 2 is a usage or I/O error.
+- `--orderdep-log FILE`: append each order-dependent template once per corpus (corpus, the
+  prepare call's `file:line` in the recorded program, SQL). `-b pert-reorder` lists every
+  multi-row template without `ORDER BY` that way: the candidates whose callers gate G-Q checks.
 
 One line per corpus: events, executions, dumps, mismatches, order-dependent executions, and
 fidelity drift (how often backend `a` did not reproduce a recorded result; `--strict-fidelity`
@@ -91,7 +95,8 @@ databases.
   finalize): same count, columns, storage classes and values; REAL bit-equal, except 4 ulps in a
   statement that calls `bm25(`; only storage classes in a statement that calls `random`.
 - With a top-level `ORDER BY`: the ORDER BY keys must be in the same order and rows that tie on
-  every key compare as a multiset. Keys are resolved to result columns (ordinal, alias, column
+  every key compare as a multiset. Keys tie as SQLite sorts them: numbers of equal value tie across
+  classes (`1` and `1.0`, `0` and `-0.0`), so their rows may come in either order. Keys are resolved to result columns (ordinal, alias, column
   name or the expression's own text); a term that resolves to no result column makes the compare
   strict order (it can over-report, never miss).
 - Without `ORDER BY`: a multiset compare. A result that differs only in order (or in which rows a

@@ -308,6 +308,8 @@ static idb_sql_bx *simplified(idb_sql_bx *x)
 
 static idb_sql_bx *bind_andor(bind_state *s, const idb_sql_expr *e)
 {
+    if (idb_sql_fold_and(e) == 0) /* the parser's 0: neither side is resolved (sqlite3ExprAnd) */
+        return lit_int(s, e->off, 0);
     idb_sql_bx *l = idb_sql_bind_node(s, e->left);
     idb_sql_bx *r = s->abort ? NULL : idb_sql_bind_node(s, e->right);
     idb_sql_bx *x = binary(s, e->op == IDB_SQL_OP_AND ? IDB_SQL_BX_AND : IDB_SQL_BX_OR, 0, e->off,
@@ -614,4 +616,75 @@ int idb_sql_bind_finish(idb_sql_binder *b)
         return b->err.code;
     }
     return IDB_SQL_OK;
+}
+
+/* ---- what SQLite's parser folds (expr.h) ---- */
+
+int idb_sql_fold_isnull(const idb_sql_expr *e)
+{
+    const idb_sql_expr *l;
+    int notnull;
+
+    if (!e)
+        return -1;
+    if (e->kind == IDB_SQL_E_ISNULL || e->kind == IDB_SQL_E_NOTNULL) {
+        l = e->left;
+        notnull = e->kind == IDB_SQL_E_NOTNULL;
+    } else if (e->kind == IDB_SQL_E_BINARY && (e->op == IDB_SQL_OP_IS || e->op == IDB_SQL_OP_ISNOT) && e->right &&
+               e->right->kind == IDB_SQL_E_NULL) {
+        l = e->left;
+        notnull = e->op == IDB_SQL_OP_ISNOT;
+    } else {
+        return -1;
+    }
+    while (l && l->kind == IDB_SQL_E_UNARY && (l->op == IDB_SQL_OP_POS || l->op == IDB_SQL_OP_NEG))
+        l = l->left;
+    if (!l || (l->kind != IDB_SQL_E_INTEGER && l->kind != IDB_SQL_E_FLOAT && l->kind != IDB_SQL_E_STRING &&
+               l->kind != IDB_SQL_E_BLOB))
+        return -1;
+    return notnull;
+}
+
+/* The literal 0 as SQLite's parser reads an integer token (EP_IsFalse): decimal or hex zeros. */
+static int literal_zero(const idb_sql_expr *e)
+{
+    const char *t;
+
+    if (!e || e->kind != IDB_SQL_E_INTEGER || !e->text)
+        return 0;
+    t = e->text;
+    if (t[0] == '0' && (t[1] == 'x' || t[1] == 'X'))
+        t += 2;
+    if (!*t)
+        return 0;
+    for (; *t; t++) {
+        if (*t != '0')
+            return 0;
+    }
+    return 1;
+}
+
+/* A function call in e outside its subqueries (EP_HasFunc; LIKE and GLOB are calls to SQLite). */
+static int has_call(const idb_sql_expr *e)
+{
+    if (!e)
+        return 0;
+    if (e->kind == IDB_SQL_E_FUNCTION || e->kind == IDB_SQL_E_LIKE)
+        return 1;
+    if (has_call(e->left) || has_call(e->right) || has_call(e->third))
+        return 1;
+    for (int i = 0; e->list && i < e->list->n; i++) {
+        if (has_call(e->list->items[i].expr))
+            return 1;
+    }
+    return 0;
+}
+
+int idb_sql_fold_and(const idb_sql_expr *e)
+{
+    if (!e || e->kind != IDB_SQL_E_BINARY || e->op != IDB_SQL_OP_AND || !e->left || !e->right)
+        return -1;
+    int lf = literal_zero(e->left) || idb_sql_fold_isnull(e->left) == 0 || idb_sql_fold_and(e->left) == 0;
+    int rf = literal_zero(e->right) || idb_sql_fold_isnull(e->right) == 0 || idb_sql_fold_and(e->right) == 0;
+    return (lf || rf) && !has_call(e->left) && !has_call(e->right) ? 0 : -1;
 }

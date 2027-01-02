@@ -344,6 +344,8 @@ int idb_sql_prepare(idb_sql_conn *c, const char *sql, long long nbytes, idb_sql_
         free(s);
         return set_error(c, IDB_VM_NOMEM, 0, -1, "out of memory");
     }
+    for (int i = 0; i < s->nparams; i++) /* an unbound parameter is NULL */
+        idb_sql_value_init(&s->params[i]);
     s->next = c->stmts;
     if (c->stmts)
         c->stmts->prev = s;

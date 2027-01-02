@@ -200,6 +200,36 @@ static void test_misc(void)
     CHECK_EQ_INT(sqlite3_close(db), SQLITE_OK);
 }
 
+/* A parameter never bound is NULL (the 2026-12 engine read an unset value as neither NULL nor a
+ * number: ? IS NULL was false, NOT IN (?, ?) was true, and an INSERT stored a value no read could
+ * decode; found by make difftest on mail's corpora). */
+static void test_unbound(void)
+{
+    sqlite3 *db = NULL;
+    sqlite3_stmt *s = NULL;
+
+    CHECK_EQ_INT(sqlite3_open(at("u.db"), &db), SQLITE_OK);
+    CHECK_EQ_INT(sqlite3_exec(db, "CREATE TABLE u(a, b)", NULL, NULL, NULL), SQLITE_OK);
+    CHECK_EQ_INT(sqlite3_prepare_v2(db, "SELECT ?1 IS NULL, 'a' IN (?2), 3 NOT IN (?3, ?4), typeof(?5)", -1, &s, NULL),
+                 SQLITE_OK);
+    CHECK_EQ_INT(sqlite3_step(s), SQLITE_ROW);
+    CHECK_EQ_INT(sqlite3_column_int(s, 0), 1);
+    CHECK_EQ_INT(sqlite3_column_type(s, 1), SQLITE_NULL);
+    CHECK_EQ_INT(sqlite3_column_type(s, 2), SQLITE_NULL);
+    CHECK(strcmp((const char *)sqlite3_column_text(s, 3), "null") == 0);
+    CHECK_EQ_INT(sqlite3_finalize(s), SQLITE_OK);
+    CHECK_EQ_INT(sqlite3_prepare_v2(db, "INSERT INTO u VALUES (?, ?)", -1, &s, NULL), SQLITE_OK);
+    sqlite3_bind_int(s, 1, 7);
+    CHECK_EQ_INT(sqlite3_step(s), SQLITE_DONE);
+    CHECK_EQ_INT(sqlite3_finalize(s), SQLITE_OK);
+    CHECK_EQ_INT(sqlite3_prepare_v2(db, "SELECT a, typeof(b) FROM u", -1, &s, NULL), SQLITE_OK);
+    CHECK_EQ_INT(sqlite3_step(s), SQLITE_ROW);
+    CHECK_EQ_INT(sqlite3_column_int(s, 0), 7);
+    CHECK(strcmp((const char *)sqlite3_column_text(s, 1), "null") == 0);
+    CHECK_EQ_INT(sqlite3_finalize(s), SQLITE_OK);
+    CHECK_EQ_INT(sqlite3_close(db), SQLITE_OK);
+}
+
 IDB_TEST_MAIN("test_sql_api")
 {
     snprintf(DIR_, sizeof DIR_, "%s", idb_test_dir("sql_api"));
@@ -208,5 +238,6 @@ IDB_TEST_MAIN("test_sql_api")
     test_library();
     test_busy_timeout();
     test_misc();
+    test_unbound();
     return 0;
 }

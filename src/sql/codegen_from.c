@@ -297,6 +297,13 @@ idb_cg_src *idb_cg_rows_src(idb_cg *g, const idb_sql_select *sel, const char *na
     memset(&d, 0, sizeof d);
     d.kind = IDB_CG_DEST_ROWS;
     d.cur = cur;
+    /* Made the first time its loop is reached (SQLite's OP_Once around it), so a query whose
+     * outer loops or constant WHERE end first never runs it: here only its done flag is
+     * cleared (each run of the enclosing query), and the body is a subroutine plan.c calls. */
+    int flag = idb_cg_reg(g, 1), ret = idb_cg_reg(g, 1), skip = idb_cg_label(g), body = idb_cg_label(g);
+    idb_cg_op(g, IDB_OP_Integer, 0, flag, 0);
+    idb_cg_op(g, IDB_OP_Goto, 0, skip, 0);
+    idb_cg_here(g, body);
     idb_cg_at(g, idb_cg_op(g, IDB_OP_SorterOpen, cur, 0, 0))->p4.z = "";
     sc->nsrc = 0; /* the body sees the scopes outside, never the FROM items beside it */
     if (view) { /* a view's body sees nothing of the statement: no columns, no CTEs */
@@ -308,6 +315,11 @@ idb_cg_src *idb_cg_rows_src(idb_cg *g, const idb_sql_select *sel, const char *na
     sc->outer = outer;
     sc->with = with;
     s = &sc->src[idx];
+    idb_cg_op(g, IDB_OP_Return, ret, 0, 0);
+    idb_cg_here(g, skip);
+    s->mat_body = body;
+    s->mat_ret = ret;
+    s->mat_flag = flag;
     if (g->rc)
         return NULL;
     n = d.nres;

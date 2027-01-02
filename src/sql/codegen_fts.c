@@ -360,9 +360,17 @@ int idb_cg_fts_insert(idb_cg *g, const idb_sql_insert *ins)
     idb_cg_op(g, IDB_OP_OpenWrite, cur, 0, 0);
     base = idb_cg_reg(g, ncol + 3);
     int tmp = nrows > 1 ? idb_cg_reg(g, nv ? nv : 1) : 0;
+    /* a row reads a table: every row is made before the first write (codegen_dml.c) */
+    int all = nrows > 1 && idb_cg_any_subquery(vals, nrows * nv) ? idb_cg_reg(g, nrows * (nv ? nv : 1)) : 0;
+    for (int r = 0; all && r < nrows; r++) {
+        for (int i = 0; i < nv; i++)
+            idb_cg_expr(g, vals[r * nv + i], all + r * nv + i);
+    }
     for (int r = 0; r < nrows && !g->rc; r++) {
         idb_sql_bx **row = vals + r * nv;
-        if (tmp) { /* multi-row VALUES: the row as written, then into place */
+        if (all) {
+            tmp = all + r * nv;
+        } else if (tmp) { /* multi-row VALUES: the row as written, then into place */
             for (int i = 0; i < nv; i++)
                 idb_cg_expr(g, row[i], tmp + i);
         }
