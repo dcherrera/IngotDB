@@ -8,6 +8,8 @@
  * @issues None
  * @todo None
  */
+#define _XOPEN_SOURCE 700 /* nftw on glibc */
+
 #include <ctype.h>
 #include <errno.h>
 #include <ftw.h>
