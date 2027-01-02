@@ -42,12 +42,16 @@ struct ib_file {
 };
 
 /* IDB_DIFF_SEAL: auto (the default, v1's background sealing), sync (seal after every
- * autocommit statement, logs frozen at 64 KiB: the same states, no seal thread), off. */
+ * autocommit statement, logs frozen at 64 KiB: the same states, no seal thread), off.
+ * IDB_DIFF_SPILL=N: every engine connection spills a statement's sorters and ephemeral tables
+ * past N bytes (1 forces the spill path on every temporary; spec v2 §23.4.1). */
 enum { IB_SEAL_AUTO = 0, IB_SEAL_SYNC, IB_SEAL_OFF };
 
 typedef struct {
     unsigned plan;       /* IDB_SQL_PLAN_SCAN for ingotdb-planoff */
     int seal;            /* IB_SEAL_* */
+    size_t spill;        /* IDB_DIFF_SPILL: each statement's memory budget before it spills (0 = 64 MiB) */
+    uint64_t spills;     /* statements whose temporaries spilled, summed at each engine close */
     int64_t now_ms;      /* the corpus's pinned 'now' (unix ms; 0 = the real clock) */
     ib_file *files;
     int memseq;

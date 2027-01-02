@@ -333,6 +333,8 @@ int ib_open_engine(ib_ctx *x, ib_conn *c)
     if (idb_sql_conn_open(c->db, &c->c) != IDB_VM_OK)
         return DRC_ERROR;
     idb_sql_conn_set_plan(c->c, x->plan);
+    if (x->spill)
+        idb_sql_conn_set_spill(c->c, x->spill);
     if (x->now_ms) {
         idb_sql_conn_env(c->c)->now = pinned_now;
         idb_sql_conn_env(c->c)->now_user = x;
@@ -348,6 +350,8 @@ void ib_close_engines(ib_file *f)
             s->en = NULL;
             s->gen = -1;
         }
+        if (k->c)
+            ((ib_ctx *)k->base.be->ctx)->spills += idb_sql_conn_spills(k->c);
         idb_sql_conn_close(k->c);
         idb_close(k->db);
         k->c = NULL;

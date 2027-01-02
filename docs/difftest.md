@@ -153,3 +153,7 @@ and rebuilds go to stderr at the end.
 
 The store corpora live in the store repos (private): extract them to a scratch directory and run
 `idb_difftest -a sqlite -b ingotdb --work DIR corpus...`; nothing from them is committed here.
+`IDB_DIFF_SPILL=N` gives every engine connection an N-byte temporary budget (`1` spills every sorter, set and
+ephemeral table; stderr counts the statements that spilled); `make difftest` runs the public corpora that way too.
+`tests/diff/corpora_job.sh CORPORA [CC]` is the scheduled replay: `CORPORA/<store>/*.sqlrec` beside a copy of the
+tree, each store on `ingotdb`, `ingotdb-planoff` and forced spill, a summary line per run.
