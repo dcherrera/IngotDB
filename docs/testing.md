@@ -196,6 +196,7 @@ make sqlfuzz-regress                      # replay tests/diff/fuzz/regress/ (in 
 make sqlfuzz-smoke                        # 40 cases per public schema (in make difftest)
 make difffuzz [DIFFFUZZ_SECONDS=1800] [FUZZ_SEED=1] [FUZZ_SCHEMAS="store.sql ..."]
 idb_sqlfuzz --schema S.sql --seed N --cases K | --seconds T [--work DIR] [--out DIR]
+idb_sqlfuzz --schema S.sql --prepare T.txt # every template (one per line) prepares alike on both sides
 idb_sqlfuzz --replay CASE.sql...          # every statement must match
 idb_sqlfuzz --minimize CASE.sql OUT.sql
 IDB_SQLFUZZ_TRACE=1 idb_sqlfuzz ...       # print each statement first (a crash names its statement)
@@ -213,7 +214,8 @@ a table for `results/diff_gate_<store>.md`. SQLite 3.54.0 renders REAL with 17 d
 rendering mutant is 15.
 
 **Gate G-Q** per store (`results/diff_gate_<store>.md` in the project notes): every template of the
-store prepares and matches on its corpora (`ingotdb`, `ingotdb-planoff`), no unresolved
+store prepares and matches on its corpora (`ingotdb`, `ingotdb-planoff`) and every catalogued template prepares
+alike (`--prepare`, the ones the corpora never run included), no unresolved
 order-dependent template (`-b pert-reorder --orderdep-log` lists the candidates; each caller is
 checked), 30 minutes of `idb_sqlfuzz` on the store's schema with no difference, every mutant
 caught, and the crash suites with a SQL workload green.
