@@ -5,8 +5,9 @@
  * @brief Spec §14.2 suite 2 with a SQL workload (gate G-Q, spec v2 §26.6): kill -9 mid-statement,
  *        mid-trigger and mid-text-index update. The parent runs one child at a time on one store;
  *        the child runs seeded SQL transactions through the engine (multi-row INSERTs whose
- *        triggers write a log, UPDATEs and DELETEs, conflicts that roll back one statement,
- *        documents kept in an fts5 index by triggers, a junk transaction that rolls back), writing
+ *        triggers write a log, UPDATEs and DELETEs (of the newest AUTOINCREMENT rows too), conflicts
+ *        that roll back one statement, documents kept in an fts5 index by triggers, a junk
+ *        transaction that rolls back), writing
  *        "A n" after the COMMIT of transaction n returns; the parent SIGKILLs it and checks.
  *
  * @status Active (make difftest: 150 kills; make crash: 3,000).
@@ -127,7 +128,7 @@ static void txn_make(uint64_t seed, uint64_t n, int junk, txn_sql *x)
     x->n = 0;
     add(x, "BEGIN IMMEDIATE");
     for (int i = 0, k = 1 + (int)rng_below(&r, 5); i < k; i++) {
-        switch (rng_below(&r, 7)) {
+        switch (rng_below(&r, 8)) {
         case 0: { /* several rows, each firing t_ai; a large value goes to a blob extent */
             int big = rng_below(&r, 6) == 0;
             add(x, "INSERT INTO t(n, v, w) VALUES (%" PRIu64 ", 'v%" PRIu64 "-%d', %s), (%" PRIu64
@@ -154,6 +155,9 @@ static void txn_make(uint64_t seed, uint64_t n, int junk, txn_sql *x)
             words(&r, w, sizeof w);
             add(x, "UPDATE doc SET body = '%s' WHERE id IN (SELECT id FROM doc ORDER BY id DESC LIMIT %d)", w,
                 1 + (int)rng_below(&r, 3));
+            break;
+        case 6: /* the newest log rows go: AUTOINCREMENT must not give their ids again */
+            add(x, "DELETE FROM log WHERE id > (SELECT max(id) FROM log) - %d", 1 + (int)rng_below(&r, 3));
             break;
         default:
             add(x, "DELETE FROM doc WHERE id %% 4 = %d AND id < (SELECT max(id) FROM doc) - 6", (int)rng_below(&r, 4));
