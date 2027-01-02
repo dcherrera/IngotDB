@@ -683,11 +683,12 @@ char *ib_state_diff(ib_ctx *x, ib_conn *c)
     objs sh = {0}, en = {0};
     sb out = {0};
     idb_txn *tx = NULL;
-    refusal *ref = refused_of(c->f->store, 0);
+    refusal *ref;
 
     (void)x;
-    if (c->f->stale || !c->db)
+    if (!c->f || c->f->stale || !c->db) /* no store (its open failed), or one being rebuilt */
         return strdup("");
+    ref = refused_of(c->f->store, 0);
     if (c->f->path[0] && strcmp(c->f->path, ":memory:") != 0 &&
         sqlite3_open_v2(c->f->path, &ro, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK)
         sq = ro;

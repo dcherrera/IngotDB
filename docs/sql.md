@@ -601,6 +601,9 @@ op for op where it shows: `codegen_cons.c`, `codegen_upsert.c`, `codegen_fk.c`, 
     value stays apart until the next statement that inserts.
   - A multi-row VALUES with a subquery, a trigger or an UPSERT is made in full before the first insert (SQLite does so
     when it reads the target table): only `changes()` or `last_insert_rowid()` inside a later row can tell.
+  - A prepare never returns SQLITE_BUSY: IngotDB reads its schema without the database lock. SQLite's can, in a
+    rollback journal while another connection holds EXCLUSIVE (Superconnector's `test_wal_concurrent_read` switches to
+    `journal_mode = DELETE`; IngotDB has no rollback journal, §24.8.1).
 
 ### Tests
 
