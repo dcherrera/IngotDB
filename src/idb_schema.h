@@ -84,6 +84,7 @@ typedef struct idb_schema {
     idb_stable *tables;
     int nobjs;             /* triggers, in creation order */
     idb_sobj *objs;
+    int32_t user_version;  /* PRAGMA user_version (0 = none: the record stays format 1 or 2) */
     struct idb_schema *older; /* the schema this one replaced (freed together at close) */
 } idb_schema;
 
@@ -124,6 +125,15 @@ const idb_stable *idb_schema_owner(const idb_schema *s, uint64_t id, const idb_s
 int idb_schema_add_obj(idb_schema *s, int type, const char *name, const char *tbl, const char *sql);
 /** Remove the object of this type and exact name. @return 0 or IDB_ENOTFOUND */
 int idb_schema_drop_obj(idb_schema *s, int type, const char *name);
+/** Remove a table (exact name) with its indexes. Its rows stay in storage under an id no table
+ *  owns (ids are never reused): commits, seals and compaction drop them. @return 0 or
+ *  IDB_ENOTFOUND */
+int idb_schema_drop_table(idb_schema *s, const char *name);
+/** Remove index name (exact) of table. @return 0 or IDB_ENOTFOUND */
+int idb_schema_drop_index(idb_schema *s, const char *table, const char *name);
+/** 1 when id was a table or index of s's past that s no longer has (below next_obj_id, no
+ *  owner): its keys are garbage. */
+int idb_schema_dropped(const idb_schema *s, uint64_t id);
 
 /** Count of columns that existed at table version v. */
 int idb_stable_ncols_at(const idb_stable *t, uint32_t v);

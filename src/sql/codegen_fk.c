@@ -283,6 +283,17 @@ int idb_cg_fk_required(idb_cg *g, const idb_sql_tabinfo *ti, const int *ch, int 
     return have ? ret : 0;
 }
 
+int idb_cg_fk_parent(idb_cg *g, const idb_sql_tabinfo *ti)
+{
+    if (!(g->flags & IDB_SQL_FK_ON) || ti->fts || load_fks(g))
+        return 0;
+    for (int k = 0; k < g->root->nfks; k++) {
+        if (is_parent(&g->root->fks[k], ti))
+            return 1;
+    }
+    return 0;
+}
+
 void idb_cg_fk_check(idb_cg *g, const idb_sql_tabinfo *ti, int old, int new_row, const int *ch, int chng_rowid)
 {
     if (!(g->flags & IDB_SQL_FK_ON) || ti->fts || load_fks(g))

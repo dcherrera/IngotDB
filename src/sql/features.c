@@ -29,6 +29,17 @@ int idb_sql_feature_phase(int f)
     return f >= 0 && f < IDB_SQL_FEAT_COUNT ? table[f].phase : 0;
 }
 
+/* ASCII case-insensitive equality (table names). */
+static int ieq_ascii(const char *a, const char *b)
+{
+    for (; *a && *b; a++, b++) {
+        int x = *a >= 'A' && *a <= 'Z' ? *a + 32 : *a, y = *b >= 'A' && *b <= 'Z' ? *b + 32 : *b;
+        if (x != y)
+            return 0;
+    }
+    return *a == *b;
+}
+
 static void set(idb_sql_features *u, int f)
 {
     u->bits[f / 64] |= 1ULL << (f % 64);
@@ -150,7 +161,8 @@ static void scan_src(idb_sql_features *u, const idb_sql_src *s)
         if (it->subquery || it->nested)
             set(u, IDB_SQL_FEAT_FROM_SUBQUERY);
         if (it->has_args)
-            set(u, IDB_SQL_FEAT_FROM_TABLE_FUNCTION);
+            set(u, it->table.z && !it->schema.z && ieq_ascii(it->table.z, "pragma_table_info")
+                       ? IDB_SQL_FEAT_FROM_PRAGMA_TABLE_INFO : IDB_SQL_FEAT_FROM_TABLE_FUNCTION);
         if (it->indexed_by.z || it->not_indexed)
             set(u, IDB_SQL_FEAT_FROM_INDEXED_BY);
         scan_list(u, it->args);

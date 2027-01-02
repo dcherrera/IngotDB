@@ -228,7 +228,8 @@ static void pragma_fk(void)
     IS(c, "PRAGMA foreign_keys", "0;ok");
     IS(c, "PRAGMA foreign_keys = 2", "ok");
     IS(c, "PRAGMA foreign_keys", "1;ok");
-    IS(c, "PRAGMA journal_mode", "error 1: unsupported: PRAGMA");
+    IS(c, "PRAGMA journal_mode", "wal;ok"); /* Phase 17 */
+    IS(c, "PRAGMA integrity_check", "error 1: unsupported: PRAGMA integrity_check");
     /* CREATE TABLE refusals SQLite makes while it parses */
     IS(c, "CREATE TABLE w1(x CHECK(y > 0))", "error 1: no such column: y");
     IS(c, "CREATE TABLE w2(x CHECK(max(x) > 0))", "error 1: misuse of aggregate function max()");

@@ -88,6 +88,9 @@ VM_SRC := src/sql/vdbe.c src/sql/vdbe_cursor.c src/sql/vdbe_sort.c src/sql/vdbe_
 # Phase 16: constraints, conflicts, UPSERT, foreign keys, triggers
 VM_SRC += src/sql/codegen_cons.c src/sql/codegen_upsert.c src/sql/codegen_fk.c src/sql/codegen_trig.c \
           src/sql/codegen_ddl.c src/sql/vdbe_frame.c src/sql/vdbe_fk.c src/sql/trigger.c
+# Phase 17: schema changes, transactions, pragmas
+VM_SRC += src/sql/table_ddl.c src/sql/codegen_alter.c src/sql/codegen_pragma.c src/sql/vdbe_schema.c \
+          src/sql/stmt_txn.c
 # Phase 18: the public SQL API (include/idb_sql.h)
 VM_SRC += src/sql/api.c src/sql/api_util.c
 IDB_SRC += $(SQL_SRC) $(VM_SRC)
@@ -101,7 +104,7 @@ TESTS := test_idb_error test_idb_api test_idb_io test_idb_buf test_idb_key test_
          test_idb_blob test_idb_compact test_idb_its_io test_cli \
          test_sql_tok test_sql_parse test_sql_features test_sql_golden test_sql_expr test_sql_value \
          test_sql_keyenc test_sql_table \
-         test_sql_date test_sql_vdbe test_sql_stmt test_sql_trigger test_sql_api test_cli_sql
+         test_sql_date test_sql_vdbe test_sql_stmt test_sql_trigger test_sql_schema test_sql_api test_cli_sql
 TEST_BINS := $(addprefix $(B)/tests/,$(TESTS))
 # Test tools: built with the tests, not run by make test.
 TOOLS := sql/sqlparse sql/sqlrun
@@ -558,7 +561,7 @@ DIFF_OBJ := $(addprefix $(B)/difftest/,$(DIFF_SRC:.c=.o))
 DIFF_BIN := $(B)/idb_difftest
 DIFF_WORK := build/difftest/$(CONFIG)
 
-.PHONY: oracle difftest
+.PHONY: oracle difftest ddl-redproof
 oracle: $(ORACLE_DIR)/sqlite3.c
 
 $(ORACLE_DIR)/sqlite3.c:
@@ -619,11 +622,26 @@ $(B)/oracle/test_sql_cons_oracle.o: tests/oracle/test_sql_cons_oracle.c $(ORACLE
 $(CONS_ORACLE): $(B)/oracle/test_sql_cons_oracle.o $(B)/oracle/sqlite3.o $(LIB_IDB) $(LIB_ITS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
+# Phase 17's schema changes, transactions and pragmas against the oracle (tests/oracle/test_sql_ddl_oracle.c).
+DDL_ORACLE := $(B)/oracle/test_sql_ddl_oracle
+
+$(B)/oracle/test_sql_ddl_oracle.o: tests/oracle/test_sql_ddl_oracle.c $(ORACLE_DIR)/sqlite3.c | submodule-check
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE_CFLAGS) $(IDB_WARN) $(CPPFLAGS_ALL) -Itests -Itests/oracle -isystem $(ORACLE_DIR) \
+	    -DIDB_TEST_TMPDIR='"$(TEST_TMP)"' -c -o $@ $<
+
+$(DDL_ORACLE): $(B)/oracle/test_sql_ddl_oracle.o $(B)/oracle/sqlite3.o $(LIB_IDB) $(LIB_ITS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+# Every break in tests/oracle/ddl_redproof.sh must fail the DDL oracle or test_sql_schema.
+ddl-redproof: $(DDL_ORACLE) $(B)/tests/test_sql_schema
+	CFG=$(B) sh tests/oracle/ddl_redproof.sh
+
 # Every break in tests/oracle/cons_redproof.sh must fail the constraints oracle or test_sql_trigger.
 cons-redproof: $(CONS_ORACLE) $(B)/tests/test_sql_trigger
 	CFG=$(B) sh tests/oracle/cons_redproof.sh
 
-difftest: $(DIFF_BIN) $(TABLE_ORACLE) $(VM_ORACLE) $(QUERY_ORACLE) $(CONS_ORACLE)
+difftest: $(DIFF_BIN) $(TABLE_ORACLE) $(VM_ORACLE) $(QUERY_ORACLE) $(CONS_ORACLE) $(DDL_ORACLE)
 	@mkdir -p $(DIFF_WORK) $(TEST_TMP)
 	$(RUN) $(DIFF_BIN) --work $(DIFF_WORK) --expect green tests/diff/corpus/*.sqlrec
 	$(RUN) $(DIFF_BIN) -b ingotdb --work $(DIFF_WORK)/ingotdb --expect green tests/diff/corpus/*.sqlrec
@@ -634,12 +652,13 @@ difftest: $(DIFF_BIN) $(TABLE_ORACLE) $(VM_ORACLE) $(QUERY_ORACLE) $(CONS_ORACLE
 	$(RUN) $(VM_ORACLE)
 	$(RUN) $(QUERY_ORACLE)
 	$(RUN) $(CONS_ORACLE)
+	$(RUN) $(DDL_ORACLE)
 	$(MAKE) --no-print-directory cli-sqlite-test
 	$(MAKE) --no-print-directory compattest
 	$(MAKE) --no-print-directory cli-import-corpora
 
 -include $(DIFF_OBJ:.o=.d) $(B)/oracle/test_sql_table_oracle.d $(B)/oracle/test_sql_vm_oracle.d \
-    $(B)/oracle/test_sql_query_oracle.d
+    $(B)/oracle/test_sql_query_oracle.d $(B)/oracle/test_sql_ddl_oracle.d
 
 # ---- the ingotdb tool (docs/cli.md) ----
 # Plain build (in `all`): check, dump, stats, compact, snapshot. `make cli-sqlite` links the

@@ -607,13 +607,19 @@ static int build_frames(idb_txn *t, idb_buf *b, uint64_t seq, frame_mark *marks,
     for (; (r = idb_mem_rec_at(&it)); idb_mem_next(&it)) {
         uint16_t type = r->kind == IDB_VK_PUT ? IDB_FR_PUT
                         : r->kind == IDB_VK_TOMB ? IDB_FR_DELETE : IDB_FR_APPEND;
+        uint64_t id = 0;
 
+        /* a table or index this transaction dropped: its keys would name no owner at replay */
+        if (t->new_schema && idb_key_get_id(r->key, r->klen, &id) && idb_schema_dropped(t->new_schema, id))
+            continue;
         marks[*n] = (frame_mark){idb_log_frame_begin(b, type, seq), type};
         idb_buf_put_str(b, r->key, r->klen);
         idb_buf_put(b, r->val, r->vlen);
         idb_log_frame_end(b, marks[(*n)++].off);
     }
     for (int i = 0; i < t->counters.n; i++) {
+        if (t->new_schema && !idb_schema_table_by_id(t->new_schema, t->counters.v[i].table_id))
+            continue; /* its table was dropped */
         marks[*n] = (frame_mark){idb_log_frame_begin(b, IDB_FR_NEXT_ID, seq), IDB_FR_NEXT_ID};
         idb_buf_put_uvarint(b, t->counters.v[i].table_id);
         idb_buf_put_u64le(b, (uint64_t)t->counters.v[i].last);

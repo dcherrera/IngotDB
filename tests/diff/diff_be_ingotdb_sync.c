@@ -550,6 +550,13 @@ int ib_rebuild(ib_ctx *x, ib_file *f, ib_conn *c)
             if (id && seq > 0)
                 idb_txn_counter_set(tx, id, seq);
         }
+        { /* PRAGMA user_version carries over (the mail and Superconnector migrations read it) */
+            sqlite3_stmt *st = NULL;
+            if (tx && sqlite3_prepare_v2(c->sq, "PRAGMA user_version", -1, &st, NULL) == SQLITE_OK &&
+                sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) != 0)
+                idb_sql_set_user_version(tx, sqlite3_column_int(st, 0));
+            sqlite3_finalize(st);
+        }
         idb_sql_conn_commit(c->c);
     }
     objs_free(&sh);

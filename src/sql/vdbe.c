@@ -838,6 +838,8 @@ int idb_vm_step(idb_vm *vm)
                     : o->p1 == 3 ? idb_sql_vtab_create(vm->txn, o->p4.z, vm->errmsg, sizeof vm->errmsg)
                     : o->p1 == 4 ? idb_sql_trigger_create(vm->txn, o->p4.z, vm->errmsg, sizeof vm->errmsg)
                     : o->p1 == 5 ? idb_sql_trigger_drop(vm->txn, o->p4.z, o->p2, vm->errmsg, sizeof vm->errmsg)
+                    : o->p1 == 6 ? idb_sql_table_drop(vm->txn, o->p4.z, vm->errmsg, sizeof vm->errmsg)
+                    : o->p1 == 7 ? idb_sql_index_drop(vm->txn, o->p4.z, vm->errmsg, sizeof vm->errmsg)
                                  : idb_sql_index_create(vm->txn, o->p4.z, vm->errmsg, sizeof vm->errmsg);
             if (r == IDB_EEXIST && strncmp(vm->errmsg, "UNIQUE", 6) == 0)
                 rc = vm->rc = IDB_VM_CONSTRAINT, vm->ext = 2067;
@@ -868,6 +870,12 @@ int idb_vm_step(idb_vm *vm)
                     idb_sql_value_set_int(&m[o->p2], v);
                 }
             }
+            break;
+        case IDB_OP_AddColumn:
+        case IDB_OP_Txn:
+        case IDB_OP_Pragma:
+        case IDB_OP_SchemaFill:
+            rc = idb_vx_schema_op(vm, o);
             break;
         case IDB_OP_Noop:
             break;
