@@ -185,8 +185,8 @@ the SQLite oracle and on IngotDB and compared by spec §26.3.
   optimization off gives the engine's answer; a value error, malformed JSON, integer overflow or
   an fts5 query that does not parse, that one side's evaluation order reaches and the other's does
   not; a rowid at i64 max, where SQLite picks a random one); **refused** (`unsupported: ...`).
-  `last_insert_rowid()` after a failed statement is not compared (SQLite's plan decides whether a
-  row went in first).
+  `last_insert_rowid()` after a failed statement is not compared, nor after it until a statement
+  that succeeds leaves both sides alike (SQLite's plan decides whether a row went in first).
 - **A difference** ends the case: it is written to `OUT/<schema>-s<seed>-c<case>.sql` and
   minimized (`fz_min.c`: drop statements, then shrink the last one) to `...-min.sql`. A fixed one
   goes to `tests/diff/fuzz/regress/` with a comment saying what was wrong.
